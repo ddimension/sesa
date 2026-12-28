@@ -1,5 +1,12 @@
 //! The local transport on both platforms: connect, peer identification, data and end of stream.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 use sesa_ipc::transport::{LocalListener, LocalStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -58,7 +65,7 @@ fn large_reply_survives_an_immediate_drop() {
             server.shutdown().await.unwrap();
         };
         let mut got = Vec::new();
-        let (_, n) = tokio::join!(writer, client.read_to_end(&mut got));
+        let ((), n) = tokio::join!(writer, client.read_to_end(&mut got));
         assert_eq!(n.unwrap(), big.len());
         assert!(got == big);
     });

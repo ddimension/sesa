@@ -17,8 +17,11 @@ pub struct HostKeyInfo {
 /// When, through which agent and from which machine a host was seen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostSeen {
+    /// Time of use.
     pub at: DateTime<Utc>,
+    /// Agent that connected.
     pub agent: String,
+    /// Machine it connected from.
     pub machine: String,
 }
 
@@ -37,7 +40,9 @@ pub enum RemoteShell {
 }
 
 impl RemoteShell {
-    pub fn as_str(self) -> &'static str {
+    /// The name used on the wire and in the configuration.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Posix => "posix",
             Self::Cmd => "cmd",
@@ -46,6 +51,7 @@ impl RemoteShell {
     }
 
     /// `cmd` or PowerShell: the run needs the PowerShell wrapper and the `--shell` marker.
+    #[must_use]
     pub fn is_windows(self) -> bool {
         self != Self::Posix
     }
@@ -117,6 +123,7 @@ pub fn classify_shell(output: &str) -> Option<RemoteShell> {
 
 /// True when the error output of a failed POSIX-wrapper run looks like Windows `cmd` or
 /// PowerShell ran it.
+#[must_use]
 pub fn looks_like_windows_shell_error(stderr: &str) -> bool {
     [
         "is not recognized as",
@@ -139,13 +146,16 @@ pub struct HostFacts {
     /// `ID` of `/etc/os-release`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_id: Option<String>,
+    /// `VERSION_ID` of `/etc/os-release`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_version_id: Option<String>,
+    /// `PRETTY_NAME` of `/etc/os-release`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_pretty_name: Option<String>,
     /// `hostname` as the remote system reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hostname: Option<String>,
+    /// Time of the probe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collected_at: Option<DateTime<Utc>>,
     /// The login shell the probe saw (R1); `None`: unknown (treated as POSIX).
@@ -160,9 +170,12 @@ pub struct HostInfo {
     pub name: String,
     /// The resolved `HostName` (what ssh connects to).
     pub hostname: String,
+    /// SSH port.
     pub port: u16,
+    /// Remote login user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Known host keys.
     pub host_keys: Vec<HostKeyInfo>,
     /// The jump hosts this host is reached through (`-J` list, outermost first), J1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -173,6 +186,7 @@ pub struct HostInfo {
     /// Name of the remembered vault key item (never its reference for agents).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_item: Option<String>,
+    /// Fingerprint of the remembered key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_fingerprint: Option<String>,
     /// Reference of the remembered key item (approvers only).
@@ -188,11 +202,13 @@ pub struct HostInfo {
     /// First and last use (approvers only: they name agents and machines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_seen: Option<HostSeen>,
+    /// Last use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<HostSeen>,
     /// The last successful run that forwarded the agent to this host (ADR 0038, F1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forward_agent_used: Option<DateTime<Utc>>,
+    /// System facts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub facts: Option<HostFacts>,
     /// Why collecting the facts failed (the last attempt).
@@ -201,6 +217,7 @@ pub struct HostInfo {
     /// Account and item of the inventory entry (approvers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Item of the inventory entry.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<String>,
 }
@@ -208,7 +225,9 @@ pub struct HostInfo {
 /// Answer of a rekey preview: the stored and the currently scanned keys.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RekeyPreview {
+    /// Stored keys.
     pub old: Vec<HostKeyInfo>,
+    /// Scanned keys.
     pub new: Vec<HostKeyInfo>,
 }
 

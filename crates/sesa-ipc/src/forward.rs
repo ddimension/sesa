@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 /// Prefix and suffix of a forward socket name in the forward directory.
 pub const FORWARD_PREFIX: &str = "upstream-";
+/// See [`FORWARD_PREFIX`].
 pub const FORWARD_SUFFIX: &str = ".sock";
 
 /// `RemoteForward` line recommended in the documentation (`%r` and `%C` are expanded by the
@@ -29,17 +30,20 @@ pub const RECOMMENDED_REMOTE_FORWARD: &str = "/tmp/sesa-%r/upstream-%C.sock";
 
 /// Default forward directory of the relay user `user`: `/tmp/sesa-<user>`. It does not depend
 /// on the remote uid; the relay checks owner and mode before it uses it.
+#[must_use]
 pub fn default_forward_dir(user: &str) -> PathBuf {
     PathBuf::from(format!("/tmp/sesa-{user}"))
 }
 
 /// Expands `%r` (remote user) and `%C` (connection hash) like the ssh client does; only for the
 /// documented example and its tests.
+#[must_use]
 pub fn expand_example(template: &str, remote_user: &str, conn_hash: &str) -> String {
     template.replace("%r", remote_user).replace("%C", conn_hash)
 }
 
 /// True if `name` has the form `upstream-<something>.sock`.
+#[must_use]
 pub fn is_forward_name(name: &str) -> bool {
     name.len() > FORWARD_PREFIX.len() + FORWARD_SUFFIX.len()
         && name.starts_with(FORWARD_PREFIX)
@@ -49,6 +53,9 @@ pub fn is_forward_name(name: &str) -> bool {
 
 /// Checks the forward directory: a real directory (no symlink) owned by `uid` and not
 /// accessible by group or others.
+///
+/// # Errors
+/// If `dir` is missing, not a real directory, owned by another user or accessible to others.
 #[cfg(unix)]
 pub fn validate_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir)
@@ -77,6 +84,9 @@ pub fn validate_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
 }
 
 /// Windows: a real directory (no junction) with an owner-only DACL; `uid` is not used.
+///
+/// # Errors
+/// If `dir` is missing, not a real directory or its DACL is not private.
 #[cfg(windows)]
 pub fn validate_forward_dir(dir: &Path, _uid: u32) -> Result<(), String> {
     let m = std::fs::symlink_metadata(dir)
@@ -92,6 +102,9 @@ pub fn validate_forward_dir(dir: &Path, _uid: u32) -> Result<(), String> {
 }
 
 /// Creates the forward directory with mode 0700 when missing, then validates it.
+///
+/// # Errors
+/// If the directory cannot be created or fails [`validate_forward_dir`].
 pub fn ensure_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
     if std::fs::symlink_metadata(dir).is_err() {
         sesa_platform::fs::create_private_dir_all(dir)
@@ -111,6 +124,7 @@ pub fn is_in_forward_dir(path: &Path, dir: &Path) -> bool {
 /// The forward sockets in `dir` (sorted): sockets owned by `uid`, no symlinks. The directory
 /// itself must pass [`validate_forward_dir`], else the result is empty.
 #[cfg(unix)]
+#[must_use]
 pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
     if validate_forward_dir(dir, uid).is_err() {
         return Vec::new();
@@ -119,7 +133,7 @@ pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
         return Vec::new();
     };
     let mut out: Vec<PathBuf> = rd
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter(|e| e.file_name().to_str().is_some_and(is_forward_name))
         .filter(|e| is_own_socket(&e.path(), uid))
         .map(|e| e.path())
@@ -128,19 +142,22 @@ pub fn discover(dir: &Path, uid: u32) -> Vec<PathBuf> {
     out
 }
 
+/// True if `p` is a socket (not a symlink) owned by `uid`.
 #[cfg(unix)]
 fn is_own_socket(p: &Path, uid: u32) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_socket() && m.uid() == uid)
 }
 
+/// Windows has no socket files.
 #[cfg(windows)]
-fn is_own_socket(_p: &Path, _uid: u32) -> bool {
+const fn is_own_socket(_p: &Path, _uid: u32) -> bool {
     false
 }
 
 /// Windows has no socket files (see the module documentation).
 #[cfg(windows)]
-pub fn discover(_dir: &Path, _uid: u32) -> Vec<PathBuf> {
+#[must_use]
+pub const fn discover(_dir: &Path, _uid: u32) -> Vec<PathBuf> {
     Vec::new()
 }
 
@@ -159,6 +176,15 @@ pub enum Listener {
 /// local connect at once, so no timeout is needed. Only `ECONNREFUSED` means "nobody listens".
 #[cfg(unix)]
 #[allow(unsafe_code)]
+#[must_use]
+#[allow(
+    clippy::cast_possible_wrap,
+    reason = "`c_char` is signed on some targets; path bytes keep their bit pattern"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "address family and address length are small constants"
+)]
 pub fn probe_listener(path: &Path) -> Listener {
     use std::os::unix::ffi::OsStrExt;
     let bytes = path.as_os_str().as_bytes();
@@ -200,6 +226,7 @@ pub fn probe_listener(path: &Path) -> Listener {
 /// Windows: opens the pipe of `path`. `Alive` if that works or all instances are busy, else
 /// `Unknown`; a pipe without a server does not exist, so there is nothing stale.
 #[cfg(windows)]
+#[must_use]
 pub fn probe_listener(path: &Path) -> Listener {
     const ERROR_PIPE_BUSY: i32 = 231;
     match open_pipe(path) {
@@ -225,6 +252,7 @@ fn open_pipe(path: &Path) -> std::io::Result<std::fs::File> {
 /// with `symlink_metadata`, symlinks are never followed), owned by `uid`, and whose connect fails
 /// with `ECONNREFUSED`. The directory must pass [`validate_forward_dir`]. Returns the removed
 /// paths (sorted) and the stale ones that could not be removed.
+#[must_use]
 pub fn prune_stale(dir: &Path, uid: u32) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let mut removed = Vec::new();
     let mut failed = Vec::new();
@@ -244,6 +272,7 @@ pub fn prune_stale(dir: &Path, uid: u32) -> (Vec<PathBuf>, Vec<PathBuf>) {
 }
 
 /// The forward sockets of `dir` that currently refuse connections (see [`prune_stale`]).
+#[must_use]
 pub fn stale_forwards(dir: &Path, uid: u32) -> Vec<PathBuf> {
     discover(dir, uid).into_iter().filter(|p| probe_listener(p) == Listener::Refused).collect()
 }
@@ -251,7 +280,9 @@ pub fn stale_forwards(dir: &Path, uid: u32) -> Vec<PathBuf> {
 /// What the mapping needs to know about a process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcNode {
+    /// Parent pid.
     pub ppid: u32,
+    /// Owner uid.
     pub uid: u32,
     /// Process title (first `cmdline` entry; sshd sets `sshd-session: user@pts/0`).
     pub title: String,
@@ -259,6 +290,7 @@ pub struct ProcNode {
 
 /// Access to `/proc` and to the forward sockets (injectable for tests).
 pub trait ProcEnv {
+    /// Facts of `pid`, `None` if unreadable.
     fn node(&self, pid: u32) -> Option<ProcNode>;
     /// Pid of the process that created the listening socket at `path` (credentials of the
     /// socket owner as the kernel reports them to a connecting client); `None` if the socket
@@ -267,6 +299,7 @@ pub trait ProcEnv {
 }
 
 /// The real system.
+#[derive(Debug)]
 pub struct RealProcEnv;
 
 impl ProcEnv for RealProcEnv {
@@ -290,18 +323,16 @@ impl ProcEnv for RealProcEnv {
     }
 
     #[cfg(unix)]
+    #[expect(clippy::similar_names, reason = "`pid` and `ppid` are the usual names")]
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let dir = format!("/proc/{pid}");
         let stat = std::fs::read_to_string(format!("{dir}/stat")).ok()?;
         let ppid = crate::peer::parse_stat(&stat).ok()?.ppid;
         let uid = std::fs::metadata(&dir).ok()?.uid();
-        let title = std::fs::read(format!("{dir}/cmdline"))
-            .ok()
-            .map(|b| {
-                let first = b.split(|&c| c == 0).next().unwrap_or_default();
-                String::from_utf8_lossy(first).into_owned()
-            })
-            .unwrap_or_default();
+        let title = std::fs::read(format!("{dir}/cmdline")).ok().map_or_default(|b| {
+            let first = b.split(|&c| c == 0).next().unwrap_or_default();
+            String::from_utf8_lossy(first).into_owned()
+        });
         Some(ProcNode { ppid, uid, title })
     }
 
@@ -322,6 +353,7 @@ impl ProcEnv for RealProcEnv {
 
 /// True if `n` is the unprivileged session process of an ssh login of user `uid`
 /// (`sshd: user@pts/0`, `sshd-session: user@notty`; not the root `[priv]` process).
+#[must_use]
 pub fn is_sshd_session(n: &ProcNode, uid: u32) -> bool {
     n.uid == uid && n.title.starts_with("sshd") && !n.title.contains("[priv]")
 }
@@ -368,6 +400,7 @@ pub fn map_by_session(env: &dyn ProcEnv, pid: u32, uid: u32, forwards: &[PathBuf
 
 /// Message for a caller whose desktop cannot be determined. `live` lists `(desktop name,
 /// forward path)`; no secrets.
+#[must_use]
 pub fn ambiguous_message(live: &[(String, PathBuf)]) -> String {
     let mut m = String::from(
         "cannot tell which desktop this request belongs to; run inside the SSH session or set SESA_UPSTREAM=<path>",
@@ -383,6 +416,7 @@ pub fn ambiguous_message(live: &[(String, PathBuf)]) -> String {
 }
 
 /// True if `id` is usable as a desktop id in a file name.
+#[must_use]
 pub fn valid_desktop_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -390,22 +424,28 @@ pub fn valid_desktop_id(id: &str) -> bool {
 }
 
 /// Directory with the per-desktop relay keys.
+#[must_use]
 pub fn relays_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("relays")
 }
 
 /// Key file of the pairing with desktop `desktop_id`; `None` for an unusable id.
+#[must_use]
 pub fn relay_key_path(config_dir: &Path, desktop_id: &str) -> Option<PathBuf> {
     valid_desktop_id(desktop_id).then(|| relays_dir(config_dir).join(format!("{desktop_id}.key")))
 }
 
 /// The key file of the single-desktop layout before ADR 0018.
+#[must_use]
 pub fn legacy_key_path(config_dir: &Path) -> PathBuf {
     config_dir.join("relay.key")
 }
 
 /// Moves the legacy `relay.key` to `relays/<desktop_id>.key` (mode and content unchanged).
 /// Returns `Ok(false)` if there is nothing to move or the target exists.
+///
+/// # Errors
+/// If the directory cannot be prepared or the key cannot be moved.
 pub fn migrate_legacy_key(config_dir: &Path, desktop_id: &str) -> std::io::Result<bool> {
     let old = legacy_key_path(config_dir);
     let Some(new) = relay_key_path(config_dir, desktop_id) else {
@@ -420,18 +460,22 @@ pub fn migrate_legacy_key(config_dir: &Path, desktop_id: &str) -> std::io::Resul
 }
 
 /// Creates `dir` private to the user (mode 0700) and tightens an existing one.
+///
+/// # Errors
+/// If the directory cannot be created or restricted.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     sesa_platform::fs::create_private_dir_all(dir)?;
     sesa_platform::fs::set_private(dir)
 }
 
 /// The key files of all desktops: `(desktop id, path)` from `relays/*.key`, sorted.
+#[must_use]
 pub fn list_relay_keys(config_dir: &Path) -> Vec<(String, PathBuf)> {
     let Ok(rd) = std::fs::read_dir(relays_dir(config_dir)) else {
         return Vec::new();
     };
     let mut out: Vec<(String, PathBuf)> = rd
-        .filter_map(|e| e.ok())
+        .filter_map(std::result::Result::ok)
         .filter_map(|e| {
             let name = e.file_name().to_str()?.strip_suffix(".key")?.to_owned();
             valid_desktop_id(&name).then(|| (name, e.path()))
@@ -442,6 +486,7 @@ pub fn list_relay_keys(config_dir: &Path) -> Vec<(String, PathBuf)> {
 }
 
 #[cfg(all(test, windows))]
+#[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
 mod windows_tests {
     use super::*;
 
@@ -467,6 +512,7 @@ mod tests {
 
     const UID: u32 = 1001;
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn private_dir() -> tempfile::TempDir {
         let t = tempfile::tempdir().unwrap();
         std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -494,7 +540,7 @@ mod tests {
         assert_eq!(stale_forwards(d, own_uid()), vec![stale_path.clone()]);
         let (removed, failed) = prune_stale(d, own_uid());
         assert_eq!(removed, vec![stale_path.clone()]);
-        assert!(failed.is_empty());
+        assert_eq!(failed, [] as [std::path::PathBuf; 0]);
         assert!(!stale_path.exists());
         assert!(live_path.exists());
         assert!(regular.exists());
@@ -502,7 +548,7 @@ mod tests {
         assert!(target.exists());
         assert!(other.exists());
         // Second run: nothing left to do.
-        assert!(prune_stale(d, own_uid()).0.is_empty());
+        assert_eq!(prune_stale(d, own_uid()).0, [] as [std::path::PathBuf; 0]);
     }
 
     #[test]
@@ -511,11 +557,11 @@ mod tests {
         let stale = t.path().join("upstream-stale.sock");
         drop(UnixListener::bind(&stale).unwrap());
         // Another uid owns nothing here: nothing is removed.
-        assert!(prune_stale(t.path(), own_uid() + 1).0.is_empty());
+        assert_eq!(prune_stale(t.path(), own_uid() + 1).0, [] as [std::path::PathBuf; 0]);
         assert!(stale.exists());
         // A directory open to others is not used.
         std::fs::set_permissions(t.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(prune_stale(t.path(), own_uid()).0.is_empty());
+        assert_eq!(prune_stale(t.path(), own_uid()).0, [] as [std::path::PathBuf; 0]);
         assert!(stale.exists());
     }
 
@@ -537,6 +583,7 @@ mod tests {
     }
 
     impl Fake {
+        #[expect(clippy::similar_names, reason = "`pid` and `ppid` are the usual names")]
         fn add(&mut self, pid: u32, ppid: u32, uid: u32, title: &str) {
             self.procs.insert(pid, ProcNode { ppid, uid, title: title.to_owned() });
         }
@@ -653,6 +700,7 @@ mod tests {
         assert!(ambiguous_message(&[]).contains("no live forward"));
     }
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn own_uid() -> u32 {
         std::fs::metadata("/proc/self").unwrap().uid()
     }
@@ -693,7 +741,7 @@ mod tests {
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
         let e = validate_forward_dir(&d, own_uid()).unwrap_err();
         assert!(e.contains("must not be accessible by group/others"), "{e}");
-        assert!(discover(&d, own_uid()).is_empty());
+        assert_eq!(discover(&d, own_uid()), [] as [std::path::PathBuf; 0]);
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
         // another owner is refused
         let e = validate_forward_dir(&d, own_uid() + 1).unwrap_err();
@@ -720,7 +768,7 @@ mod tests {
         let found = discover(&d, own_uid());
         assert_eq!(found, vec![d.join("upstream-a.sock"), d.join("upstream-b.sock")]);
         // sockets of another owner are not listed
-        assert!(discover(&d, own_uid() + 1).is_empty());
+        assert_eq!(discover(&d, own_uid() + 1), [] as [std::path::PathBuf; 0]);
     }
 
     #[test]

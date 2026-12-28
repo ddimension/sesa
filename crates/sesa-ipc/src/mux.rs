@@ -33,19 +33,28 @@ pub const MAGIC: [u8; 8] = *b"sesamux\n";
 pub const VERSION: u16 = 1;
 /// Longest payload of a `DATA` frame.
 pub const MAX_DATA: usize = 64 * 1024;
+/// Magic, version (u16) and role (u8).
 const HELLO_LEN: usize = MAGIC.len() + 3;
+/// Frame type (u8), channel (u32) and payload length (u32).
 const HEADER_LEN: usize = 9;
 /// Data frames that may wait for the writer before the channels stop reading.
 const QUEUED_DATA: usize = 32;
 /// A local peer that does not read for this long loses the rest of its channel.
 const WRITE_STALL: Duration = Duration::from_secs(60);
 
+/// Opens a channel.
 const T_OPEN: u8 = 1;
+/// Carries payload bytes.
 const T_DATA: u8 = 2;
+/// Closes a channel.
 const T_CLOSE: u8 = 3;
+/// Returns send credit.
 const T_WINDOW: u8 = 4;
+/// Keepalive request.
 const T_PING: u8 = 5;
+/// Keepalive answer.
 const T_PONG: u8 = 6;
+/// Half-close: the sender writes no more.
 const T_EOF: u8 = 7;
 /// Where the local ends cannot signal a half-close (Windows named pipes), a channel whose other
 /// direction ended is closed after this long without output of the local end.
@@ -88,13 +97,19 @@ pub enum MuxError {
 /// One frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
+    /// A new channel with this id.
     Open(u32),
+    /// Payload of a channel.
     Data(u32, Vec<u8>),
+    /// The channel is gone.
     Close(u32),
     /// The sender's local end finished writing.
     Eof(u32),
+    /// Returns this many bytes of send credit to a channel.
     Window(u32, u32),
+    /// Keepalive request.
     Ping,
+    /// Keepalive answer.
     Pong,
 }
 
@@ -124,7 +139,9 @@ impl Frame {
 /// Incremental frame parser: the bytes may arrive split anywhere.
 #[derive(Debug, Default)]
 pub struct Decoder {
+    /// Received bytes.
     buf: Vec<u8>,
+    /// Start of the unparsed part of `buf`.
     at: usize,
 }
 
@@ -140,6 +157,9 @@ impl Decoder {
 
     /// The next complete frame, `None` if more bytes are needed. A wrong type, length or
     /// channel is a violation as soon as the header is there.
+    ///
+    /// # Errors
+    /// If the header is not one the protocol allows.
     pub fn next_frame(&mut self) -> Result<Option<Frame>, MuxError> {
         let rest = &self.buf[self.at..];
         let Some(h) = rest.first_chunk::<HEADER_LEN>() else {
@@ -181,6 +201,9 @@ impl Decoder {
 }
 
 /// Exchanges the hellos. `peer` is the role the other end must have.
+///
+/// # Errors
+/// On I/O failure, timeout, or a peer that is no sesa link, has another version or another role.
 pub async fn handshake<R, W>(
     rd: &mut R,
     wr: &mut W,
@@ -240,8 +263,11 @@ fn preview(bytes: &[u8]) -> String {
 /// Limits of a link; both ends must use the same window.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
+    /// Bytes a channel may have in flight towards one end.
     pub window: u32,
+    /// Most channels open at once.
     pub max_channels: usize,
+    /// Interval between keepalive pings.
     pub ping: Duration,
     /// Without any byte from the other end for this long the link is dead.
     pub idle: Duration,
@@ -274,9 +300,12 @@ pub type Acceptor = Box<
         + 'static,
 >;
 
+/// A frame for the writer; data frames hold their queue slot until written.
 type Item = (Frame, Option<OwnedSemaphorePermit>);
 
+/// What the handle and the channel tasks ask of the driver.
 enum Cmd {
+    /// Open a channel to this stream; the reply says whether it was done.
     Open(Box<dyn Io>, oneshot::Sender<bool>),
     /// The local end of a channel is finished.
     Done(u32),
@@ -284,9 +313,11 @@ enum Cmd {
     Consumed(u32, u32),
 }
 
+/// State of one channel in the driver.
 struct Channel {
     /// `None` after the other end sent `EOF`.
     inbound: Option<mpsc::UnboundedSender<Vec<u8>>>,
+    /// Bytes this side may still send.
     send_credit: Arc<Semaphore>,
     /// Bytes the other end may still send.
     recv_left: u32,
@@ -296,7 +327,9 @@ struct Channel {
 
 /// A running link.
 pub struct Link {
+    /// Commands to the driver.
     cmd: mpsc::UnboundedSender<Cmd>,
+    /// The driver task; its result says why the link ended.
     task: JoinHandle<MuxError>,
 }
 
@@ -324,6 +357,7 @@ impl Link {
     }
 
     /// Whether the link still runs.
+    #[must_use]
     pub fn is_alive(&self) -> bool {
         !self.task.is_finished()
     }
@@ -337,12 +371,19 @@ impl Link {
     }
 }
 
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Link").finish_non_exhaustive()
+    }
+}
+
 impl Drop for Link {
     fn drop(&mut self) {
         self.task.abort();
     }
 }
 
+/// Writes the queued frames until the queue closes or writing fails.
 async fn write_loop<W: AsyncWrite + Unpin>(
     mut wr: W,
     mut rx: mpsc::UnboundedReceiver<Item>,
@@ -367,6 +408,7 @@ async fn write_loop<W: AsyncWrite + Unpin>(
     MuxError::Closed
 }
 
+/// Parses incoming bytes into frames for the driver.
 async fn read_loop<R: AsyncRead + Unpin>(mut rd: R, tx: mpsc::Sender<Result<Frame, MuxError>>) {
     let mut decoder = Decoder::default();
     let mut chunk = vec![0u8; 32 * 1024];
@@ -408,24 +450,32 @@ impl<T> Drop for Aborted<T> {
     }
 }
 
+/// Owns the channel table of a running link.
 struct Driver {
+    /// Limits of the link.
     limits: Limits,
+    /// Queue of the writer.
     out: mpsc::UnboundedSender<Item>,
+    /// Commands back to the driver, for the channel tasks.
     cmd: mpsc::UnboundedSender<Cmd>,
+    /// Bounds the queued data frames.
     data_slots: Arc<Semaphore>,
+    /// Open channels by id.
     channels: HashMap<u32, Channel>,
     /// Highest channel id used so far (ours when we open, the peer's when we accept).
     last_id: u32,
+    /// One task per channel.
     tasks: JoinSet<()>,
 }
 
 impl Driver {
+    /// Queues a control frame.
     fn send(&self, f: Frame) {
         let _ = self.out.send((f, None));
     }
 
     /// A channel frame for an id we do not have: late frames of a closed channel are fine.
-    fn known(&self, id: u32) -> Result<(), MuxError> {
+    const fn known(&self, id: u32) -> Result<(), MuxError> {
         if id <= self.last_id {
             Ok(())
         } else {
@@ -433,6 +483,7 @@ impl Driver {
         }
     }
 
+    /// Registers channel `id` and starts its task.
     fn add(&mut self, id: u32, local: Local) {
         let (in_tx, in_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel();
@@ -457,6 +508,7 @@ impl Driver {
         self.tasks.spawn(ch.run(local, in_rx, stop_rx));
     }
 
+    /// Handles one frame of the other end; an error ends the link.
     fn frame(&mut self, f: Frame, acceptor: Option<&Arc<Acceptor>>) -> Result<(), MuxError> {
         match f {
             Frame::Open(id) => {
@@ -516,6 +568,7 @@ impl Driver {
         Ok(())
     }
 
+    /// Handles one command; `accepts` is true on the side that takes channels.
     fn command(&mut self, c: Cmd, accepts: bool) {
         match c {
             Cmd::Open(stream, reply) => {
@@ -545,6 +598,7 @@ impl Driver {
     }
 }
 
+/// Runs a link until it fails or is closed.
 async fn drive<R, W>(
     rd: R,
     wr: W,
@@ -609,17 +663,27 @@ where
     }
 }
 
+/// Where the local end of a new channel comes from.
 enum Local {
+    /// A stream that exists.
     Ready(Box<dyn Io>),
+    /// A stream to make.
     Accept(Arc<Acceptor>),
 }
 
+/// What the task of one channel needs.
 struct ChannelTask {
+    /// Channel id.
     id: u32,
+    /// Queue of the writer.
     out: mpsc::UnboundedSender<Item>,
+    /// Commands to the driver.
     cmd: mpsc::UnboundedSender<Cmd>,
+    /// Bounds the queued data frames.
     data_slots: Arc<Semaphore>,
+    /// Bytes that may still be sent.
     credit: Arc<Semaphore>,
+    /// See [`Limits::linger`].
     linger: Option<Duration>,
 }
 
@@ -641,6 +705,7 @@ async fn linger(ended: &mut watch::Receiver<bool>, after: Option<Duration>) {
 }
 
 impl ChannelTask {
+    /// Copies both directions between the local end and the link.
     async fn run(
         self,
         local: Local,
@@ -700,6 +765,7 @@ impl ChannelTask {
         let _ = self.cmd.send(Cmd::Done(self.id));
     }
 
+    /// Sends what the local end writes, as far as the credit allows.
     async fn upload(
         &self,
         rd: &mut (impl AsyncRead + Unpin),
@@ -742,6 +808,7 @@ impl ChannelTask {
 }
 
 #[cfg(test)]
+#[expect(clippy::cast_possible_truncation, reason = "test data is built from small numbers")]
 mod tests {
     use super::*;
     use tokio::io::{DuplexStream, duplex};
@@ -777,9 +844,11 @@ mod tests {
     fn frames_survive_any_split() {
         let mut r = Rng(0x1234_5678_9abc_def1);
         for _ in 0..200 {
-            let frames: Vec<Frame> = (0..1 + r.next(20)).map(|_| random_frame(&mut r)).collect();
+            let frames: Vec<Frame> = (0..=r.next(20)).map(|_| random_frame(&mut r)).collect();
             let mut wire = Vec::new();
-            frames.iter().for_each(|f| f.encode(&mut wire));
+            for f in &frames {
+                f.encode(&mut wire);
+            }
             let mut d = Decoder::default();
             let mut got = Vec::new();
             let mut at = 0;
@@ -831,6 +900,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::many_single_char_names, reason = "two ends with a read and a write half each")]
     async fn handshake_checks_magic_version_role_and_time() {
         let t = Duration::from_secs(5);
         let (a, b) = duplex(64);
@@ -877,6 +947,7 @@ mod tests {
         })
     }
 
+    #[expect(clippy::similar_names, reason = "`send` and `seed` are clear here")]
     async fn round_trip(open: &Link, len: usize, seed: u8) {
         let (local, mine) = duplex(1000);
         assert!(open.open(mine).await);
@@ -910,6 +981,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::large_stack_arrays, reason = "a test payload")]
     async fn a_stalled_channel_does_not_block_the_others() {
         let limits = Limits { window: 4 * 1024, ..Limits::default() };
         let (open, _accept) = links(limits, echo());
@@ -1043,7 +1115,9 @@ mod tests {
         let hang: Acceptor = Box::new(|| Box::pin(std::future::pending()));
         let mut link = Link::start(ar, aw, Some(hang), limits);
         let mut wire = Vec::new();
-        frames.iter().for_each(|f| f.encode(&mut wire));
+        for f in frames {
+            f.encode(&mut wire);
+        }
         raw.write_all(&wire).await.unwrap();
         tokio::time::timeout(Duration::from_secs(10), link.closed()).await.unwrap()
     }

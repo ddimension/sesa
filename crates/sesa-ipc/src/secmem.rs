@@ -12,7 +12,9 @@ use zeroize::Zeroizing;
 
 /// Binary secret in zeroizing, best-effort locked memory.
 pub struct LockedBytes {
+    /// The plaintext, zeroized on drop.
     buf: Zeroizing<Vec<u8>>,
+    /// Whether `munlock` is owed on drop.
     locked: bool,
 }
 
@@ -32,28 +34,38 @@ impl LockedBytes {
         Self { buf, locked }
     }
 
+    /// [`LockedBytes::new`] for a plain vector.
+    #[must_use]
     pub fn from_vec(v: Vec<u8>) -> Self {
         Self::new(Zeroizing::new(v))
     }
 
+    /// The secret bytes.
+    #[must_use]
     pub fn as_slice(&self) -> &[u8] {
         &self.buf
     }
 
+    /// Length in bytes.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.buf.len()
     }
 
+    /// True without content.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
 
     /// True if `mlock` succeeded.
-    pub fn is_locked(&self) -> bool {
+    #[must_use]
+    pub const fn is_locked(&self) -> bool {
         self.locked
     }
 
     /// Standard base64 of the content as a `SecretString` (wire form of binary values).
+    #[must_use]
     pub fn to_base64_secret(&self) -> SecretString {
         let mut out = String::with_capacity(self.buf.len().div_ceil(3) * 4);
         STANDARD.encode_string(self.buf.as_slice(), &mut out);
@@ -61,6 +73,9 @@ impl LockedBytes {
     }
 
     /// Decodes the wire form (standard base64) into locked memory.
+    ///
+    /// # Errors
+    /// If `text` is not standard base64.
     pub fn from_base64(text: &str) -> Result<Self, base64::DecodeError> {
         Ok(Self::from_vec(STANDARD.decode(text)?))
     }

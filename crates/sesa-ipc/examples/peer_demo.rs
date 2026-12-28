@@ -1,8 +1,17 @@
 //! `peer_demo serve <socket>` prints peer info per connection, `peer_demo connect <socket>` connects.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 use sesa_ipc::peer::{AnchorRule, PeerCred, anchor_label, find_anchor, process_chain};
 use sesa_ipc::transport::{LocalListener, LocalStream};
 use std::path::Path;
 
+/// Prints a peer, its process chain and the anchor the rules pick.
 fn show(c: &PeerCred, rules: &[AnchorRule]) {
     println!("peer pid={} uid={} gid={}", c.pid, c.uid, c.gid);
     let chain = process_chain(c.pid);
@@ -27,6 +36,7 @@ fn show(c: &PeerCred, rules: &[AnchorRule]) {
     }
 }
 
+#[expect(clippy::expect_used, reason = "demo: a failed bind or connect ends the program")]
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");

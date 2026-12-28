@@ -1,3 +1,11 @@
+//! Peer identification against real sockets.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    unsafe_code,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(target_os = "linux")]
 
 use sesa_ipc::peer::{PeerCred, ProcessInfo, process_chain, verify_same_process};
@@ -16,7 +24,7 @@ fn self_connection() {
     assert_eq!(cred.uid, unsafe { libc::getuid() });
     assert_eq!(cred.gid, unsafe { libc::getgid() });
     let chain = process_chain(cred.pid);
-    assert!(!chain.is_empty());
+    assert_ne!(chain, [] as [sesa_ipc::peer::ProcessInfo; 0]);
     assert_eq!(chain[0].pid, std::process::id());
     assert!(chain.len() <= 32);
     assert!(verify_same_process(&chain[0]));

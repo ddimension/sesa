@@ -37,10 +37,10 @@ fn pending(kind: PendingKind) -> PendingApproval {
         expires_at: ts(),
         kind,
         findings: Vec::new(),
-        review_state: Default::default(),
+        review_state: ReviewState::default(),
         review: None,
         deep_available: false,
-        deep_state: Default::default(),
+        deep_state: ReviewState::default(),
         deep: None,
     }
 }
@@ -416,12 +416,12 @@ fn requests() -> Vec<Request> {
             target: sesa_core::secret::SecretTarget::New {
                 item: sesa_core::secret::NewItemSpec {
                     name: "sw1 admin".into(),
-                    kind: Default::default(),
+                    kind: sesa_core::secret::NewItemKind::default(),
                     username: Some("admin".into()),
                     uris: vec![],
                     notes: None,
                     fields: vec![],
-                    hints: Default::default(),
+                    hints: PlacementHints::default(),
                 },
                 field: "password".into(),
             },
@@ -548,6 +548,7 @@ fn requests() -> Vec<Request> {
     ]
 }
 
+#[expect(clippy::too_many_lines, reason = "one sample per variant")]
 fn responses() -> Vec<Response> {
     vec![
         Response::Ok,
@@ -973,7 +974,7 @@ fn agent_info_has_no_token_hash() {
         auth: AgentAuthKind::BearerToken,
         project: None,
         agent_type: None,
-        scope: Default::default(),
+        scope: sesa_core::scope::SearchScope::default(),
         relay: None,
         remote_trust: None,
     };
@@ -1440,7 +1441,7 @@ fn remote_approver_allow_list() {
     // the inbox is allowed, with the unlock right (ADR 0036); the item policy stays closed
     for r in [
         Request::InboxList,
-        Request::InboxDiscard { secret_id: Default::default() },
+        Request::InboxDiscard { secret_id: SecretId::default() },
         Request::PlacementOptions { account: None },
     ] {
         assert!(r.remote_approver_allowed() && r.needs_unlock_right(), "{r:?}");
@@ -1509,7 +1510,7 @@ fn review_findings_are_additive() {
     let j = serde_json::to_string(&p).unwrap();
     assert!(!j.contains("findings"), "{j}");
     let old: PendingApproval = serde_json::from_str(&j).unwrap();
-    assert!(old.findings.is_empty());
+    assert_eq!(old.findings, Vec::<ReviewFinding>::new());
 
     // With findings: stable snake_case wire names, roundtrip.
     let mut p = access_pending();
@@ -1597,7 +1598,7 @@ fn hello_features_are_additive_and_gate_approval_updated() {
     // a 0.2.4 hello has no features
     let j = r#"{"version":2,"client":"cli","auth":{"type":"vault_api"}}"#;
     let h: ClientHello = serde_json::from_str(j).unwrap();
-    assert!(h.features.is_empty());
+    assert_eq!(h.features, Vec::<String>::new());
     assert!(!serde_json::to_string(&h).unwrap().contains("features"));
     let mut h2 = h.clone();
     h2.features = client_features();
