@@ -36,7 +36,7 @@
         </td>
         <td class="mono">
           {#if desc(r.selector)}
-            {@const d = desc(r.selector)!}
+            {const d = $derived(desc(r.selector)!)}
             {fieldName(kind, d)}{#if fieldType(d) !== fieldName(kind, d)}&nbsp; <span class="muted">{fieldType(d)}</span>{/if}
           {:else if isAttachmentSelector(r.selector)}
             {attachmentName(r.selector) ?? r.selector}&nbsp; <span class="muted">attachment{#if sizeOf(r.selector) != null}, {formatSize(sizeOf(r.selector)!)}{/if}</span>

@@ -25,7 +25,7 @@
   });
 </script>
 
-<div class="clamp" class:open style="--lines: {lines}" bind:this={el}>{text}</div>
+<div class={['clamp', { open }]} style="--lines: {lines}" bind:this={el}>{text}</div>
 {#if cut || open}
   <button type="button" class="small more" aria-expanded={open} onclick={() => (open = !open)}>{open ? 'less' : 'more'}</button>
 {/if}

@@ -158,7 +158,7 @@
   <p class="muted">No agents paired yet.</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" use:resizableColumns={'agents'} style="min-width: {showSource ? 85 : 78}rem">
+  <table class="data fixed" {@attach resizableColumns('agents')} style="min-width: {showSource ? 85 : 78}rem">
     <colgroup>
       {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 12rem" /><col style="width: 5.5rem" /><col style="width: 5rem" /><col /><col style="width: 6rem" />
@@ -171,11 +171,11 @@
       {#each shown as a (a.source + '/' + a.id)}
         <tr>
           {#if showSource}<td><SourcePill source={a.source} /></td>{/if}
-          <td class="cut" title={clean(a.display_name)}>{#if a.workload}<span class="pill rel" title="Workload agent: a CI job proved its identity with an OIDC token of issuer {clean(a.workload.issuer)}; no stored secret, every request needs a fresh token">workload</span> {/if}{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host) && !a.workload}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{#if a.remote_trust}<span class="pill rel" class:shared={a.remote_trust === 'shared'} title="Trust override for requests through a relay: {a.remote_trust} (agent override), the relay's own level is ignored for this agent">{a.remote_trust} (override)</span> {/if}{clean(a.display_name)}</td>
+          <td class="cut" title={clean(a.display_name)}>{#if a.workload}<span class="pill rel" title="Workload agent: a CI job proved its identity with an OIDC token of issuer {clean(a.workload.issuer)}; no stored secret, every request needs a fresh token">workload</span> {/if}{#if a.relay}<span class="pill rel" title="Paired relay of a remote host: forwards agent requests, never approves">relay</span> {:else if hostPill(a.bindings.host) && !a.workload}<span class="pill rel" title="Bound to {clean(hostLabel(a.bindings.host))}: only requests coming through that relay host match">{a.bindings.host === '*' ? 'any host' : 'remote'}</span> {/if}{#if a.remote_trust}<span class={['pill rel', { shared: a.remote_trust === 'shared' }]} title="Trust override for requests through a relay: {a.remote_trust} (agent override), the relay's own level is ignored for this agent">{a.remote_trust} (override)</span> {/if}{clean(a.display_name)}</td>
           <td class="mono cut" title={a.id}>{a.id.slice(0, 8)}</td>
           <td class="cut">{a.auth || 'unknown'}</td>
           {#if a.relay}
-            <td class="cut" title="Self-reported by the relay: host {clean(a.relay.host)}, user {clean(a.relay.user)}, machine id {clean(a.relay.machine_id)}">{clean(a.relay.user)}@{clean(a.relay.host)} <span class="muted">(self-reported)</span> <span class="pill rel" class:shared={a.relay.trust === 'shared'} title="Trust level (set on this laptop): shared = other users of the remote account can use the connection, only once/short grants; personal = the remote account is yours alone">{trustLabel(a)}</span></td>
+            <td class="cut" title="Self-reported by the relay: host {clean(a.relay.host)}, user {clean(a.relay.user)}, machine id {clean(a.relay.machine_id)}">{clean(a.relay.user)}@{clean(a.relay.host)} <span class="muted">(self-reported)</span> <span class={['pill rel', { shared: a.relay.trust === 'shared' }]} title="Trust level (set on this laptop): shared = other users of the remote account can use the connection, only once/short grants; personal = the remote account is yours alone">{trustLabel(a)}</span></td>
           {:else if a.workload}
             <td class="cut" title="Issuer {clean(a.workload.issuer)}, identity {clean(a.workload.identity)}">{clean(a.workload.issuer)}: <span class="mono">{clean(a.workload.identity)}</span></td>
           {:else}

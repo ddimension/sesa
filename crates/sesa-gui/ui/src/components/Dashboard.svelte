@@ -115,7 +115,7 @@
     <ul>
       {#each pages as p (p.id)}
         <li>
-          <button class="nav" class:active={page === p.id} aria-current={page === p.id ? 'page' : undefined} onclick={() => go(p.id)}>
+          <button class={['nav', { active: page === p.id }]} aria-current={page === p.id ? 'page' : undefined} onclick={() => go(p.id)}>
             {p.label}
             {#if p.id === 'approvals' && store.pending.length + store.hubPendingCount > 0}
               <span class="badge" aria-label="{store.pending.length + store.hubPendingCount} pending">{store.pending.length + store.hubPendingCount}</span>

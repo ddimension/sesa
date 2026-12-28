@@ -167,7 +167,7 @@
         </div>
       {/each}
       {#each shownColls as c (c.id)}
-        <label class="check" class:disabled={!c.writable} title={c.writable ? '' : (c.reason ?? 'read-only')}>
+        <label class={['check', { disabled: !c.writable }]} title={c.writable ? '' : (c.reason ?? 'read-only')}>
           <input type="checkbox" disabled={!c.writable} checked={form.collections.includes(c.id)} onchange={() => toggleColl(c.id)} />
           <span class="cname">{c.name}{#if !c.writable}{" "}<span class="muted">(not writable: {c.reason ?? 'read-only'})</span>{/if}</span>
         </label>

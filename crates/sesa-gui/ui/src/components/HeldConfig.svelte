@@ -28,7 +28,7 @@
 <section class="card held" role="alert" aria-label="Configuration change waiting for confirmation">
   <h2>Configuration change waiting for confirmation{#if where} <span class="muted">on {clean(where)}</span>{/if}</h2>
   <p>{bannerText(p)} Requested {ts(p.requested_at)} <span class="muted">(file hash {shortHash(p.hash)})</span></p>
-  <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'held-config'} style="min-width: 28rem">
+  <div class="xscroll tbl"><table class="data fixed" {@attach resizableColumns('held-config')} style="min-width: 28rem">
     <colgroup><col style="width: 38%" /><col /><col /></colgroup>
     <thead><tr><th>Setting</th><th>In effect</th><th>Requested</th></tr></thead>
     <tbody>

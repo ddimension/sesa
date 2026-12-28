@@ -736,9 +736,9 @@
       {#if multiSource(store.sources)}<SourcePill source={current.source} />{/if}
       {#if queue.length > 1}
         <div class="queue" role="status">
-          <button type="button" class="small" class:fresh={fresh.length > 0} onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
+          <button type="button" class={['small', { fresh: fresh.length > 0 }]} onclick={() => step(-1)} aria-label="Previous request">&lsaquo;</button>
           Request {index + 1} of {queue.length}
-          <button type="button" class="small" class:fresh={fresh.length > 0} onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
+          <button type="button" class={['small', { fresh: fresh.length > 0 }]} onclick={() => step(1)} aria-label="Next request">&rsaquo;</button>
           {#if fresh.length > 0}<span class="newbadge">{fresh.length} new</span>{/if}
         </div>
       {/if}
@@ -869,7 +869,7 @@
             <dd><strong>{signText(ssh)}</strong></dd>
             <dt>Destination</dt>
             <dd>
-              <span class:unknown={!ssh.host && !ssh.host_key}>{hostText(ssh)}</span>
+              <span class={{ unknown: !ssh.host && !ssh.host_key }}>{hostText(ssh)}</span>
               {#if ssh.host_key}<div class="mono muted">host key {clean(ssh.host_key)}</div>{/if}
             </dd>
             {#if ssh.remote}
@@ -1049,7 +1049,7 @@
           {/each}
           {#if parts.covered.length > 0}
             <details>
-              <summary><span class="sum" use:overflowTitle>{parts.covered.length} part{parts.covered.length === 1 ? '' : 's'} covered by grant{parts.covered.length === 1 ? '' : 's'} (nothing to decide)</span></summary>
+              <summary><span class="sum" {@attach overflowTitle}>{parts.covered.length} part{parts.covered.length === 1 ? '' : 's'} covered by grant{parts.covered.length === 1 ? '' : 's'} (nothing to decide)</span></summary>
               {#each parts.covered as p, i (i)}
                 <div class="part muted">
                   {clean(p.item_display ?? p.item)}: <span class="mono">{describe(parseMapping(p.mapping))}</span>
@@ -1066,7 +1066,7 @@
       {#if pairing && !relayPairing && !workloadPairing}
         <details class="card scopecard" open={(pairing.proposed_scope?.length ?? 0) > 0 || (pairing.proposed_unresolved?.length ?? 0) > 0}>
           <summary>
-            <span class="sum" use:overflowTitle>Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
+            <span class="sum" {@attach overflowTitle}>Search scope (optional): {scopeEntries.length === 0 ? 'none, the agent cannot search' : `${scopeEntries.length} entr${scopeEntries.length === 1 ? 'y' : 'ies'}`}</span>
           </summary>
           <p class="muted note">Items the agent may find with <code>list_items</code> (metadata only). It can be changed later on the Agents page.</p>
           {#if (pairing.proposed_unresolved?.length ?? 0) > 0}
@@ -1160,9 +1160,9 @@
       <details class="card">
         <summary>
           {#if remote}
-            <span class="sum" use:overflowTitle>Caller: <span class="remote">remote: {clean(remoteHost)}</span> <span class="muted">(reported by relay, unverified)</span></span>
+            <span class="sum" {@attach overflowTitle}>Caller: <span class="remote">remote: {clean(remoteHost)}</span> <span class="muted">(reported by relay, unverified)</span></span>
           {:else}
-            <span class="sum" use:overflowTitle>Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
+            <span class="sum" {@attach overflowTitle}>Caller: <span class="mono">{anchorLabel(current.caller)}</span></span>
           {/if}
         </summary>
         {#if remote}
@@ -1201,7 +1201,7 @@
       {#if access && !ssh && !renewing && !useConf}
         <details class="card" bind:open={showEditor}>
           <summary>
-            <span class="sum" use:overflowTitle>Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
+            <span class="sum" {@attach overflowTitle}>Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
           </summary>
           <p class="mono box muted">{ctx ? ctx.requested.map((e) => `${e.target} ← ${e.selector}`).join(', ') : access.mapping}</p>
           {#if rows.length === 0}
@@ -1346,11 +1346,11 @@
       {/if}
       {#if hint}<p class="hint" role="status">{hint}</p>{/if}
       <div class="btns">
-        <button type="button" class="danger" class:arming={denyWait > 0} onclick={(e) => guarded(e, deny, 'deny')} disabled={busy} title={denyWait > 0 ? 'Ready in a moment' : undefined}>
+        <button type="button" class={['danger', { arming: denyWait > 0 }]} onclick={(e) => guarded(e, deny, 'deny')} disabled={busy} title={denyWait > 0 ? 'Ready in a moment' : undefined}>
           Deny (Esc)
           {#if denyWait > 0}{#key armKey}<span class="arm" style="--ms: {CLICK_GUARD_MS}ms" aria-hidden="true"></span>{/key}{/if}
         </button>
-        <button type="button" class="primary" class:arming={approveWait > 0} onclick={(e) => guarded(e, approve, 'approve')} disabled={!canApprove} title={approveWait > 0 ? 'Ready in a moment' : undefined}>
+        <button type="button" class={['primary', { arming: approveWait > 0 }]} onclick={(e) => guarded(e, approve, 'approve')} disabled={!canApprove} title={approveWait > 0 ? 'Ready in a moment' : undefined}>
           {approveText}
           {#if approveWait > 0}{#key armKey}<span class="arm" style="--ms: {APPROVE_ARM_MS}ms" aria-hidden="true"></span>{/key}{/if}
         </button>

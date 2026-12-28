@@ -102,7 +102,7 @@
       <dt>Agent</dt><dd>{clean(row.agent)}</dd>
       <dt>Project</dt><dd class="mono">{g.bindings.cwd_prefix ? clean(g.bindings.cwd_prefix) : '-'}</dd>
       {#if g.bindings.container}<dt>Container</dt><dd class="mono">{clean(bindingText(g.bindings.container))}</dd>{/if}
-      <dt>Host</dt><dd><span class:remote={!!g.bindings.host}>{clean(hostLabel(g.bindings.host))}</span></dd>
+      <dt>Host</dt><dd><span class={{ remote: !!g.bindings.host }}>{clean(hostLabel(g.bindings.host))}</span></dd>
       {#if row.exec}
         <dt>Kind</dt><dd><span class="pill">exec</span> <span class="muted">remembered approval of capture-only commands; no item, never grants secret access</span></dd>
       {:else}
@@ -211,7 +211,7 @@
       </div>
     </fieldset>
 
-    {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
+    {#if error}<p class="banner error" role="alert" {@attach reveal}>{error}</p>{/if}
     <div class="actions">
       <button type="button" onclick={onclose}>{canEdit ? 'Cancel' : 'Close'}</button>
       {#if canEdit}<button type="button" class="primary" onclick={save} disabled={!canSave}>{busy ? 'Saving…' : 'Save'}</button>{/if}

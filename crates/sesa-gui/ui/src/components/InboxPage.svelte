@@ -197,7 +197,7 @@
     <label class="check"><input type="checkbox" bind:checked={grouped} /> Group by project</label>
     <span class="muted">{shown.length} of {entries.length}</span>
   </div>
-  <div class="selbar" class:active={chosen.length > 0} role="region" aria-label="Selection">
+  <div class={['selbar', { active: chosen.length > 0 }]} role="region" aria-label="Selection">
     <button class="small" onclick={() => (selected = setIds(selected, shownIds, true))} disabled={shown.length === 0}>Select all filtered ({shown.length})</button>
     <button class="small" onclick={() => (selected = new Set(entryIds(store.inbox)))}>Select all ({store.inbox.length})</button>
     {#if chosen.length > 0}
@@ -210,7 +210,7 @@
   </div>
   {#if notice}<p class="banner warn" role="status"><span class="lines">{notice}</span> <button class="small" onclick={() => (notice = null)}>Dismiss</button></p>{/if}
   <div class="scroll">
-    <table class="data fixed" use:resizableColumns={'inbox'} style="min-width: {showSource ? 72 : 65}rem">
+    <table class="data fixed" {@attach resizableColumns('inbox')} style="min-width: {showSource ? 72 : 65}rem">
       <colgroup>
         <col style="width: 2.25rem" />{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 9rem" /><col /><col style="width: 13rem" /><col style="width: 8rem" /><col style="width: 6.5rem" /><col style="width: 11.5rem" />
       </colgroup>
@@ -223,8 +223,8 @@
       <tbody>
         {#each groups as g (g.key)}
           {#if grouped}
-            {@const gids = entryIds(g.entries)}
-            {@const gs = selectionState(gids, selected)}
+            {const gids = $derived(entryIds(g.entries))}
+            {const gs = $derived(selectionState(gids, selected))}
             <tr class="grp">
               <td class="sel"><input type="checkbox" aria-label="Select project {g.label}" checked={gs === 'all'} indeterminate={gs === 'some'} onchange={(ev) => (selected = setIds(selected, gids, ev.currentTarget.checked))} /></td>
               <td colspan={showSource ? 7 : 6}>
@@ -236,8 +236,8 @@
           {/if}
           {#if !grouped || !collapsed.has(g.key)}
             {#each g.entries as e (e.secret.secret_id)}
-              {@const o = originInfo(e.secret.origin)}
-              <tr class="clickable" class:picked={selected.has(e.secret.secret_id)} onclick={() => (placing = e.secret.secret_id)}>
+              {const o = $derived(originInfo(e.secret.origin))}
+              <tr class={['clickable', { picked: selected.has(e.secret.secret_id) }]} onclick={() => (placing = e.secret.secret_id)}>
                 <td class="sel" onclick={(ev) => ev.stopPropagation()}><input type="checkbox" aria-label="Select {clean(entryName(e))}" checked={selected.has(e.secret.secret_id)} onchange={() => (selected = toggleId(selected, e.secret.secret_id))} /></td>
                 {#if showSource}<td><SourcePill source={srcOf(e)} />{#if alsoOf(e).length}<div class="muted" title="The same entry is also listed by {alsoOf(e).map(pillLabel).join(', ')}">+{alsoOf(e).map(pillLabel).join(', ')}</div>{/if}</td>{/if}
                 <td class="cut"><div title={clean(e.agent_name)}>{clean(e.agent_name)}</div>{#if project(e) && !grouped}<div class="mono muted" title={clean(project(e))}>{clean(project(e))}</div>{/if}</td>

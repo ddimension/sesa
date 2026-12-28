@@ -129,7 +129,7 @@
   <p class="muted">No grants{rows.length > 0 ? ' match the filter' : ''}.</p>
 {:else}
   <div class="scroll" style="min-height: 7rem">
-  <table class="data fixed" use:resizableColumns={'grants'} style="min-width: {showSource ? 99 : 92}rem">
+  <table class="data fixed" {@attach resizableColumns('grants')} style="min-width: {showSource ? 99 : 92}rem">
     <colgroup>
       {#if showSource}<col style="width: 7rem" />{/if}
       <col style="width: 10.5rem" /><col style="width: 14rem" /><col style="width: 8rem" /><col style="width: 15rem" />
@@ -145,9 +145,9 @@
     </thead>
     <tbody>
       {#each groups as gr (gr.key)}
-        {@const multi = gr.rows.length > 1}
+        {const multi = $derived(gr.rows.length > 1)}
         {#if multi}
-          {@const li = gr.rows[0].source === LOCAL ? findItemByRef(items, gr.rows[0].grant.item.item_ref) : undefined}
+          {const li = $derived(gr.rows[0].source === LOCAL ? findItemByRef(items, gr.rows[0].grant.item.item_ref) : undefined)}
           <tr class="grouphead">
             <td colspan={cols} class="cut">
               <button class="twisty" aria-expanded={!collapsed.has(gr.key)} aria-label="Toggle {gr.item}" onclick={() => toggleGroup(gr.key)}>{collapsed.has(gr.key) ? '▸' : '▾'}</button>
@@ -159,7 +159,7 @@
           </tr>
         {/if}
         {#each multi && collapsed.has(gr.key) ? [] : gr.rows as r (rowKey(r.source, r.grant.id))}
-          <tr class="clickable" class:child={multi} onclick={() => (editing = r.grant.id)}>
+          <tr class={['clickable', { child: multi }]} onclick={() => (editing = r.grant.id)}>
             {#if showSource}<td><SourcePill source={r.source} /></td>{/if}
             <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}{#if r.grant.bindings.container} <span class="pill" title="Bound to a container: {clean(bindingText(r.grant.bindings.container))}">container</span>{/if}</td>
             <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">

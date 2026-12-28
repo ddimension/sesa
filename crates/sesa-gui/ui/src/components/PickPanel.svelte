@@ -92,7 +92,7 @@
   <p class="muted note">The agent did not name an item. Pick one and map the targets to its fields; targets may come from different items.</p>
   <ul class="targets">
     {#each targets as t (t.target)}
-      {@const m = mappedBy(t.target)}
+      {const m = $derived(mappedBy(t.target))}
       <li>
         <span class="mono">{clean(t.target)}</span>
         {#if t.selector}<span class="muted">(wants {clean(t.selector)})</span>{/if}
