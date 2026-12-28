@@ -387,6 +387,9 @@ pub struct ReloadReport {
     pub held: Vec<String>,
 }
 
+/// A stop waits this long for the keyring, per account.
+const KEEP_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// A running daemon.
 pub struct Daemon {
     inner: Arc<Inner>,
@@ -500,6 +503,7 @@ impl Daemon {
         };
         let hash = d.inner.start_hash(&opts.config);
         d.inner.startup_config(opts.config, hash).await;
+        d.resume_kept_sessions();
         d.inner.hub_links_start();
         d.inner.remote_links_start();
         Ok(d)
@@ -604,10 +608,46 @@ impl Daemon {
         self.inner.stop_requested.notified().await;
     }
 
+    /// Takes over the server sessions the last shutdown left in the keyring (ADR 0042), in
+    /// the background: the keyring and the server must not delay the start.
+    fn resume_kept_sessions(&self) {
+        let resume = self.inner.cfg().daemon.restart_token_ttl_secs > 0;
+        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        for (account, entry) in self.inner.accounts.all() {
+            let inner = self.inner.clone();
+            tasks.push(tokio::spawn(async move {
+                match entry.raw.resume_kept_session(resume).await {
+                    Ok(true) => {
+                        let status = entry.backend.status().await;
+                        let _ = inner
+                            .events
+                            .send(Event::LockStateChanged { account, status });
+                    }
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!(%account, "cannot resume the session: {e}"),
+                }
+            }));
+        }
+    }
+
+    /// Only here, on an orderly stop: a lock keeps nothing outside the process.
+    async fn keep_sessions_for_restart(&self) {
+        let ttl = self.inner.cfg().daemon.restart_token_ttl();
+        for (account, entry) in self.inner.accounts.all() {
+            let kept = entry.raw.keep_session_for_restart(ttl);
+            match tokio::time::timeout(KEEP_SESSION_TIMEOUT, kept).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => tracing::warn!(%account, "cannot keep the session: {e}"),
+                Err(_) => tracing::warn!(%account, "the keyring did not answer, session not kept"),
+            }
+        }
+    }
+
     /// Locks all accounts, stops serving and removes the socket.
     pub async fn shutdown(&self) {
         let _ = self.inner.lock_accounts(None).await;
         let _ = self.shutdown_tx.send(true);
+        self.keep_sessions_for_restart().await;
         self.inner.ssh.stop();
         self.inner.vault.stop();
         self.inner.hub.stop();

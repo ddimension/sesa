@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::config_guard::guard_key_of;
-use crate::duration::{format_secs, parse_secs};
+use crate::duration::{format_secs, parse_secs, parse_secs_or_zero};
 
 /// One option of an enumeration.
 #[derive(Debug, Clone, Serialize)]
@@ -173,6 +173,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         id: "send",
         title: "Sharing (Bitwarden Send)",
         help: "Share a secret with a third party through a Send. Every share needs an approval.",
+    },
+    SectionInfo {
+        id: "daemon",
+        title: "Daemon",
+        help: "Behavior of sesad itself.",
     },
     SectionInfo {
         id: "sync",
@@ -427,6 +432,13 @@ fn k_send_expiry() -> SettingKind {
     SettingKind::Duration {
         min: 60,
         max: crate::config::MAX_SEND_EXPIRY_SECS,
+        allow_once: false,
+    }
+}
+fn k_restart_token_ttl() -> SettingKind {
+    SettingKind::Duration {
+        min: 0,
+        max: crate::config::MAX_RESTART_TOKEN_TTL_SECS,
         allow_once: false,
     }
 }
@@ -882,6 +894,12 @@ const DEFS: &[Def] = &[
         "send.url_to_agent",
         k_bool,
         "The agent receives the Send URL (default: only the approver sees it).",
+    ),
+    // daemon
+    def(
+        "daemon.restart_token_ttl",
+        k_restart_token_ttl,
+        "How long sesad keeps the server session in the OS keyring when it is stopped, so that a restart needs no new sign-in with two-factor code (0 = never, at most 1h).",
     ),
     // sync
     def(
@@ -1388,7 +1406,12 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
             if *allow_once && t.trim() == "once" {
                 return Ok(());
             }
-            match parse_secs(t) {
+            let parsed = if *min == 0 {
+                parse_secs_or_zero(t)
+            } else {
+                parse_secs(t)
+            };
+            match parsed {
                 Ok(n) if (*min..=*max).contains(&n) => {}
                 Ok(_) => return Err(format!("must be {}", dur_text(*min, *max, *allow_once))),
                 Err(_) => {

@@ -54,6 +54,8 @@ pub enum ConfigError {
     BadSendAccess,
     #[error("[sync] poll_interval must be between 30s and 1h")]
     BadSync,
+    #[error("[daemon] restart_token_ttl must be 0 (off) or at most 1h")]
+    BadRestartTokenTtl,
     #[error("[vault_api] {0}")]
     BadVaultApi(String),
     #[error("[relay] shared_max_grant must be `once` or a duration between 1s and 1h")]
@@ -917,6 +919,48 @@ impl SyncConfig {
             DEFAULT_SYNC_POLL_INTERVAL_SECS
         };
         std::time::Duration::from_secs(n)
+    }
+}
+
+/// Default `[daemon] restart_token_ttl`: 15 minutes.
+pub const DEFAULT_RESTART_TOKEN_TTL_SECS: u64 = 900;
+/// Upper bound of `[daemon] restart_token_ttl`.
+pub const MAX_RESTART_TOKEN_TTL_SECS: u64 = 3600;
+
+/// `[daemon]`: behavior of sesad itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DaemonConfig {
+    /// How long the server session of each account is kept in the OS keyring when sesad is
+    /// stopped, so that a restart needs no new sign-in (`0` = never, default `15m`, at most
+    /// `1h`; ADR 0042). Guarded: a longer time is weaker.
+    #[serde(rename = "restart_token_ttl", with = "dur_or_zero")]
+    pub restart_token_ttl_secs: u64,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            restart_token_ttl_secs: DEFAULT_RESTART_TOKEN_TTL_SECS,
+        }
+    }
+}
+
+impl DaemonConfig {
+    pub fn restart_token_ttl(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.restart_token_ttl_secs)
+    }
+}
+
+/// [`dur_str`] that also takes zero.
+mod dur_or_zero {
+    use serde::{Deserialize, Deserializer};
+
+    pub use super::dur_str::serialize;
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+        let t = String::deserialize(d)?;
+        crate::duration::parse_secs_or_zero(&t).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1822,6 +1866,8 @@ pub struct Config {
     pub send: SendConfig,
     /// Vault sync polling fallback.
     pub sync: SyncConfig,
+    /// The daemon itself.
+    pub daemon: DaemonConfig,
     /// Update notification of the GUI.
     pub update: UpdateConfig,
     /// Relay mode (remote host); `None` = normal daemon.
@@ -1862,6 +1908,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
             sync: SyncConfig::default(),
+            daemon: DaemonConfig::default(),
             update: UpdateConfig::default(),
             relay: None,
             hub: None,
@@ -1949,6 +1996,9 @@ impl Config {
         }
         if !SYNC_POLL_INTERVAL_BOUNDS.contains(&self.sync.poll_interval_secs) {
             return Err(ConfigError::BadSync);
+        }
+        if self.daemon.restart_token_ttl_secs > MAX_RESTART_TOKEN_TTL_SECS {
+            return Err(ConfigError::BadRestartTokenTtl);
         }
         if !(60..=MAX_SEND_EXPIRY_SECS).contains(&self.send.max_expiry_secs) {
             return Err(ConfigError::BadSend);

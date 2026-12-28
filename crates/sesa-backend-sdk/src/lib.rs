@@ -9,6 +9,7 @@ mod device_login;
 mod generate;
 mod http;
 mod model;
+mod restart;
 mod send;
 mod sso;
 mod sync;

@@ -132,6 +132,10 @@ struct DeviceFile {
     device_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     remember_token: Option<String>,
+    /// The last shutdown put a refresh token into the keyring (ADR 0042): only then does a
+    /// start read it, so that an ordinary start never raises a keyring unlock prompt.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    restart_token: bool,
 }
 
 /// Device id and remember token of one account.
@@ -140,6 +144,9 @@ pub struct DeviceState {
     device_id: Uuid,
     /// Keyring key of the remember token.
     key: String,
+    /// Keyring key of the refresh token kept across a restart.
+    restart_key: String,
+    restart_pending: bool,
     store: Arc<dyn SecretStore>,
     /// Token from the file (legacy or fallback), until it was moved to the keyring.
     file_token: Option<SecretString>,
@@ -179,29 +186,14 @@ fn io(e: std::io::Error) -> BackendError {
     BackendError::Internal(format!("device state: {e}"))
 }
 
-#[cfg(unix)]
-fn create_dir_private(p: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
-}
-#[cfg(not(unix))]
-fn create_dir_private(p: &Path) -> std::io::Result<()> {
-    fs::create_dir_all(p)
-}
-
-#[cfg(unix)]
+/// A new owner-only file (Windows: protected DACL). A leftover of an interrupted write is
+/// removed first: its permissions would otherwise be kept.
 fn open_private(p: &Path) -> std::io::Result<fs::File> {
-    use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(p)
-}
-#[cfg(not(unix))]
-fn open_private(p: &Path) -> std::io::Result<fs::File> {
-    fs::File::create(p)
+    match fs::remove_file(p) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    sesa_platform::fs::create_private_file(p)
 }
 
 impl DeviceState {
@@ -219,21 +211,23 @@ impl DeviceState {
         store: Arc<dyn SecretStore>,
     ) -> Result<Self> {
         let dir = state_dir.join("devices");
-        create_dir_private(&dir).map_err(io)?;
+        sesa_platform::fs::create_private_dir_all(&dir).map_err(io)?;
         let path = dir.join(file_name(account));
         let loaded = match fs::read(&path) {
             Ok(b) => serde_json::from_slice::<DeviceFile>(&b).ok(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(io(e)),
         };
-        let (device_id, token) = match loaded {
-            Some(f) => (f.device_id, f.remember_token),
-            None => (Uuid::new_v4(), None),
+        let (device_id, token, restart_pending) = match loaded {
+            Some(f) => (f.device_id, f.remember_token, f.restart_token),
+            None => (Uuid::new_v4(), None, false),
         };
         let s = Self {
             path,
             device_id,
             key: format!("remember-token:{instance}:{account}"),
+            restart_key: format!("restart-refresh-token:{instance}:{account}"),
+            restart_pending,
             store,
             file_token: token.map(SecretString::from),
             token: None,
@@ -245,6 +239,23 @@ impl DeviceState {
 
     pub fn device_id(&self) -> Uuid {
         self.device_id
+    }
+
+    pub(crate) fn secret_store(&self) -> Arc<dyn SecretStore> {
+        self.store.clone()
+    }
+
+    pub(crate) fn restart_key(&self) -> &str {
+        &self.restart_key
+    }
+
+    pub(crate) fn restart_pending(&self) -> bool {
+        self.restart_pending
+    }
+
+    pub(crate) fn set_restart_pending(&mut self, pending: bool) -> Result<()> {
+        self.restart_pending = pending;
+        self.save()
     }
 
     /// The remember token: from the keyring if usable (moving a token found in the file there),
@@ -322,6 +333,7 @@ impl DeviceState {
                 .file_token
                 .as_ref()
                 .map(|t| t.expose_secret().to_owned()),
+            restart_token: self.restart_pending,
         };
         let mut data =
             serde_json::to_vec_pretty(&f).map_err(|e| BackendError::Internal(e.to_string()))?;
@@ -398,6 +410,26 @@ mod tests {
     fn file_has_token(dir: &Path) -> bool {
         let t = fs::read_to_string(dir.join("devices/alice.json")).unwrap();
         t.contains("remember_token")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn device_file_is_owner_only() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("devices")).unwrap();
+        // a leftover with inherited permissions must not survive as the new file
+        fs::write(d.path().join("devices/alice.json.tmp"), "x").unwrap();
+        let _ = DeviceState::load_or_create(d.path(), "alice").unwrap();
+        sesa_platform::fs::check_private(&d.path().join("devices/alice.json")).unwrap();
+    }
+
+    #[test]
+    fn leftover_tmp_file_is_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path().join("devices")).unwrap();
+        fs::write(d.path().join("devices/alice.json.tmp"), "x").unwrap();
+        let _ = DeviceState::load_or_create(d.path(), "alice").unwrap();
+        assert!(!d.path().join("devices/alice.json.tmp").exists());
     }
 
     #[test]

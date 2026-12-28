@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use bitwarden_api_api::models::{
@@ -47,6 +47,7 @@ use crate::device::{DeviceState, SecretStore};
 use crate::device_login;
 use crate::http::{CLIENT_VERSION, Http, map_api_error};
 use crate::model::{CollInfo, Ctx, ItemData};
+use crate::restart;
 use crate::sso;
 use crate::sync::{SyncCtl, SyncOps, hub_retry_delay};
 use crate::watch::{self, Action};
@@ -99,6 +100,25 @@ enum UnlockKey {
 /// Server ids that are safe to put into a URL path.
 fn is_path_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// How long the start waits for the keyring (a locked one may show a prompt).
+const KEYRING_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Runs a blocking keyring call on a thread of its own: it can hang on an unlock prompt, and
+/// the runtime would wait for a `spawn_blocking` task when the daemon ends.
+async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(f());
+    });
+    rx.await.map_err(|_| internal("keyring access failed"))
 }
 
 fn internal(e: impl std::fmt::Display) -> BackendError {
@@ -492,11 +512,129 @@ impl Inner {
         }
     }
 
+    // ---- restart (ADR 0042) ----
+
+    async fn keep_session(&self, ttl: Duration) -> Result<bool> {
+        if ttl.is_zero() {
+            return Ok(false);
+        }
+        let token = self
+            .tokens
+            .lock()
+            .await
+            .as_ref()
+            .and_then(|t| t.refresh.clone());
+        let Some(token) = token else {
+            return Ok(false);
+        };
+        let mut device = self.device.lock().await;
+        let value = restart::encode(
+            restart::Binding {
+                url: self.http.base(),
+                email: &self.email,
+                device_id: device.device_id(),
+            },
+            &token,
+            unix_now().saturating_add(ttl.as_secs()),
+        );
+        let (store, key) = (device.secret_store(), device.restart_key().to_owned());
+        // before the write: a half written entry is looked for and removed at the next start
+        device.set_restart_pending(true)?;
+        match off_runtime(move || restart::put(store.as_ref(), &key, &value)).await? {
+            Ok(()) => {
+                tracing::info!(account = %self.account, "refresh token kept in the keyring for the restart");
+                Ok(true)
+            }
+            Err(e) => {
+                tracing::info!(
+                    account = %self.account,
+                    "refresh token not kept across the restart: no keyring ({})", e.0
+                );
+                device.set_restart_pending(false)?;
+                Ok(false)
+            }
+        }
+    }
+
+    async fn resume_session(&self, resume: bool) -> Result<bool> {
+        // A sign-in that arrives meanwhile waits and then finds the session.
+        let _g = self.login_lock.lock().await;
+        let (value, device_id) = {
+            let mut device = self.device.lock().await;
+            if !device.restart_pending() {
+                return Ok(false);
+            }
+            let (store, key) = (device.secret_store(), device.restart_key().to_owned());
+            let read = tokio::time::timeout(
+                KEYRING_TIMEOUT,
+                off_runtime(move || restart::take(store.as_ref(), &key)),
+            )
+            .await;
+            device.set_restart_pending(false)?;
+            let value = match read {
+                Ok(Ok(Ok(v))) => v,
+                _ => {
+                    tracing::info!(account = %self.account, "the kept refresh token cannot be read from the keyring");
+                    None
+                }
+            };
+            (value, device.device_id())
+        };
+        let Some(value) = value.filter(|_| resume) else {
+            return Ok(false);
+        };
+        let binding = restart::Binding {
+            url: self.http.base(),
+            email: &self.email,
+            device_id,
+        };
+        let token = match restart::decode(&value, binding, unix_now()) {
+            Ok(t) => t,
+            Err(why) => {
+                tracing::info!(account = %self.account, ?why, "kept refresh token not used");
+                return Ok(false);
+            }
+        };
+        // Set before the refresh: a stop during the request keeps the token again. The empty
+        // access token is already expired, so it is never sent.
+        {
+            let mut g = self.tokens.lock().await;
+            if g.is_some() {
+                return Ok(false);
+            }
+            *g = Some(Tokens {
+                access: SecretString::from(String::new()),
+                refresh: Some(token.clone()),
+                expires_at: Instant::now(),
+            });
+        }
+        match auth::refresh(&self.http, &token).await {
+            Ok(r) => {
+                let mut t = Tokens::from_response(&r);
+                t.refresh.get_or_insert(token);
+                *self.tokens.lock().await = Some(t);
+            }
+            // Refused: the ordinary sign-in follows, without an "expired" notice.
+            Err(BackendError::Auth(_)) => {
+                *self.tokens.lock().await = None;
+                tracing::info!(account = %self.account, "the server refused the kept refresh token");
+                return Ok(false);
+            }
+            // Server not reachable: the next use refreshes.
+            Err(e) => {
+                tracing::info!(account = %self.account, "kept session not refreshed yet: {e}");
+            }
+        }
+        tracing::info!(account = %self.account, "session resumed after the restart");
+        Ok(true)
+    }
+
     // ---- login ----
 
     /// Token request with two-factor handling (remember token, then TOTP prompts).
     async fn token_flow(
         &self,
+        http: &Http,
         ui: &dyn LoginInteractor,
         base: Vec<(&'static str, String)>,
         two_factor: bool,
@@ -518,7 +656,7 @@ impl Inner {
         loop {
             let mut form = base.clone();
             form.extend(extra.iter().cloned());
-            match auth::token_request(&self.http, form).await? {
+            match auth::token_request(http, form).await? {
                 TokenResult::Ok(t) => {
                     // Says why the next sign-in will ask for a code again.
                     if prompts > 0 && self.remember_two_factor && t.two_factor_token.is_none() {
@@ -587,7 +725,7 @@ impl Inner {
             ("client_id", "cli".to_owned()),
         ];
         base.extend(self.device_fields().await);
-        self.token_flow(ui, base, true).await
+        self.token_flow(&self.http, ui, base, true).await
     }
 
     async fn sso_login(&self, ui: &dyn LoginInteractor) -> Result<()> {
@@ -630,11 +768,10 @@ impl Inner {
             ("scope", "api offline_access".to_owned()),
         ];
         form.extend(self.device_fields().await);
+        // The code survives a two-factor challenge: Vaultwarden consumes it only when it
+        // issues the tokens, so the same request is repeated with the second factor.
         let http = Http::new(self.http.base(), true)?;
-        match auth::token_request(&http, form).await? {
-            TokenResult::Ok(t) => self.store_tokens(&t).await,
-            TokenResult::Failed(f) => Err(f.into_error()),
-        }
+        self.token_flow(&http, ui, form, true).await
     }
 
     // ---- unlock / sync ----
@@ -802,7 +939,7 @@ impl Inner {
             // hits now, wait instead of throwing the approval away.
             let mut attempt = 0;
             loop {
-                match self.token_flow(ui, base.clone(), true).await {
+                match self.token_flow(&self.http, ui, base.clone(), true).await {
                     Err(BackendError::RateLimited { .. }) if attempt < 4 => {
                         attempt += 1;
                         tracing::warn!(account = %self.account, "login rate limit, retrying the device login token request");
@@ -2000,6 +2137,14 @@ impl VaultBackend for SdkBackend {
         Ok(())
     }
 
+    async fn keep_session_for_restart(&self, ttl: Duration) -> Result<bool> {
+        self.inner.keep_session(ttl).await
+    }
+
+    async fn resume_kept_session(&self, resume: bool) -> Result<bool> {
+        self.inner.resume_session(resume).await
+    }
+
     async fn forget_remember_token(&self) -> Result<()> {
         self.inner.device.lock().await.set_remember_token(None)
     }
@@ -2920,5 +3065,253 @@ mod tests {
         assert!(x.is_err() && y.is_err());
         // revision-date + sync once (a 500 is not retried), not twice
         assert_eq!(count(&seen, "/api/sync"), 1);
+    }
+
+    // ---- token endpoint: SSO with two-factor, session kept across a restart ----
+
+    type Bodies = Arc<StdMutex<Vec<String>>>;
+
+    /// Token endpoint that gives the `answers` in turn and records the form bodies.
+    async fn token_server(answers: Vec<(u16, &'static str)>) -> (String, Bodies) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let seen: Bodies = Arc::default();
+        let s = seen.clone();
+        tokio::spawn(async move {
+            let mut answers = answers.into_iter();
+            while let Ok((mut c, _)) = l.accept().await {
+                let mut req = Vec::new();
+                let body = loop {
+                    let mut buf = [0u8; 4096];
+                    let n = c.read(&mut buf).await.unwrap_or(0);
+                    req.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&req).into_owned();
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let len: usize = head
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse().ok())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= len || n == 0 {
+                            break body.to_owned();
+                        }
+                    } else if n == 0 {
+                        break String::new();
+                    }
+                };
+                s.lock().unwrap().push(body);
+                let (st, body) = answers.next().unwrap_or((500, "{}"));
+                let resp = format!(
+                    "HTTP/1.1 {st} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = c.write_all(resp.as_bytes()).await;
+                let _ = c.shutdown().await;
+            }
+        });
+        (url, seen)
+    }
+
+    const CHALLENGE: &str = r#"{"error":"invalid_grant","error_description":"Two factor required.","TwoFactorProviders":["0"],"TwoFactorProviders2":{"0":null}}"#;
+    const TOKENS: &str = r#"{"access_token":"dummy-access","refresh_token":"dummy-refresh-2","expires_in":3600,"TwoFactorToken":"dummy-remember"}"#;
+
+    fn form(body: &str) -> HashMap<String, String> {
+        url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect()
+    }
+
+    fn with_store(url: &str, dir: &Path, store: Arc<dyn SecretStore>, extra: &str) -> SdkBackend {
+        let cfg = sesa_core::config::Config::from_toml_str(&format!(
+            "[[instance]]\nid = \"t\"\nurl = \"{url}\"\nsso = true\n[[account]]\nid = \"a\"\ninstance = \"t\"\nemail = \"a@example.invalid\"\n{extra}"
+        ))
+        .unwrap();
+        SdkBackend::with_store(&cfg.instances[0], &cfg.accounts[0], dir, store).unwrap()
+    }
+
+    /// The browser side of an SSO sign-in: answers with the state of the authorize URL.
+    #[derive(Default)]
+    struct SsoUi {
+        state: StdMutex<String>,
+        prompts: AtomicU64,
+    }
+
+    #[async_trait]
+    impl LoginInteractor for SsoUi {
+        async fn master_password(&self, _: &AccountId) -> Result<SecretString> {
+            unreachable!()
+        }
+        async fn totp_code(&self, _: &AccountId) -> Result<String> {
+            self.prompts.fetch_add(1, Ordering::SeqCst);
+            Ok("123456".into())
+        }
+        async fn open_browser(&self, url: &str) -> Result<()> {
+            let url = url::Url::parse(url).map_err(internal)?;
+            let state = url.query_pairs().find(|(k, _)| k == "state");
+            *self.state.lock().unwrap() = state.map(|(_, v)| v.into_owned()).unwrap_or_default();
+            Ok(())
+        }
+        fn sso_relay(&self) -> bool {
+            true
+        }
+        async fn sso_callback(&self) -> Result<String> {
+            Ok(format!("code=C0DE&state={}", self.state.lock().unwrap()))
+        }
+    }
+
+    #[tokio::test]
+    async fn sso_two_factor_repeats_the_request_with_the_same_code() {
+        let (url, seen) = token_server(vec![(400, CHALLENGE), (200, TOKENS)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let b = with_store(&url, dir.path(), store.clone(), "");
+        let ui = SsoUi::default();
+        b.inner.sso_login(&ui).await.unwrap();
+        assert_eq!(ui.prompts.load(Ordering::SeqCst), 1);
+        let bodies = seen.lock().unwrap().clone();
+        let (first, second) = (form(&bodies[0]), form(&bodies[1]));
+        assert!(!first.contains_key("two_factor_token"));
+        for k in ["grant_type", "code", "code_verifier", "redirect_uri"] {
+            assert_eq!(first[k], second[k], "{k}");
+        }
+        assert_eq!(second["two_factor_token"], "123456");
+        assert_eq!(second["two_factor_provider"], "0");
+        assert_eq!(second["two_factor_remember"], "1");
+        assert_eq!(
+            store.get("remember-token:t:a").unwrap().as_deref(),
+            Some("dummy-remember")
+        );
+    }
+
+    #[tokio::test]
+    async fn sso_sends_the_remember_token_first_and_asks_when_it_is_refused() {
+        let (url, seen) =
+            token_server(vec![(400, CHALLENGE), (400, CHALLENGE), (200, TOKENS)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set("remember-token:t:a", "dummy-old").unwrap();
+        let b = with_store(&url, dir.path(), store, "");
+        b.inner.sso_login(&SsoUi::default()).await.unwrap();
+        let bodies = seen.lock().unwrap().clone();
+        assert_eq!(form(&bodies[0])["two_factor_provider"], "5");
+        assert_eq!(form(&bodies[0])["two_factor_token"], "dummy-old");
+        assert!(!form(&bodies[1]).contains_key("two_factor_token"));
+        assert_eq!(form(&bodies[2])["two_factor_provider"], "0");
+    }
+
+    #[tokio::test]
+    async fn sso_respects_remember_two_factor_off() {
+        let (url, seen) = token_server(vec![(400, CHALLENGE), (200, TOKENS)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        store.set("remember-token:t:a", "dummy-old").unwrap();
+        let b = with_store(
+            &url,
+            dir.path(),
+            store.clone(),
+            "remember_two_factor = false\n",
+        );
+        b.inner.sso_login(&SsoUi::default()).await.unwrap();
+        let bodies = seen.lock().unwrap().clone();
+        assert!(!form(&bodies[0]).contains_key("two_factor_token"));
+        assert!(!form(&bodies[1]).contains_key("two_factor_remember"));
+        assert_eq!(
+            store.get("remember-token:t:a").unwrap().as_deref(),
+            Some("dummy-old")
+        );
+    }
+
+    const KEY: &str = "restart-refresh-token:t:a";
+    const TTL: Duration = Duration::from_secs(900);
+
+    async fn signed_in(b: &SdkBackend) {
+        let t: TokenResponse = serde_json::from_str(
+            r#"{"access_token":"dummy","refresh_token":"dummy-refresh","expires_in":3600}"#,
+        )
+        .unwrap();
+        b.inner.store_tokens(&t).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_session_is_kept_for_one_start() {
+        let (url, seen) = token_server(vec![(200, TOKENS)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let old = with_store(&url, dir.path(), store.clone(), "");
+        signed_in(&old).await;
+        old.lock().await.unwrap();
+        assert!(store.get(KEY).unwrap().is_none(), "a lock keeps nothing");
+        assert!(old.keep_session_for_restart(TTL).await.unwrap());
+        assert!(store.get(KEY).unwrap().is_some());
+
+        let new = with_store(&url, dir.path(), store.clone(), "");
+        assert!(new.resume_kept_session(true).await.unwrap());
+        assert_eq!(new.status().await, BackendStatus::Locked);
+        assert!(store.get(KEY).unwrap().is_none(), "read once");
+        assert_eq!(
+            form(&seen.lock().unwrap()[0])["refresh_token"],
+            "dummy-refresh"
+        );
+        // nothing left for another start
+        let third = with_store(&url, dir.path(), store, "");
+        assert!(!third.resume_kept_session(true).await.unwrap());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expired_refused_or_unwanted_entry_is_removed_without_a_session() {
+        let (url, seen) = token_server(vec![(400, r#"{"error":"invalid_grant"}"#)]).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        for case in ["expired", "disabled", "refused"] {
+            let old = with_store(&url, dir.path(), store.clone(), "");
+            signed_in(&old).await;
+            assert!(old.keep_session_for_restart(TTL).await.unwrap());
+            if case == "expired" {
+                let token = SecretString::from("dummy-refresh");
+                let binding = restart::Binding {
+                    url: &url,
+                    email: "a@example.invalid",
+                    device_id: old.device_id().await,
+                };
+                restart::put(store.as_ref(), KEY, &restart::encode(binding, &token, 1)).unwrap();
+            }
+            let new = with_store(&url, dir.path(), store.clone(), "");
+            let resume = case != "disabled";
+            assert!(!new.resume_kept_session(resume).await.unwrap(), "{case}");
+            assert_eq!(new.status().await, BackendStatus::LoggedOut, "{case}");
+            assert!(!new.inner.session_expired(), "{case}: silent");
+            assert!(store.get(KEY).unwrap().is_none(), "{case}");
+        }
+        assert_eq!(seen.lock().unwrap().len(), 1, "only the refused one asked");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_without_keyring_session_or_ttl() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = "http://127.0.0.1:9";
+        let b = with_store(url, dir.path(), Arc::new(crate::device::NoStore), "");
+        assert!(
+            !b.keep_session_for_restart(TTL).await.unwrap(),
+            "signed out"
+        );
+        signed_in(&b).await;
+        assert!(
+            !b.keep_session_for_restart(TTL).await.unwrap(),
+            "no keyring"
+        );
+        assert!(!b.inner.device.lock().await.restart_pending());
+        let file = std::fs::read_to_string(dir.path().join("devices/a.json")).unwrap();
+        assert!(!file.contains("dummy-refresh"), "never a file fallback");
+
+        let store = Arc::new(MemoryStore::new());
+        let b = with_store(url, dir.path(), store.clone(), "");
+        signed_in(&b).await;
+        assert!(!b.keep_session_for_restart(Duration::ZERO).await.unwrap());
+        assert!(store.get(KEY).unwrap().is_none());
     }
 }

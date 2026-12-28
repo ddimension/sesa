@@ -51,6 +51,11 @@
       "help": "Share a secret with a third party through a Send. Every share needs an approval."
     },
     {
+      "id": "daemon",
+      "title": "Daemon",
+      "help": "Behavior of sesad itself."
+    },
+    {
       "id": "sync",
       "title": "Vault sync",
       "help": "How the cache follows the server when live notifications are unavailable (for example a reverse proxy that does not pass websockets)."
@@ -1025,6 +1030,26 @@
       "help": "The agent receives the Send URL (default: only the approver sees it).",
       "guarded": true,
       "guard_key": "send.url_to_agent",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "daemon.restart_token_ttl",
+      "section": "daemon",
+      "kind": {
+        "type": "duration",
+        "min": 0,
+        "max": 3600,
+        "allow_once": false
+      },
+      "default": "15m",
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "How long sesad keeps the server session in the OS keyring when it is stopped, so that a restart needs no new sign-in with two-factor code (0 = never, at most 1h).",
+      "guarded": true,
+      "guard_key": "daemon.restart_token_ttl",
       "restart": false,
       "relay_only": false,
       "host_specific": false

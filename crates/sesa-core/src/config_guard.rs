@@ -112,6 +112,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "ssh_forward.ssh_clients",
     "ssh_forward.link",
     "device_login_timeout",
+    "daemon.restart_token_ttl",
     "inbox.account",
     "inbox.auto_grant",
     "inbox.existing_item_grant_expiry",
@@ -198,6 +199,8 @@ pub struct GuardedSettings {
     pub hub: HubConfig,
     pub ssh_forward: SshForwardConfig,
     pub device_login_timeout_secs: u64,
+    /// `[daemon] restart_token_ttl` (ADR 0042).
+    pub restart_token_ttl_secs: u64,
     pub inbox_account: Option<AccountId>,
     /// `[inbox] auto_grant` (ADR 0032).
     pub inbox_auto_grant: AutoGrant,
@@ -238,6 +241,7 @@ impl GuardedSettings {
             hub: c.hub.clone().unwrap_or_default(),
             ssh_forward: c.ssh_forward.clone(),
             device_login_timeout_secs: c.device_login_timeout_secs,
+            restart_token_ttl_secs: c.daemon.restart_token_ttl_secs,
             inbox_account: c.inbox.account.clone(),
             inbox_auto_grant: c.inbox.auto_grant,
             inbox_existing_expiry: c.inbox.existing_item_grant_expiry.clone(),
@@ -1323,6 +1327,14 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     );
     hold(
         out,
+        "daemon.restart_token_ttl",
+        &a.restart_token_ttl_secs,
+        &mut c.daemon.restart_token_ttl_secs,
+        cmp_higher,
+        show_secs,
+    );
+    hold(
+        out,
         "inbox.account",
         &a.inbox_account,
         &mut c.inbox.account,
@@ -1586,6 +1598,22 @@ mod tests {
 
     /// `GUARDED_KEYS` lists exactly the global keys that `guard` checks (the `hold(out, "key", ...)`
     /// calls of this file), so a new guarded setting cannot be forgotten in the settings editors.
+    #[test]
+    fn a_longer_restart_token_ttl_is_held() {
+        let load = |t: &str| {
+            Config::from_toml_str(&format!("[daemon]\nrestart_token_ttl = \"{t}\"\n")).unwrap()
+        };
+        let off = load("0");
+        assert_eq!(off.daemon.restart_token_ttl_secs, 0);
+        assert!(Config::from_toml_str("[daemon]\nrestart_token_ttl = \"2h\"\n").is_err());
+        let accepted = GuardedSettings::from_config(&off);
+        let (effective, held) = guard(&accepted, &load("15m"));
+        assert_eq!(held[0].key, "daemon.restart_token_ttl");
+        assert_eq!(effective.daemon.restart_token_ttl_secs, 0);
+        let accepted = GuardedSettings::from_config(&Config::default());
+        assert!(guard(&accepted, &off).1.is_empty());
+    }
+
     #[test]
     fn guarded_keys_match_the_guard() {
         let src = include_str!("config_guard.rs");

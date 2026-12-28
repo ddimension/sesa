@@ -569,6 +569,18 @@ pub trait VaultBackend: Send + Sync {
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
 
+    /// The daemon stops: keeps the server session of a signed-in account for `ttl` so that
+    /// the next start needs no new sign-in (ADR 0042). `true` if something was kept.
+    async fn keep_session_for_restart(&self, _ttl: std::time::Duration) -> Result<bool> {
+        Ok(false)
+    }
+
+    /// The daemon started: reads what [`Self::keep_session_for_restart`] left and removes it;
+    /// with `resume` the session is taken over. `true` if it was.
+    async fn resume_kept_session(&self, _resume: bool) -> Result<bool> {
+        Ok(false)
+    }
+
     /// Drops the stored two-factor "remember" token (the account is removed).
     async fn forget_remember_token(&self) -> Result<()> {
         Ok(())

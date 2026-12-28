@@ -86,6 +86,18 @@
       WixQuietExec64 runs a command line without a console window; a deferred action reads it from the property
       with its own name. Failures are logged and ignored: none of these steps may leave a broken installation.
     -->
+    <!--
+      Upgrade and repair: ask the installing user's sesad to stop, so that it keeps its server sessions for the
+      restart (ADR 0042); a killed process cannot. Immediate (user context) and before InstallValidate, because the
+      removal of the old version already kills everything. The clients go first: the GUI would start sesad again.
+    -->
+    <CustomAction Id="SesaQuitClients" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+    <SetProperty Action="SesaSetQuitClients" Id="WixQuietExec64CmdLine" Before="SesaQuitClients" Sequence="execute"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM sesa-gui.exe /IM sesa.exe" />
+    <CustomAction Id="SesaStopDaemon" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="immediate" Return="ignore" />
+    <SetProperty Action="SesaSetStopDaemon" Id="WixQuietExec64CmdLine" Before="SesaStopDaemon" Sequence="execute"
+                 Value="&quot;[INSTALLDIR]sesa.exe&quot; daemon stop" />
+
     <!-- Ends the programs of all users (upgrade, repair, uninstall); sesad locks its accounts by ending. -->
     <CustomAction Id="SesaStopProcesses" BinaryKey="WixCA" DllEntry="WixQuietExec64" Execute="deferred" Impersonate="no" Return="ignore" />
     <SetProperty Id="SesaStopProcesses" Before="SesaStopProcesses" Sequence="execute"
@@ -103,6 +115,8 @@
                  Value="&quot;[System64Folder]reg.exe&quot; delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v sesa-gui /f" />
 
     <InstallExecuteSequence>
+      <Custom Action="SesaStopDaemon" Before="InstallValidate">WIX_UPGRADE_DETECTED OR (Installed AND NOT (REMOVE = "ALL"))</Custom>
+      <Custom Action="SesaQuitClients" Before="SesaSetStopDaemon">WIX_UPGRADE_DETECTED OR (Installed AND NOT (REMOVE = "ALL"))</Custom>
       <Custom Action="SesaStopProcesses" Before="RemoveFiles">Installed OR WIX_UPGRADE_DETECTED</Custom>
       <!-- Not during a major upgrade: the new version keeps both entries. -->
       <Custom Action="SesaRemoveAutostart" Before="SesaStopProcesses">(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE</Custom>

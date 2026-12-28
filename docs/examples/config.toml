@@ -184,6 +184,12 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [sync]
 # poll_interval = "5m"          # 30s..1h
 
+# The daemon. An orderly stop keeps the server session of each account in the OS keyring (never
+# in a file) for this long, so that a restart needs no new sign-in with two-factor code
+# (ADR 0042). "0" = off, at most "1h". Guarded: a longer time is weaker.
+# [daemon]
+# restart_token_ttl = "15m"
+
 # Update notification of the GUI (ADR 0041): one GET to github.com at start and once a day for
 # the latest release. false = no request at all. Not guarded.
 # [update]

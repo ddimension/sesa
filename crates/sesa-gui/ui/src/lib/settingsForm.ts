@@ -75,7 +75,8 @@ export function checkValue(spec: SettingSchema, v: unknown): string | null {
     case 'duration': {
       if (typeof v !== 'string') return 'expected a duration like 10m';
       if (k.allow_once && v.trim() === 'once') return null;
-      const n = parseSecs(v);
+      // zero switches a setting with `min: 0` off
+      const n = k.min === 0 && /^\s*0[smh]?\s*$/.test(v) ? 0 : parseSecs(v);
       if (n === null) return `not a duration (use <n>[smhd], ${k.allow_once ? 'once or ' : ''}${formatSecs(k.min)} to ${formatSecs(k.max)})`;
       return n < k.min || n > k.max ? `must be ${k.allow_once ? 'once or ' : ''}${formatSecs(k.min)} to ${formatSecs(k.max)}` : null;
     }

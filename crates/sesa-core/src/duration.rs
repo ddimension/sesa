@@ -45,6 +45,14 @@ pub fn parse_secs(s: &str) -> Result<u64, DurationError> {
     n.checked_mul(mult).ok_or_else(bad)
 }
 
+/// Like [`parse_secs`] for settings where zero switches something off (`0`, `0s`, `0m`, ...).
+pub fn parse_secs_or_zero(s: &str) -> Result<u64, DurationError> {
+    match s.trim() {
+        "0" | "0s" | "0m" | "0h" => Ok(0),
+        other => parse_secs(other),
+    }
+}
+
 /// Formats seconds with the largest unit that divides evenly.
 pub fn format_secs(secs: u64) -> String {
     for (unit, m) in [('d', 86_400), ('h', 3600), ('m', 60)] {

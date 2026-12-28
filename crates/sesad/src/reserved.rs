@@ -86,6 +86,12 @@ impl VaultBackend for Guarded {
     async fn lock(&self) -> Result<()> {
         self.inner.lock().await
     }
+    async fn keep_session_for_restart(&self, ttl: std::time::Duration) -> Result<bool> {
+        self.inner.keep_session_for_restart(ttl).await
+    }
+    async fn resume_kept_session(&self, resume: bool) -> Result<bool> {
+        self.inner.resume_kept_session(resume).await
+    }
     async fn forget_remember_token(&self) -> Result<()> {
         self.inner.forget_remember_token().await
     }
