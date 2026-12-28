@@ -46,6 +46,7 @@ use crate::{
     statfs_is_memfs,
 };
 
+/// Shorthand for an `Err` with a message.
 fn e<T>(m: impl Into<String>) -> Result<T> {
     Err(RenderError::Msg(m.into()))
 }
@@ -53,12 +54,17 @@ fn e<T>(m: impl Into<String>) -> Result<T> {
 /// How a file is handed to the command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileMode {
+    /// Sealed anonymous `memfd` (Linux only).
     Memfd,
+    /// Named pipe that serves the content a limited number of times.
     Fifo,
+    /// `0600` file in the private directory.
     Tmpfs,
 }
 
 impl FileMode {
+    /// The mode named `memfd`, `fifo` or `tmpfs`.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "memfd" => Some(Self::Memfd),
@@ -68,7 +74,9 @@ impl FileMode {
         }
     }
 
-    pub fn name(self) -> &'static str {
+    /// The name accepted by [`FileMode::parse`].
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Memfd => "memfd",
             Self::Fifo => "fifo",
@@ -77,7 +85,8 @@ impl FileMode {
     }
 
     /// `memfd` where the kernel has it (Linux), else `tmpfs`.
-    pub fn platform_default() -> Self {
+    #[must_use]
+    pub const fn platform_default() -> Self {
         if cfg!(target_os = "linux") { Self::Memfd } else { Self::Tmpfs }
     }
 }
@@ -87,6 +96,7 @@ pub struct FileItem<'a> {
     /// Target name (`NAME` of `--file NAME=...`): the environment variable and the
     /// `{{file:NAME}}` placeholder.
     pub name: &'a str,
+    /// Secret bytes to deliver.
     pub content: &'a [u8],
     /// File name for fifo / tmpfs paths (tools sometimes look at the extension); falls back to
     /// `name` when absent or not a plain file name.
@@ -96,6 +106,7 @@ pub struct FileItem<'a> {
 /// Options of [`FileDelivery::create`].
 #[derive(Debug, Clone)]
 pub struct FileOptions {
+    /// Delivery mode.
     pub mode: FileMode,
     /// Fifo mode: how many readers are served before the fifo disappears (default 1).
     pub max_reads: u32,
@@ -109,22 +120,41 @@ impl Default for FileOptions {
     }
 }
 
+/// A named pipe and the thread that serves it.
 #[cfg(unix)]
 struct Fifo {
+    /// Path of the named pipe.
     path: PathBuf,
+    /// Tells the writer thread to end.
     stop: Arc<AtomicBool>,
+    /// Writer thread, joined on cleanup.
     thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for FileItem<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileItem")
+            .field("name", &self.name)
+            .field("file_name", &self.file_name)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The delivered files of one run; everything is released on [`FileDelivery::cleanup`] / drop.
 pub struct FileDelivery {
+    /// Effective mode after the platform fallback.
     mode: FileMode,
+    /// Private directory (fifo and tmpfs modes).
     dir: Option<PathBuf>,
+    /// `(NAME, path)` of each delivered file.
     files: Vec<(String, PathBuf)>,
+    /// Sealed memory files, open until cleanup.
     #[cfg(unix)]
     memfds: Vec<OwnedFd>,
+    /// Named pipes being served.
     #[cfg(unix)]
     fifos: Vec<Fifo>,
+    /// Non-fatal findings to show the user.
     warnings: Vec<String>,
 }
 
@@ -137,6 +167,7 @@ impl std::fmt::Debug for FileDelivery {
     }
 }
 
+/// Whether `n` is safe as a single path component.
 fn plain_file_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 128
@@ -165,6 +196,8 @@ pub(crate) fn check_file_name(n: &str) -> Result<()> {
     Ok(())
 }
 
+/// Per-user directory for when there is no runtime directory.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the Windows version, which fails")]
 #[cfg(unix)]
 fn fallback_dir() -> Result<PathBuf> {
     let uid = sesa_platform::user::current_uid();
@@ -212,6 +245,9 @@ fn base_dir(opt: Option<&Path>) -> Result<(PathBuf, Option<String>)> {
 
 impl FileDelivery {
     /// Creates the files. Errors never contain content.
+    ///
+    /// # Errors
+    /// Duplicate names, an unusable runtime dir, or a file/descriptor operation failed.
     pub fn create(items: &[FileItem<'_>], opts: &FileOptions) -> Result<Self> {
         let mut mode = opts.mode;
         let mut warnings = Vec::new();
@@ -263,15 +299,20 @@ impl FileDelivery {
         Ok(d)
     }
 
-    pub fn mode(&self) -> FileMode {
+    /// The delivery mode in effect.
+    #[must_use]
+    pub const fn mode(&self) -> FileMode {
         self.mode
     }
 
+    /// Non-fatal findings to show the user.
+    #[must_use]
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
 
     /// `(NAME, path)` for the environment variable and the `{{file:NAME}}` placeholder.
+    #[must_use]
     pub fn placeholders(&self) -> Vec<(String, PathBuf)> {
         self.files.clone()
     }
@@ -283,6 +324,7 @@ impl FileDelivery {
         self.memfds.iter().map(AsRawFd::as_raw_fd).collect()
     }
 
+    /// Path of a file inside the private directory.
     fn entry_path(&self, it: &FileItem<'_>) -> Result<PathBuf> {
         let dir = self.dir.as_ref().ok_or_else(|| RenderError::Msg("no file dir".into()))?;
         let fname = it.file_name.filter(|n| plain_file_name(n)).unwrap_or(it.name);
@@ -290,6 +332,8 @@ impl FileDelivery {
         Ok(dir.join(fname))
     }
 
+    /// Puts the content into a sealed `memfd`.
+    #[expect(unsafe_code, reason = "std has no memfd or file seals")]
     #[cfg(target_os = "linux")]
     fn add_memfd(&mut self, it: &FileItem<'_>) -> Result<()> {
         let label = std::ffi::CString::new("sesa-file").unwrap_or_default();
@@ -325,11 +369,14 @@ impl FileDelivery {
         Ok(())
     }
 
+    /// Stub for platforms without `memfd_create`.
     #[cfg(not(target_os = "linux"))]
+    #[expect(clippy::unused_self, reason = "same signature as the Linux version")]
     fn add_memfd(&mut self, _it: &FileItem<'_>) -> Result<()> {
         e("memfd is not available on this platform")
     }
 
+    /// Writes the content to a new `0600` file, never following a symlink.
     fn add_tmpfs(&mut self, it: &FileItem<'_>) -> Result<()> {
         let path = self.entry_path(it)?;
         let mut f = private::create_private_temp_file(&path)
@@ -340,6 +387,8 @@ impl FileDelivery {
         Ok(())
     }
 
+    /// Creates a named pipe and the thread that serves it.
+    #[expect(unsafe_code, reason = "std cannot create a named pipe")]
     #[cfg(unix)]
     fn add_fifo(&mut self, it: &FileItem<'_>, max_reads: u32) -> Result<()> {
         use std::os::unix::ffi::OsStrExt;
@@ -397,6 +446,10 @@ impl Drop for FileDelivery {
 }
 
 /// Clears `FD_CLOEXEC` on `fds`. Async-signal-safe: meant for `pre_exec` closures.
+///
+/// # Errors
+/// If `fcntl` fails for a descriptor.
+#[expect(unsafe_code, reason = "std has no fcntl")]
 #[cfg(unix)]
 pub fn clear_cloexec(fds: &[RawFd]) -> std::io::Result<()> {
     for &fd in fds {
@@ -414,6 +467,8 @@ pub fn clear_cloexec(fds: &[RawFd]) -> std::io::Result<()> {
 /// Writes `data` to the fifo once per reader, `max_reads` readers at most, then unlinks it
 /// (a later `open` fails with `ENOENT` instead of blocking forever).
 #[cfg(unix)]
+#[expect(clippy::cast_sign_loss, reason = "`n` is checked to be non-negative")]
+#[expect(unsafe_code, reason = "std has no non-blocking open, poll or FIONREAD on a fifo")]
 fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
     use std::os::unix::ffi::OsStrExt;
     let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
@@ -475,8 +530,12 @@ mod tests {
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
+    /// Binary content with a NUL and invalid UTF-8.
     const BIN: &[u8] = b"\x00\x01\x02binary\xff\xfe line two\nline three\n";
 
+    /// Runs `script` with the first delivered path in `$env`, inheriting the descriptors.
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
+    #[expect(unsafe_code, reason = "std has no safe pre_exec")]
     fn run_sh(script: &str, d: &FileDelivery, env: &str) -> (bool, Vec<u8>) {
         let (_, path) = d.placeholders().remove(0);
         let fds = d.inherit_fds();
@@ -490,12 +549,14 @@ mod tests {
         (out.status.success(), out.stdout)
     }
 
+    /// One-read options rooted at `rt`.
     fn opts(mode: FileMode, rt: &Path) -> FileOptions {
         FileOptions { mode, max_reads: 1, runtime_dir: Some(rt.to_path_buf()) }
     }
 
     #[cfg(target_os = "linux")]
     #[test]
+    #[expect(unsafe_code, reason = "std has no fcntl")]
     fn memfd_is_sealed_and_readable_in_the_child() {
         let rt = tempfile::tempdir().unwrap();
         let d = FileDelivery::create(
@@ -643,7 +704,7 @@ mod windows_tests {
         FileOptions { mode, max_reads: 1, runtime_dir: Some(rt.to_path_buf()) }
     }
 
-    fn item(name: &str) -> FileItem<'_> {
+    const fn item(name: &str) -> FileItem<'_> {
         FileItem { name, content: b"dummy\x00content", file_name: Some("client.pem") }
     }
 
@@ -658,6 +719,7 @@ mod windows_tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
     fn private_file_and_cleanup() {
         let rt = tempfile::tempdir().unwrap();
         for mode in [FileMode::Tmpfs, FileMode::Memfd] {
