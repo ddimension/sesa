@@ -16,8 +16,18 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 
 ## Language
 
-- **Everything in English:** code, identifiers, comments, log/CLI messages, scripts, docs, ADRs, changelog.
+- **Everything in American English** (behavior, canceled, labeled, normalize): code, identifiers, comments, log/CLI messages, scripts, docs, ADRs, changelog. Names that are already stored or sent over a protocol keep their spelling. Applies to new and changed text; existing text is not rewritten just for spelling.
 - Conversation with the user may be German; repository content is English.
+- **Comments: compact, WHY only.** State the reason, constraint, invariant or security consequence that the code cannot show, normally in one line; no narration of the code, no history, no section banners.
+
+## Rust code style
+
+- **Suppressions** always carry a `reason` and sit on the smallest item; prefer `#[expect(...)]` over `#[allow(...)]`, so that a suppression that is no longer needed shows up.
+- **`unsafe`** only where std offers no safe way (mlock, pty, prctl, peer credentials, Win32), each with a `reason` on the smallest item.
+- **`Debug` on types that can hold secrets** is written by hand, omits those fields and ends with `finish_non_exhaustive()`.
+- No `unwrap`/`expect`/`panic!`/`todo!`/`dbg!` in non-test code where an error can be returned; no wildcard or enum glob imports.
+- **Dependencies:** the latest version; an older one only with a comment that names the reason. A new crate needs a clear advantage over std or a crate already in the tree. Dependency tables stay sorted. The same goes for npm packages, container images and GitHub Actions.
+- The workspace lint tables, `.rustfmt.toml`, `.clippy.toml` and markdownlint (reference: the rust-style kit, clippy `pedantic` + `cargo` + stricter picks) are introduced as their own package (fmt commit first, then lints per crate), not mixed into feature work. Until then new code is written so that it would pass them.
 
 ## Way of working
 
