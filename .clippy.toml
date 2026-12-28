@@ -1,0 +1,8 @@
+# .clippy.toml
+#
+# cargo clippy --all-targets --all-features
+
+# Allow `.expect()`, `.unwrap()` and `panic!()` inside #[cfg(test)] modules/tests:
+allow-expect-in-tests = true
+allow-unwrap-in-tests = true
+allow-panic-in-tests = true
