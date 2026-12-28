@@ -8,27 +8,37 @@ use crate::{GRANT_FIELD_PREFIX, serde_via_str};
 /// Selection of one field (or all fields) of a vault item.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FieldSelector {
+    /// Login user name.
     Username,
+    /// Login password.
     Password,
     /// Current TOTP code.
     Totp,
+    /// Item notes.
     Notes,
     /// URI by index; `uri` is `Uri(0)`.
     Uri(usize),
     /// Custom field by name (`field:<name>`).
     Custom(String),
+    /// Private key of an SSH key item.
     SshPrivateKey,
+    /// Public key of an SSH key item.
     SshPublicKey,
     /// Signing with the SSH key through the ssh-agent (never returns key material).
     SshSign,
+    /// Card number.
     CardNumber,
+    /// Card security code.
     CardCode,
     /// `MM/YYYY` (combination of month and year).
     CardExpiry,
     /// Name on the card (`card.cardholder`; `card.holder` is accepted as an alias).
     CardHolder,
+    /// Card brand.
     CardBrand,
+    /// Expiry month.
     CardExpMonth,
+    /// Expiry year.
     CardExpYear,
     /// Property of an identity item (`identity.<name>`).
     Identity(IdentityField),
@@ -43,27 +53,46 @@ pub enum FieldSelector {
 /// Properties of an identity item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IdentityField {
+    /// Salutation.
     Title,
+    /// Given name.
     FirstName,
+    /// Middle name.
     MiddleName,
+    /// Family name.
     LastName,
+    /// First address line.
     Address1,
+    /// Second address line.
     Address2,
+    /// Third address line.
     Address3,
+    /// City.
     City,
+    /// State or province.
     State,
+    /// Postal code.
     PostalCode,
+    /// Country.
     Country,
+    /// Company name.
     Company,
+    /// Email address.
     Email,
+    /// Phone number.
     Phone,
+    /// Social security number.
     Ssn,
+    /// User name of the identity.
     Username,
+    /// Passport number.
     PassportNumber,
+    /// Driver license number.
     LicenseNumber,
 }
 
 impl IdentityField {
+    /// Every identity property.
     pub const ALL: [Self; 18] = [
         Self::Title,
         Self::FirstName,
@@ -86,7 +115,8 @@ impl IdentityField {
     ];
 
     /// Name after `identity.`.
-    pub fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::Title => "title",
             Self::FirstName => "first_name",
@@ -109,12 +139,15 @@ impl IdentityField {
         }
     }
 
+    /// Parses an `identity.<name>` property name.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|f| f.name() == s)
     }
 
     /// Human label for pickers.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Title => "Title",
             Self::FirstName => "First name",
@@ -138,7 +171,8 @@ impl IdentityField {
     }
 
     /// Values that are sensitive (hidden in pickers by default).
-    pub fn is_secret(self) -> bool {
+    #[must_use]
+    pub const fn is_secret(self) -> bool {
         matches!(self, Self::Ssn | Self::PassportNumber | Self::LicenseNumber)
     }
 }
@@ -146,12 +180,16 @@ impl IdentityField {
 /// Error parsing a selector.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SelectorError {
+    /// Not a known selector.
     #[error("unknown selector `{0}`")]
     Unknown(String),
+    /// URI index that is not a number.
     #[error("invalid uri index in `{0}`")]
     BadIndex(String),
+    /// Custom field selector without a name.
     #[error("empty custom field name")]
     EmptyName,
+    /// Unbalanced quoting.
     #[error("malformed quoted field name `{0}`")]
     BadQuote(String),
 }
@@ -159,22 +197,26 @@ pub enum SelectorError {
 impl FieldSelector {
     /// True for custom field names reserved for grant mirror fields (`agent_*`).
     /// Such fields are never served to agents. The check is case-insensitive.
+    #[must_use]
     pub fn is_agent_field(name: &str) -> bool {
         name.len() >= GRANT_FIELD_PREFIX.len()
             && name[..GRANT_FIELD_PREFIX.len()].eq_ignore_ascii_case(GRANT_FIELD_PREFIX)
     }
 
     /// True for `attachment:<name>` and `attachment#<id>`.
-    pub fn is_attachment(&self) -> bool {
+    #[must_use]
+    pub const fn is_attachment(&self) -> bool {
         matches!(self, Self::Attachment(_) | Self::AttachmentId(_))
     }
 
     /// True if this selector names a reserved `agent_*` field.
+    #[must_use]
     pub fn touches_agent_field(&self) -> bool {
         matches!(self, Self::Custom(n) if Self::is_agent_field(n) || crate::secret::is_meta_field(n))
     }
 }
 
+/// Writes a field name, quoted where needed to parse back.
 fn write_name(f: &mut fmt::Formatter<'_>, n: &str) -> fmt::Result {
     if is_plain_name(n) {
         return f.write_str(n);
@@ -189,6 +231,7 @@ fn write_name(f: &mut fmt::Formatter<'_>, n: &str) -> fmt::Result {
     f.write_str("\"")
 }
 
+/// True if the name needs no quoting.
 fn is_plain_name(n: &str) -> bool {
     !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }

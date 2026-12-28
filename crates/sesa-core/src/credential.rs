@@ -27,6 +27,7 @@ pub const TOKEN_USERNAME: &str = "<token>";
 #[error("{0}")]
 pub struct CredError(pub String);
 
+/// Shorthand for an input error.
 fn bad<T>(m: impl Into<String>) -> Result<T, CredError> {
     Err(CredError(m.into()))
 }
@@ -40,14 +41,18 @@ fn bad<T>(m: impl Into<String>) -> Result<T, CredError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperKind {
+    /// `docker-credential-sesa`.
     Docker,
+    /// `git-credential-sesa`.
     Git,
     /// A read through the Vault-compatible API (`HelperInfo.target` is the path).
     Vault,
 }
 
 impl HelperKind {
-    pub fn as_str(self) -> &'static str {
+    /// Name used on the wire and in output.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Docker => "docker",
             Self::Git => "git",
@@ -55,7 +60,8 @@ impl HelperKind {
         }
     }
     /// Name of the pseudo agent used when no registered agent matches.
-    pub fn pseudo_name(self) -> &'static str {
+    #[must_use]
+    pub const fn pseudo_name(self) -> &'static str {
         match self {
             Self::Docker => "docker client",
             Self::Git => "git client",
@@ -63,7 +69,8 @@ impl HelperKind {
         }
     }
     /// `Agent::agent_type` of the pseudo agent.
-    pub fn pseudo_type(self) -> &'static str {
+    #[must_use]
+    pub const fn pseudo_type(self) -> &'static str {
         match self {
             Self::Docker => "docker-client",
             Self::Git => "git-client",
@@ -71,13 +78,16 @@ impl HelperKind {
         }
     }
     /// Command prefix a remembered grant's `command_pattern` is matched against.
-    pub fn command_name(self) -> &'static str {
+    #[must_use]
+    pub const fn command_name(self) -> &'static str {
         match self {
             Self::Docker => "docker-credential",
             Self::Git => "git-credential",
             Self::Vault => "vault-api",
         }
     }
+    /// Protocol of a pseudo agent's type, if it is one.
+    #[must_use]
     pub fn from_pseudo_type(t: &str) -> Option<Self> {
         match t {
             "docker-client" => Some(Self::Docker),
@@ -97,14 +107,20 @@ impl fmt::Display for HelperKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HelperOp {
+    /// Look up a credential.
     Get,
+    /// Save a credential.
     Store,
+    /// Delete a credential.
     Erase,
+    /// List servers and user names.
     List,
 }
 
 impl HelperOp {
-    pub fn as_str(self) -> &'static str {
+    /// Name used by the helper protocols.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Get => "get",
             Self::Store => "store",
@@ -112,6 +128,8 @@ impl HelperOp {
             Self::List => "list",
         }
     }
+    /// Reads a helper verb.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "get" => Some(Self::Get),
@@ -169,9 +187,13 @@ fn split_host_port(s: &str) -> Result<(String, Option<u16>), CredError> {
 /// scheme, user info, path or query. The default port 443 is dropped; Docker Hub aliases
 /// (`docker.io`, `index.docker.io`, `registry-1.docker.io`, `https://index.docker.io/v1/`)
 /// become [`DOCKER_HUB_HOST`].
+///
+/// # Errors
+///
+/// A server string without a usable host or port.
 pub fn normalize_server(input: &str) -> Result<String, CredError> {
     let s = input.trim();
-    if s.is_empty() || s.len() > MAX_SERVER_LEN * 2 || s.chars().any(|c| c.is_control()) {
+    if s.is_empty() || s.len() > MAX_SERVER_LEN * 2 || s.chars().any(char::is_control) {
         return bad("empty or invalid server");
     }
     let rest = s.split_once("://").map_or(s, |(_, r)| r);
@@ -195,6 +217,10 @@ pub fn normalize_server(input: &str) -> Result<String, CredError> {
 }
 
 /// The URL used for URI matching of a docker server: `https://<host[:port]>`.
+///
+/// # Errors
+///
+/// An invalid server.
 pub fn docker_uri(server: &str) -> Result<String, CredError> {
     Ok(format!("https://{}", normalize_server(server)?))
 }
@@ -202,6 +228,7 @@ pub fn docker_uri(server: &str) -> Result<String, CredError> {
 /// Does a configured `pattern` (`host`, `host:port`, `*.example.org`) match a normalised
 /// `server`? A pattern without a port matches any port; a wildcard matches subdomains only
 /// (not the apex domain).
+#[must_use]
 pub fn server_matches(pattern: &str, server: &str) -> bool {
     let pat = pattern.trim().to_ascii_lowercase();
     let (pat_host, pat_port) = match pat.rsplit_once(':') {
@@ -240,6 +267,10 @@ pub fn server_matches(pattern: &str, server: &str) -> bool {
 }
 
 /// Validates a configured server pattern (`host[:port]`, optional `*.` prefix).
+///
+/// # Errors
+///
+/// A pattern that is not `host[:port]` with an optional `*.` prefix.
 pub fn validate_server_pattern(p: &str) -> Result<(), CredError> {
     let t = p.trim();
     let base = t.strip_prefix("*.").unwrap_or(t);
@@ -255,12 +286,18 @@ pub fn validate_server_pattern(p: &str) -> Result<(), CredError> {
 /// `username` / `secret` of a configured entry: a field of the item or a literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CredField {
+    /// A field of the item.
     Selector(FieldSelector),
     /// `literal:<value>`; also a bare `<token>`.
     Literal(String),
 }
 
 impl CredField {
+    /// Parses a configured `username` / `secret` value.
+    ///
+    /// # Errors
+    ///
+    /// An invalid selector.
     pub fn parse(s: &str) -> Result<Self, CredError> {
         let t = s.trim();
         if t == TOKEN_USERNAME {
@@ -285,10 +322,13 @@ impl CredField {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct DockerCreds {
+    /// Registry.
     #[serde(rename = "ServerURL", default)]
     pub server_url: String,
+    /// User name.
     #[serde(default)]
     pub username: String,
+    /// Password or identity token; never logged.
     #[serde(default)]
     pub secret: String,
 }
@@ -309,15 +349,21 @@ impl fmt::Debug for DockerCreds {
 /// Parsed `git credential` input (only the attributes sesa uses are kept).
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct GitInput {
+    /// `protocol` attribute.
     pub protocol: Option<String>,
+    /// `host` attribute.
     pub host: Option<String>,
+    /// `path` attribute.
     pub path: Option<String>,
+    /// `username` attribute.
     pub username: Option<String>,
+    /// `password` attribute; redacted in `Debug`.
     pub password: Option<String>,
     /// `capability[]` lines (names only).
     pub capabilities: Vec<String>,
 }
 
+#[expect(clippy::missing_fields_in_debug, reason = "`capabilities` is left out of the output")]
 impl fmt::Debug for GitInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GitInput")
@@ -339,6 +385,11 @@ impl GitInput {
     /// Parses `key=value` lines up to an empty line or the end of the text. Unknown keys
     /// (`wwwauth[]`, `state[]`, ...) are ignored; a `url` attribute is expanded into
     /// protocol, host, path and username (git sends it with `credential.useHttpPath`).
+    ///
+    /// # Errors
+    ///
+    /// Oversized or malformed input.
+    #[expect(clippy::many_single_char_names, reason = "conventional short names while parsing")]
     pub fn parse(text: &str) -> Result<Self, CredError> {
         let mut g = Self::default();
         for (n, line) in text.split('\n').enumerate() {
@@ -385,6 +436,10 @@ impl GitInput {
     }
 
     /// Host for matching and display (`host[:port]`, lower case, default port dropped).
+    ///
+    /// # Errors
+    ///
+    /// A missing or invalid host.
     pub fn server(&self) -> Result<String, CredError> {
         let h = self
             .host
@@ -395,6 +450,10 @@ impl GitInput {
     }
 
     /// `protocol://host[/path]` of the request.
+    ///
+    /// # Errors
+    ///
+    /// A missing or invalid host.
     pub fn target(&self) -> Result<String, CredError> {
         let proto = self.protocol.as_deref().unwrap_or("https");
         let mut t = format!("{proto}://{}", self.server()?);
@@ -408,6 +467,10 @@ impl GitInput {
 
 /// `username=...\npassword=...\n` answer of `git credential get`. Values with a line break or
 /// NUL cannot be represented and are refused.
+///
+/// # Errors
+///
+/// A value containing a line break or NUL.
 pub fn format_git_get(username: &str, password: &str) -> Result<String, CredError> {
     if [username, password].iter().any(|v| v.contains(['\n', '\r', '\0'])) {
         return bad("the credential contains a line break and cannot be passed to git");

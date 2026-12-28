@@ -34,6 +34,7 @@ pub const APPROVER_ITEM_PREFIX: &str = "sesa hub approver (";
 
 /// True if `name` is reserved for the daemon's own key items (trimmed, case-insensitive,
 /// whitespace runs collapsed). No agent or inbox path may create or rename an item to it.
+#[must_use]
 pub fn is_reserved_item_name(name: &str) -> bool {
     let norm = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     norm == GRANT_KEY_ITEM_NAME || norm.starts_with(APPROVER_ITEM_PREFIX)
@@ -44,6 +45,7 @@ pub const MAX_FIELD_VALUE_BYTES: usize = 4 * 1024;
 pub const MAX_NOTES_BYTES: usize = 8 * 1024;
 /// Maximum number of URIs / non-secret custom fields of a proposed item.
 pub const MAX_URIS: usize = 10;
+/// Most custom fields on a new item.
 pub const MAX_CUSTOM_FIELDS: usize = 20;
 /// Maximum number of secret lines in one `sesa_secret_id` field.
 pub const MAX_SECRET_LINES: usize = 50;
@@ -54,13 +56,15 @@ pub const DEFAULT_MAX_OPEN_PER_AGENT: usize = 20;
 
 /// True for the reserved meta fields `sesa_secret_id`, `sesa_inbox` and `sesa_policy`
 /// (case-insensitive).
-pub fn is_meta_field(name: &str) -> bool {
+#[must_use]
+pub const fn is_meta_field(name: &str) -> bool {
     name.eq_ignore_ascii_case(SECRET_ID_FIELD)
         || name.eq_ignore_ascii_case(INBOX_FIELD)
         || name.eq_ignore_ascii_case(crate::item_policy::POLICY_FIELD)
 }
 
 /// True for names agents may not set or read: `agent_*` and the meta fields.
+#[must_use]
 pub fn is_reserved_field_name(name: &str) -> bool {
     FieldSelector::is_agent_field(name) || is_meta_field(name)
 }
@@ -90,7 +94,8 @@ pub enum SecretOrigin {
 
 impl SecretOrigin {
     /// Text of the `origin:` line and of the inbox.
-    pub fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Generated => "generated",
             Self::Captured => "captured",
@@ -102,6 +107,8 @@ impl SecretOrigin {
             Self::DockerConfigImport => "docker-config-import",
         }
     }
+    /// Parses a stored origin label.
+    #[must_use]
     pub fn from_label(s: &str) -> Option<Self> {
         match s.trim() {
             "generated" => Some(Self::Generated),
@@ -127,7 +134,10 @@ pub enum SecretSource {
     /// `--value-stdin`.
     Stdin,
     /// `value_file`: path relative to the project root (path only, never content).
-    File { path: String },
+    File {
+        /// Relative to the project root.
+        path: String,
+    },
 }
 
 impl fmt::Display for SecretOrigin {
@@ -144,6 +154,7 @@ impl fmt::Display for SecretOrigin {
 /// (`true` = bitwarden, `false` = none).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SymbolSet {
+    /// No symbols.
     None,
     /// `!@#$%^&*` (Bitwarden generator set).
     Bitwarden,
@@ -162,6 +173,7 @@ pub const MAX_CUSTOM_SYMBOLS: usize = 32;
 
 impl SymbolSet {
     /// The characters of the set (before `avoid_ambiguous`).
+    #[must_use]
     pub fn chars(&self) -> &str {
         match self {
             Self::None => "",
@@ -173,6 +185,7 @@ impl SymbolSet {
     }
 
     /// Wire/CLI text (`none`, `shell_safe`, `custom:<chars>`, ...).
+    #[must_use]
     pub fn to_text(&self) -> String {
         match self {
             Self::None => "none".into(),
@@ -184,6 +197,10 @@ impl SymbolSet {
     }
 
     /// Parses the wire/CLI text (also `true`/`false` for the legacy boolean).
+    ///
+    /// # Errors
+    ///
+    /// An unknown set or invalid custom characters.
     pub fn parse(t: &str) -> Result<Self, SecretError> {
         Ok(match t {
             "none" | "false" => Self::None,
@@ -201,6 +218,7 @@ impl SymbolSet {
         })
     }
 
+    /// Custom symbols must be printable, non-alphanumeric and unique.
     fn validate(&self) -> Result<(), SecretError> {
         if let Self::Custom(c) = self {
             if c.is_empty() || c.len() > MAX_CUSTOM_SYMBOLS {
@@ -259,6 +277,11 @@ pub enum PasswordPreset {
 }
 
 impl PasswordPreset {
+    /// Parses a preset name.
+    ///
+    /// # Errors
+    ///
+    /// Unknown preset name.
     pub fn parse(t: &str) -> Result<Self, SecretError> {
         Ok(match t.replace('-', "_").as_str() {
             "strong_shell_safe" => Self::StrongShellSafe,
@@ -270,6 +293,7 @@ impl PasswordPreset {
     }
 
     /// The spec this preset stands for.
+    #[must_use]
     pub fn spec(self) -> GenSpec {
         let (symbols, avoid_ambiguous) = match self {
             Self::StrongShellSafe => (SymbolSet::ShellSafe, true),
@@ -303,12 +327,17 @@ impl PasswordPreset {
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[serde(from = "GenSpecWire")]
 pub enum GenSpec {
+    /// Random characters.
     Password {
         /// 8-128.
         length: u8,
+        /// Use a-z.
         lowercase: bool,
+        /// Use A-Z.
         uppercase: bool,
+        /// Use 0-9.
         digits: bool,
+        /// Symbol set.
         symbols: SymbolSet,
         /// Removes `Il1O0o|` from all classes.
         avoid_ambiguous: bool,
@@ -317,30 +346,40 @@ pub enum GenSpec {
         /// Minimum counts per class (0 = no extra minimum).
         #[serde(default, skip_serializing_if = "is_zero")]
         min_lowercase: u8,
+        /// Minimum uppercase count.
         #[serde(default, skip_serializing_if = "is_zero")]
         min_uppercase: u8,
+        /// Minimum digit count.
         #[serde(default, skip_serializing_if = "is_zero")]
         min_digits: u8,
+        /// Minimum symbol count.
         #[serde(default, skip_serializing_if = "is_zero")]
         min_symbols: u8,
     },
+    /// Random words.
     Passphrase {
+        /// Number of words.
         #[serde(default = "default_words")]
         words: u8,
+        /// Text between words.
         #[serde(default = "default_sep")]
         separator: String,
+        /// Capitalize each word.
         #[serde(default)]
         capitalize: bool,
+        /// Add a digit to one word.
         #[serde(default)]
         include_number: bool,
     },
     /// `bytes` random bytes as lowercase hex.
     Hex {
+        /// Number of random bytes.
         #[serde(default = "default_bytes")]
         bytes: u16,
     },
     /// `bytes` random bytes as standard base64.
     Base64 {
+        /// Number of random bytes.
         #[serde(default = "default_bytes")]
         bytes: u16,
     },
@@ -348,7 +387,9 @@ pub enum GenSpec {
     Uuid,
 }
 
-fn is_zero(v: &u8) -> bool {
+/// Serde helper that omits zero minimums.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "signature required by serde")]
+const fn is_zero(v: &u8) -> bool {
     *v == 0
 }
 
@@ -356,39 +397,62 @@ fn is_zero(v: &u8) -> bool {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum GenSpecWire {
+    /// Random characters.
     Password {
+        /// Base values for omitted fields.
         #[serde(default)]
         preset: Option<PasswordPreset>,
+        /// Length in characters.
         length: Option<u8>,
+        /// Use a-z.
         lowercase: Option<bool>,
+        /// Use A-Z.
         uppercase: Option<bool>,
+        /// Use 0-9.
         digits: Option<bool>,
+        /// Symbol set.
         symbols: Option<SymbolSet>,
+        /// Drop look-alike characters.
         avoid_ambiguous: Option<bool>,
+        /// Require every enabled class.
         require_each_class: Option<bool>,
+        /// Minimum lowercase count.
         min_lowercase: Option<u8>,
+        /// Minimum uppercase count.
         min_uppercase: Option<u8>,
+        /// Minimum digit count.
         min_digits: Option<u8>,
+        /// Minimum symbol count.
         min_symbols: Option<u8>,
     },
+    /// Random words.
     Passphrase {
+        /// Number of words.
         #[serde(default = "default_words")]
         words: u8,
+        /// Text between words.
         #[serde(default = "default_sep")]
         separator: String,
+        /// Capitalize each word.
         #[serde(default)]
         capitalize: bool,
+        /// Add a digit to one word.
         #[serde(default)]
         include_number: bool,
     },
+    /// Random bytes as hex.
     Hex {
+        /// Number of random bytes.
         #[serde(default = "default_bytes")]
         bytes: u16,
     },
+    /// Random bytes as base64.
     Base64 {
+        /// Number of random bytes.
         #[serde(default = "default_bytes")]
         bytes: u16,
     },
+    /// Random UUID.
     Uuid,
 }
 
@@ -446,13 +510,16 @@ impl From<GenSpecWire> for GenSpec {
     }
 }
 
-fn default_words() -> u8 {
+/// Serde default of `words`.
+const fn default_words() -> u8 {
     5
 }
+/// Serde default of `separator`.
 fn default_sep() -> String {
     "-".into()
 }
-fn default_bytes() -> u16 {
+/// Serde default of `bytes`.
+const fn default_bytes() -> u16 {
     32
 }
 
@@ -469,6 +536,7 @@ impl Default for GenSpec {
 #[error("{0}")]
 pub struct SecretError(pub String);
 
+/// Shorthand for an invalid-spec error.
 fn bad<T>(m: impl Into<String>) -> Result<T, SecretError> {
     Err(SecretError(m.into()))
 }
@@ -482,12 +550,15 @@ pub const MAX_PASSWORD_LEN: u8 = 128;
 /// number of characters that must come from it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassPlan {
+    /// Characters of the class.
     pub alphabet: Vec<u8>,
+    /// Characters required from it.
     pub min: usize,
 }
 
 impl GenSpec {
     /// Resolves a password spec into its classes (validating it); `None` for other kinds.
+    #[must_use]
     pub fn password_plan(&self) -> Option<Result<(usize, Vec<ClassPlan>), SecretError>> {
         let Self::Password {
             length,
@@ -551,6 +622,10 @@ impl GenSpec {
 
     /// Checks bounds (password 8..=128 with consistent classes/minimums, passphrase 3..=20
     /// words).
+    ///
+    /// # Errors
+    ///
+    /// Limits out of range or contradicting.
     pub fn validate(&self) -> Result<(), SecretError> {
         if let Some(r) = self.password_plan() {
             return r.map(|_| ());
@@ -574,10 +649,14 @@ impl GenSpec {
 
     /// Human-readable summary for approval/inbox texts and the audit, never a value
     /// (`password, 32 chars, 4 classes, shell-safe symbols, no ambiguous characters`).
+    #[must_use]
     pub fn describe(&self) -> String {
         match self {
             Self::Password { length, symbols, avoid_ambiguous, require_each_class, .. } => {
-                let n = self.password_plan().and_then(|r| r.ok()).map_or(0, |(_, c)| c.len());
+                let n = self
+                    .password_plan()
+                    .and_then(std::result::Result::ok)
+                    .map_or(0, |(_, c)| c.len());
                 let sym = match symbols {
                     SymbolSet::None => "no symbols".to_owned(),
                     SymbolSet::Bitwarden => "symbols !@#$%^&*".into(),
@@ -609,8 +688,10 @@ impl GenSpec {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NewItemKind {
+    /// Login item.
     #[default]
     Login,
+    /// Secure note.
     SecureNote,
     /// Vaultwarden SSH key item. Only used by the daemon itself for the hub approver key
     /// (ADR 0028): the private key is the secret (`ssh.private`), `CreateItem.username` carries
@@ -622,34 +703,49 @@ pub enum NewItemKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UriMatch {
+    /// Match by registrable domain.
     Domain,
+    /// Match by host and port.
     Host,
+    /// Match by prefix.
     StartsWith,
+    /// Match the whole URI.
     Exact,
+    /// Match by regular expression.
     Regex,
+    /// Never match.
     Never,
 }
 
+/// A URI of a new login item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UriSpec {
+    /// The URI.
     pub uri: String,
+    /// Match mode; `None` uses the account default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_type: Option<UriMatch>,
 }
 
+/// Type of a custom field.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CustomFieldKind {
+    /// Visible text.
     #[default]
     Text,
+    /// Boolean.
     Boolean,
 }
 
 /// Non-secret custom field of a proposed item (secret fields come from the generator).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomFieldSpec {
+    /// Field name.
     pub name: String,
+    /// Field value.
     pub value: String,
+    /// Field type.
     #[serde(default)]
     pub kind: CustomFieldKind,
 }
@@ -657,12 +753,16 @@ pub struct CustomFieldSpec {
 /// Placement hints of an agent (names or ids); the approver decides.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacementHints {
+    /// Suggested account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Suggested organization.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
+    /// Suggested collections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub collections: Vec<String>,
+    /// Suggested folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -670,17 +770,24 @@ pub struct PlacementHints {
 /// Proposal for a NEW item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewItemSpec {
+    /// Item name.
     pub name: String,
+    /// Item type.
     #[serde(default)]
     pub kind: NewItemKind,
+    /// Login user name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// Login URIs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uris: Vec<UriSpec>,
+    /// Item notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// Additional custom fields.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<CustomFieldSpec>,
+    /// Where the agent suggests to put it.
     #[serde(default)]
     pub hints: PlacementHints,
 }
@@ -692,20 +799,32 @@ pub enum SecretTarget {
     /// A new item; `field` is the selector that receives the value (default `password`;
     /// `field:<name>` creates a hidden custom field, `totp` the login TOTP seed).
     New {
+        /// The item to create.
         item: NewItemSpec,
         #[serde(default = "default_selector")]
+        /// Selector that receives the value.
         field: String,
     },
     /// An existing item (item reference string or `secret:<id>`); the field is added or
     /// overwritten when the approver places the entry.
-    Existing { item: String, field: String },
+    Existing {
+        /// Item reference or `secret:<id>`.
+        item: String,
+        /// Selector that receives the value.
+        field: String,
+    },
 }
 
+/// Serde default of the target field.
 fn default_selector() -> String {
     "password".into()
 }
 
 /// Selectors that can receive an agent-created value.
+///
+/// # Errors
+///
+/// A selector that cannot receive a value.
 pub fn parse_target_selector(s: &str) -> Result<FieldSelector, SecretError> {
     let sel: FieldSelector =
         s.trim().parse().map_err(|e| SecretError(format!("invalid field selector: {e}")))?;
@@ -730,6 +849,10 @@ pub fn parse_target_selector(s: &str) -> Result<FieldSelector, SecretError> {
 
 /// Attachment file name check: non-empty, bounded, a plain file name (no path separators, no
 /// control characters).
+///
+/// # Errors
+///
+/// An empty, too long or unsafe file name.
 pub fn validate_attachment_name(name: &str) -> Result<(), SecretError> {
     if name.trim().is_empty()
         || name.len() > MAX_NAME_BYTES
@@ -744,6 +867,10 @@ pub fn validate_attachment_name(name: &str) -> Result<(), SecretError> {
 }
 
 /// Custom field name check: non-empty, bounded, not reserved, no control characters.
+///
+/// # Errors
+///
+/// An empty, reserved or malformed name.
 pub fn validate_custom_name(name: &str) -> Result<(), SecretError> {
     if name.trim().is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
         return bad("invalid field name");
@@ -758,6 +885,10 @@ pub fn validate_custom_name(name: &str) -> Result<(), SecretError> {
 
 impl NewItemSpec {
     /// Validates names, reserved fields and size limits of a proposal (value size excluded).
+    ///
+    /// # Errors
+    ///
+    /// An invalid name, URI, field or placement.
     pub fn validate(&self) -> Result<(), SecretError> {
         let n = self.name.trim();
         if n.is_empty()
@@ -816,6 +947,10 @@ impl NewItemSpec {
 }
 
 /// Validates a value for the target selector: size, and TOTP seed format for `totp`.
+///
+/// # Errors
+///
+/// A value that is too large or unfit for the field.
 pub fn validate_value(sel: &FieldSelector, value: &str) -> Result<(), SecretError> {
     if value.is_empty() {
         return bad("the secret value is empty");
@@ -835,13 +970,17 @@ pub fn validate_value(sel: &FieldSelector, value: &str) -> Result<(), SecretErro
 /// Accepts a base32 seed (RFC 4648, case-insensitive, spaces and `=` padding allowed, at least
 /// 16 characters = 80 bits) or an `otpauth://totp/...?secret=<base32>` URI. Returns the
 /// normalized form (seed uppercased without spaces/padding, or the URI unchanged).
+///
+/// # Errors
+///
+/// Not a base32 secret or `otpauth://totp` URI.
 pub fn validate_totp_seed(v: &str) -> Result<String, SecretError> {
     let v = v.trim();
     if let Some(rest) = v.strip_prefix("otpauth://") {
         let Some(rest) = rest.strip_prefix("totp/") else {
             return bad("only otpauth://totp/ URIs are supported");
         };
-        let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
+        let query = rest.split_once('?').map_or("", |(_, q)| q);
         let secret = query.split('&').find_map(|kv| kv.strip_prefix("secret=")).unwrap_or("");
         check_base32(secret)?;
         return Ok(v.to_owned());
@@ -849,6 +988,7 @@ pub fn validate_totp_seed(v: &str) -> Result<String, SecretError> {
     check_base32(v)
 }
 
+/// Normalizes a base32 seed and checks its length.
 fn check_base32(s: &str) -> Result<String, SecretError> {
     let norm: String = s
         .chars()
@@ -869,6 +1009,7 @@ fn check_base32(s: &str) -> Result<String, SecretError> {
 // Secret references
 
 /// Parses `secret:<uuid>`; `None` if `s` is not a secret reference.
+#[must_use]
 pub fn parse_secret_ref(s: &str) -> Option<Result<SecretId, SecretError>> {
     let rest = s.trim().strip_prefix(SECRET_REF_PREFIX)?;
     Some(rest.trim().parse::<SecretId>().map_err(|_| SecretError("invalid secret id".into())))
@@ -880,18 +1021,22 @@ pub fn parse_secret_ref(s: &str) -> Option<Result<SecretId, SecretError>> {
 /// One secret of an item: `<secret_id>: <selector>` plus `created`, `purpose`, `origin` lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretLine {
+    /// Id of the secret.
     pub id: SecretId,
     /// Selector of the field holding the value (`password`, `field:token`, `totp`, ...).
     pub selector: String,
     /// `created:` text (`<time> by <agent>`).
     pub created: Option<String>,
+    /// Why the agent created it.
     pub purpose: Option<String>,
+    /// How it was created.
     pub origin: Option<SecretOrigin>,
     /// Unknown `key: value` lines, preserved in order.
     pub extra: Vec<(String, String)>,
 }
 
 impl SecretLine {
+    /// Line without purpose and origin.
     pub fn new(id: SecretId, selector: impl Into<String>) -> Self {
         Self {
             id,
@@ -904,6 +1049,7 @@ impl SecretLine {
     }
 
     /// The selector parsed (`None` for a malformed line written by a human).
+    #[must_use]
     pub fn field(&self) -> Option<FieldSelector> {
         self.selector.parse().ok()
     }
@@ -912,6 +1058,7 @@ impl SecretLine {
 /// Content of the `sesa_secret_id` field: blocks separated by blank lines.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SecretFieldDoc {
+    /// One line per secret held by the item.
     pub lines: Vec<SecretLine>,
     /// Unknown `key: value` lines before the first block (e.g. a human `note: ...` below the
     /// format line), preserved in order.
@@ -921,12 +1068,15 @@ pub struct SecretFieldDoc {
     pub unsupported: bool,
 }
 
+/// Keeps a value on one line so it cannot inject further lines.
 fn one_line(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 impl SecretFieldDoc {
     /// Lenient parser: blocks without a valid `<uuid>: <selector>` first line are skipped.
+    #[expect(clippy::many_single_char_names, reason = "conventional short names")]
+    #[must_use]
     pub fn parse(text: &str) -> Self {
         if let crate::grant_field::TextFormat::Unsupported(_) =
             crate::grant_field::text_format(text)
@@ -978,6 +1128,7 @@ impl SecretFieldDoc {
     }
 
     /// Renders the field text: the format line, unknown header lines, then one block per secret.
+    #[must_use]
     pub fn render(&self) -> String {
         let mut out = Vec::new();
         let mut head = vec![crate::grant_field::FORMAT_LINE.to_owned()];
@@ -1004,11 +1155,15 @@ impl SecretFieldDoc {
         out.join("\n\n")
     }
 
+    /// Line of a secret.
+    #[must_use]
     pub fn get(&self, id: SecretId) -> Option<&SecretLine> {
         self.lines.iter().find(|l| l.id == id)
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// True if no secrets are recorded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
 
@@ -1020,6 +1175,7 @@ impl SecretFieldDoc {
         }
     }
 
+    /// Drops the line of a secret.
     pub fn remove(&mut self, id: SecretId) -> Option<SecretLine> {
         let i = self.lines.iter().position(|l| l.id == id)?;
         Some(self.lines.remove(i))
@@ -1027,6 +1183,7 @@ impl SecretFieldDoc {
 }
 
 /// Builds the `created:` text (`<time> by <agent>`), same time format as the grant field.
+#[must_use]
 pub fn created_text(
     t: chrono::DateTime<chrono::Utc>,
     offset: chrono::FixedOffset,
@@ -1052,13 +1209,19 @@ pub enum InboxKind {
 /// `sesa_inbox` field of the inbox cipher.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxMeta {
+    /// What the entry proposes.
     pub kind: InboxKind,
+    /// Id of the pending secret.
     pub secret_id: SecretId,
+    /// Creating agent.
     pub agent_id: Option<crate::ids::AgentId>,
+    /// Its display name.
     pub agent_name: String,
+    /// Suggested placement.
     pub hints: PlacementHints,
     /// Existing target: item reference string (`vw://...` or id) and selector.
     pub target_item: Option<String>,
+    /// Field the value is meant for.
     pub target_field: Option<String>,
     /// Existing target: account and item id resolved at creation (for the audit and picker).
     pub target_account: Option<String>,
@@ -1068,6 +1231,7 @@ pub struct InboxMeta {
     pub extra: Vec<(String, String)>,
 }
 
+/// Keys of the `sesa_inbox` field, in write order.
 const INBOX_KEYS: [&str; 13] = [
     "format",
     "kind",
@@ -1085,6 +1249,8 @@ const INBOX_KEYS: [&str; 13] = [
 ];
 
 impl InboxMeta {
+    /// Text of the `sesa_inbox` field.
+    #[must_use]
     pub fn render(&self) -> String {
         let mut v: Vec<(String, String)> = vec![
             ("format".into(), crate::grant_field::FORMAT_VALUE.into()),
@@ -1132,6 +1298,7 @@ impl InboxMeta {
     }
 
     /// Parses the field; `None` if mandatory keys are missing.
+    #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         if matches!(
             crate::grant_field::text_format(text),
@@ -1165,8 +1332,7 @@ impl InboxMeta {
                 account: get("hint_account"),
                 org: get("hint_org"),
                 collections: get("hint_collections")
-                    .map(|s| s.split('|').map(|x| x.trim().to_owned()).collect())
-                    .unwrap_or_default(),
+                    .map_or_default(|s| s.split('|').map(|x| x.trim().to_owned()).collect()),
                 folder: get("hint_folder"),
             },
             target_item: get("target_item"),
@@ -1328,6 +1494,7 @@ mod tests {
         assert!(parse_secret_ref("vw://x").is_none());
     }
 
+    #[expect(clippy::many_single_char_names, reason = "conventional short names")]
     #[test]
     fn secret_field_roundtrip() {
         let a = SecretId::new();

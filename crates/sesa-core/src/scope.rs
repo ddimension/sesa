@@ -22,24 +22,56 @@ use crate::ids::{AccountId, InstanceId};
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ScopeTarget {
     /// Every account of the instance.
-    Instance { instance: InstanceId },
+    Instance {
+        /// Configured instance.
+        instance: InstanceId,
+    },
     /// Everything the account can see.
-    Account { account: AccountId },
+    Account {
+        /// Configured account.
+        account: AccountId,
+    },
     /// The personal vault of the account.
-    Vault { account: AccountId },
+    Vault {
+        /// Owning account.
+        account: AccountId,
+    },
     /// All items of an organization.
-    Org { account: AccountId, org: Uuid },
+    Org {
+        /// Account that sees it.
+        account: AccountId,
+        /// Organization id.
+        org: Uuid,
+    },
     /// A collection (and, unless `this_level_only`, its sub-collections by name).
-    Collection { account: AccountId, org: Uuid, collection: Uuid },
+    Collection {
+        /// Account that sees it.
+        account: AccountId,
+        /// Organization id.
+        org: Uuid,
+        /// Collection id.
+        collection: Uuid,
+    },
     /// A personal folder (and, unless `this_level_only`, its sub-folders by name).
-    Folder { account: AccountId, folder: Uuid },
+    Folder {
+        /// Owning account.
+        account: AccountId,
+        /// Folder id.
+        folder: Uuid,
+    },
     /// A single item.
-    Item { account: AccountId, item: Uuid },
+    Item {
+        /// Account that sees it.
+        account: AccountId,
+        /// Item id.
+        item: Uuid,
+    },
 }
 
 impl ScopeTarget {
     /// True for the kinds that support `this_level_only` (folders and collections).
-    pub fn is_tree(&self) -> bool {
+    #[must_use]
+    pub const fn is_tree(&self) -> bool {
         matches!(self, Self::Collection { .. } | Self::Folder { .. })
     }
 }
@@ -47,6 +79,7 @@ impl ScopeTarget {
 /// One entry of a scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ScopeEntry {
+    /// What the entry covers.
     #[serde(flatten)]
     pub target: ScopeTarget,
     /// Folders/collections only: do not include sub-folders/sub-collections.
@@ -55,7 +88,9 @@ pub struct ScopeEntry {
 }
 
 impl ScopeEntry {
-    pub fn new(target: ScopeTarget) -> Self {
+    /// Entry with default options.
+    #[must_use]
+    pub const fn new(target: ScopeTarget) -> Self {
         Self { target, this_level_only: false }
     }
 }
@@ -63,6 +98,7 @@ impl ScopeEntry {
 /// The scope of one agent plus its two options.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchScope {
+    /// Entries; an item is in scope if any covers it.
     #[serde(default)]
     pub entries: Vec<ScopeEntry>,
     /// `list_items` may show URI hosts (never full URIs).
@@ -76,39 +112,54 @@ pub struct SearchScope {
 /// An id with its current name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedId {
+    /// Object id.
     pub id: Uuid,
+    /// Current name.
     pub name: String,
 }
 
 /// A collection of an organization with its current name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogCollection {
+    /// Collection id.
     pub id: Uuid,
+    /// Owning organization.
     pub org: Uuid,
+    /// Full name, nesting separated by `/`.
     pub name: String,
 }
 
 /// Names of one account (folders, organizations, collections) at one point in time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultCatalog {
+    /// Instance of the account.
     pub instance: InstanceId,
+    /// The account.
     pub account: AccountId,
+    /// Personal folders.
     pub folders: Vec<NamedId>,
+    /// Organizations.
     pub orgs: Vec<NamedId>,
+    /// Collections of those organizations.
     pub collections: Vec<CatalogCollection>,
 }
 
 /// Where an item lives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemPlacement {
+    /// Item id.
     pub id: Uuid,
+    /// Folder of the item.
     pub folder: Option<Uuid>,
+    /// Organization of the item.
     pub org: Option<Uuid>,
+    /// Collections holding the item.
     pub collections: Vec<Uuid>,
 }
 
 /// True if `candidate` is `base` itself or below it (`base/...`). With `this_level_only` only
 /// `base` itself matches.
+#[must_use]
 pub fn name_in_tree(base: &str, candidate: &str, this_level_only: bool) -> bool {
     if candidate == base {
         return true;
@@ -121,14 +172,21 @@ pub fn name_in_tree(base: &str, candidate: &str, this_level_only: bool) -> bool 
 pub struct ResolvedScope {
     /// Everything of the account is covered (instance or account entry).
     pub all: bool,
+    /// The whole personal vault is covered.
     pub personal: bool,
+    /// Organizations covered as a whole.
     pub orgs: HashSet<Uuid>,
+    /// Covered collections.
     pub collections: HashSet<Uuid>,
+    /// Covered folders.
     pub folders: HashSet<Uuid>,
+    /// Covered single items.
     pub items: HashSet<Uuid>,
 }
 
 impl ResolvedScope {
+    /// True if nothing is covered.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         !self.all
             && !self.personal
@@ -140,6 +198,7 @@ impl ResolvedScope {
 
     /// Is the item covered? An item in several matching collections is covered once (this is a
     /// plain predicate, callers iterate items, so duplicates cannot arise).
+    #[must_use]
     pub fn contains(&self, p: &ItemPlacement) -> bool {
         if self.all || self.items.contains(&p.id) {
             return true;
@@ -154,11 +213,14 @@ impl ResolvedScope {
 }
 
 impl SearchScope {
-    pub fn is_empty(&self) -> bool {
+    /// True if the scope has no entries.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
     /// Evaluates the entries that concern `cat.account` against the current names.
+    #[must_use]
     pub fn resolve(&self, cat: &VaultCatalog) -> ResolvedScope {
         let mut r = ResolvedScope::default();
         for e in &self.entries {
@@ -213,24 +275,55 @@ impl SearchScope {
 /// `<account>/<item uuid>`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScopeRef {
+    /// Instance id.
     Instance(String),
+    /// Account id.
     Account(String),
+    /// Account of the personal vault.
     Vault(String),
-    Org { account: String, org: String },
-    Collection { account: String, org: String, path: String },
-    Folder { account: String, path: String },
+    /// `org:<account>/<org>`.
+    Org {
+        /// Account id.
+        account: String,
+        /// Organization name or UUID.
+        org: String,
+    },
+    /// `collection:<account>/<org>/<path>`.
+    Collection {
+        /// Account id.
+        account: String,
+        /// Organization name or UUID.
+        org: String,
+        /// Collection name path.
+        path: String,
+    },
+    /// `folder:<account>/<path>`.
+    Folder {
+        /// Account id.
+        account: String,
+        /// Folder name path.
+        path: String,
+    },
+    /// Item reference.
     Item(String),
 }
 
+/// What is wrong with the entry.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("invalid scope entry: {0}")]
 pub struct ScopeRefError(pub String);
 
 impl ScopeRef {
+    /// Accepted forms, for help and error texts.
     pub const SYNTAX: &'static str = "instance:<id> | account:<id> | vault:<account>[/personal] | \
         org:<account>/<org> | collection:<account>/<org>/<collection path> | \
         folder:<account>/<folder path> | item:<item ref>";
 
+    /// Parses one typed entry.
+    ///
+    /// # Errors
+    ///
+    /// Unknown kind or malformed parts.
     pub fn parse(s: &str) -> Result<Self, ScopeRefError> {
         let bad = |m: &str| ScopeRefError(format!("`{s}`: {m} (syntax: {})", Self::SYNTAX));
         let (kind, rest) = s.split_once(':').ok_or_else(|| bad("missing kind"))?;

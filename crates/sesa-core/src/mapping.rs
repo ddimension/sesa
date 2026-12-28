@@ -12,16 +12,22 @@ use crate::serde_via_str;
 /// Error building or parsing a mapping.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum MappingError {
+    /// No entries at all.
     #[error("empty mapping")]
     Empty,
+    /// An empty entry between commas.
     #[error("empty mapping entry")]
     EmptyEntry,
+    /// Not a valid environment variable name.
     #[error("invalid target name `{0}` (expected [A-Za-z_][A-Za-z0-9_]*)")]
     BadTarget(String),
+    /// Two entries share a target.
     #[error("duplicate target `{0}`")]
     DuplicateTarget(String),
+    /// A bare selector without a prefix to derive the target from.
     #[error("entry `{0}` has no target and no prefix was given")]
     NeedsPrefix(String),
+    /// Invalid selector.
     #[error(transparent)]
     Selector(#[from] SelectorError),
 }
@@ -31,12 +37,19 @@ pub enum MappingError {
 pub struct EnvName(String);
 
 impl EnvName {
+    /// Validates an environment variable name.
+    ///
+    /// # Errors
+    ///
+    /// Not a valid name.
     pub fn new(s: &str) -> Result<Self, MappingError> {
         let mut c = s.chars();
         let ok = c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
             && c.all(|x| x.is_ascii_alphanumeric() || x == '_');
         if ok { Ok(Self(s.to_owned())) } else { Err(MappingError::BadTarget(s.to_owned())) }
     }
+    /// The name.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -58,7 +71,9 @@ serde_via_str!(EnvName);
 /// One `TARGET=selector` pair.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappingEntry {
+    /// Environment variable to set.
     pub target: EnvName,
+    /// Field that fills it.
     pub selector: FieldSelector,
 }
 
@@ -68,6 +83,7 @@ pub struct Mapping(Vec<MappingEntry>);
 
 /// Slugifies for environment names: uppercase, non-alphanumerics become `_`, runs collapse,
 /// edges are trimmed, and a leading digit gets a `_` prefix. May return an empty string.
+#[must_use]
 pub fn env_slug(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
@@ -85,6 +101,7 @@ pub fn env_slug(s: &str) -> String {
 /// stem and extension: `client.pem` -> `CLIENT_CERT_FILE`, `tls.key` -> `TLS_KEY_FILE`,
 /// `kubeconfig.yaml` -> `KUBECONFIG`, `id_ed25519` -> `ID_ED25519_SSH_KEY_FILE`, anything
 /// else `<NAME>_FILE`. Used for suggestions only; the user can rename the target.
+#[must_use]
 pub fn attachment_target_suffix(file_name: &str) -> String {
     let lower = file_name.to_ascii_lowercase();
     let (stem, ext) = match lower.rsplit_once('.') {
@@ -120,6 +137,7 @@ pub fn attachment_target_suffix(file_name: &str) -> String {
     format!("{slug}_{kind}")
 }
 
+/// Target suffix for a selector.
 fn suffix(sel: &FieldSelector) -> String {
     match sel {
         FieldSelector::Username => "USER".into(),
@@ -148,6 +166,10 @@ fn suffix(sel: &FieldSelector) -> String {
 
 /// Derives the conventional target name for `selector` below `prefix`.
 /// For `All` the target is the prefix itself (the bundle name).
+///
+/// # Errors
+///
+/// The derived name is not a valid variable name.
 pub fn auto_target(prefix: &str, selector: &FieldSelector) -> Result<EnvName, MappingError> {
     let p = env_slug(prefix);
     let s = suffix(selector);
@@ -161,6 +183,10 @@ pub fn auto_target(prefix: &str, selector: &FieldSelector) -> Result<EnvName, Ma
 
 impl Mapping {
     /// Builds a mapping, rejecting duplicate targets and empty input.
+    ///
+    /// # Errors
+    ///
+    /// Duplicate targets or no entries.
     pub fn new(entries: Vec<MappingEntry>) -> Result<Self, MappingError> {
         if entries.is_empty() {
             return Err(MappingError::Empty);
@@ -174,10 +200,13 @@ impl Mapping {
         Ok(Self(entries))
     }
 
+    /// Entries in order.
+    #[must_use]
     pub fn entries(&self) -> &[MappingEntry] {
         &self.0
     }
 
+    /// Selected fields in order.
     pub fn selectors(&self) -> impl Iterator<Item = &FieldSelector> {
         self.0.iter().map(|e| &e.selector)
     }
@@ -188,6 +217,10 @@ impl Mapping {
     }
 
     /// Parses a mapping; bare selectors get targets derived from `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// An invalid entry, a duplicate target or a missing prefix.
     pub fn parse_with_prefix(s: &str, prefix: Option<&str>) -> Result<Self, MappingError> {
         if s.trim().is_empty() {
             return Err(MappingError::Empty);
@@ -217,7 +250,8 @@ impl Mapping {
 
     /// True if every selector of `other` is granted by `self`. Targets are ignored.
     /// `All` covers everything except `agent_*` fields, which are never covered.
-    pub fn covers(&self, other: &Mapping) -> bool {
+    #[must_use]
+    pub fn covers(&self, other: &Self) -> bool {
         let has_all = self.selectors().any(|s| *s == FieldSelector::All);
         other.selectors().all(|want| {
             !want.touches_agent_field()
@@ -237,12 +271,18 @@ impl Mapping {
 /// the field the agent suggests for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetSpec {
+    /// Environment variable name.
     pub target: EnvName,
+    /// Field suggested by the agent.
     pub selector: Option<FieldSelector>,
 }
 
 /// Parses the targets of an item-less request: comma separated `NAME` or `NAME=selector`
 /// entries (`DB_USER,DB_PASS=password`). Targets must be unique; the list must not be empty.
+///
+/// # Errors
+///
+/// An empty list, a duplicate or an invalid entry.
 pub fn parse_targets(s: &str) -> Result<Vec<TargetSpec>, MappingError> {
     if s.trim().is_empty() {
         return Err(MappingError::Empty);
@@ -325,6 +365,7 @@ serde_via_str!(Mapping);
 /// Suggests a mapping by convention for the field picker (`--auto`).
 /// `All` and `agent_*` fields are skipped; target collisions get a numeric suffix.
 /// Returns `None` if nothing remains.
+#[must_use]
 pub fn suggest_mapping(prefix: &str, available: &[FieldSelector]) -> Option<Mapping> {
     let mut used = HashSet::new();
     let mut entries = Vec::new();

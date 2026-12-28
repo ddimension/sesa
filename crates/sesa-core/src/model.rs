@@ -27,12 +27,18 @@ pub enum AgentAuthKind {
     /// OIDC workload identity (ADR 0029): no secret exists; every connection proves the
     /// identity with a fresh JWT of the configured issuer. `identity` is the value of the
     /// issuer's identity template (e.g. the GitLab `project_path`).
-    Oidc { issuer: String, identity: String },
+    Oidc {
+        /// Name of the configured issuer.
+        issuer: String,
+        /// Required value of the identity template.
+        identity: String,
+    },
 }
 
 impl AgentAuthKind {
     /// Short label used in the grant mirror (`auth:` line) and in listings.
-    pub fn label(&self) -> &'static str {
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
         match self {
             Self::BearerToken => "bearer",
             Self::Ed25519 { .. } => "ed25519",
@@ -44,14 +50,20 @@ impl AgentAuthKind {
 /// Process/host context of a caller, gathered by the daemon (not claimed by the client).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallerContext {
+    /// Process id.
     pub pid: u32,
+    /// User id.
     pub uid: u32,
+    /// Executable path.
     pub exe: Option<PathBuf>,
+    /// Working directory.
     pub cwd: Option<PathBuf>,
     /// Executable of the anchor process (e.g. the agent CLI the call originates from). `None`
     /// for a caller in a container (see [`ContainerInfo`]).
     pub anchor_exe: Option<PathBuf>,
+    /// Display name of the anchor.
     pub anchor_label: Option<String>,
+    /// Caller host; `None` for local callers.
     pub host: Option<String>,
     /// True if the request arrived through a relay (remote host). Everything else in this
     /// struct is then REPORTED by the relay (unverified), see [`RemoteCaller`].
@@ -75,8 +87,11 @@ pub struct CallerContext {
 /// A process of the remote caller chain, as reported by the relay (unverified).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReportedProcess {
+    /// Process id.
     pub pid: u32,
+    /// Executable path.
     pub exe: Option<String>,
+    /// Command line.
     #[serde(default)]
     pub cmdline: Vec<String>,
 }
@@ -91,12 +106,16 @@ pub struct ReportedProcess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelayTrust {
+    /// Connection shared with other users.
     Shared,
+    /// Account used by one person.
     Personal,
 }
 
 impl RelayTrust {
-    pub fn as_str(self) -> &'static str {
+    /// The lower-case name of the trust level.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Shared => "shared",
             Self::Personal => "personal",
@@ -104,6 +123,7 @@ impl RelayTrust {
     }
 
     /// Parses `shared` / `personal`.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim() {
             "shared" => Some(Self::Shared),
@@ -158,7 +178,9 @@ pub const LISTENER_JOBS: &str = "jobs";
 pub struct RemoteCaller {
     /// Id of the paired relay.
     pub relay_id: crate::ids::AgentId,
+    /// Id of the paired relay.
     pub relay_host: String,
+    /// Remote user name.
     pub relay_user: String,
     /// Reported chain, innermost first.
     #[serde(default)]
@@ -185,11 +207,13 @@ pub struct RemoteCaller {
 
 impl RemoteCaller {
     /// True if the relay pairing is `shared` (other users of the remote account can use it).
+    #[must_use]
     pub fn is_shared(&self) -> bool {
         self.trust == Some(RelayTrust::Shared)
     }
 
     /// True if the connection came in on a CI jobs socket of the relay (ADR 0030).
+    #[must_use]
     pub fn is_jobs_listener(&self) -> bool {
         self.route.as_ref().and_then(|r| r.listener.as_deref()).is_some_and(|l| l == LISTENER_JOBS)
     }
@@ -222,8 +246,11 @@ impl RemoteCaller {
 /// fingerprint) and the daemon stores for the paired relay.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayInfo {
+    /// Host name claimed by the relay.
     pub host: String,
+    /// User name claimed by the relay.
     pub user: String,
+    /// Machine id claimed by the relay.
     pub machine_id: String,
     /// Trust level chosen by the approver (ADR 0018). Never taken from the relay: the daemon
     /// clears it on pairing requests and sets it on approval. `None` = paired before trust
@@ -237,6 +264,7 @@ pub const HOST_ANY: &str = "*";
 
 impl CallerContext {
     /// Short human-readable summary for approval prompts and audit (no values).
+    #[must_use]
     pub fn summary(&self) -> String {
         let who = self
             .anchor_label
@@ -247,7 +275,7 @@ impl CallerContext {
             Some(o) => format!("{} [oidc {}]", who, o.agent_name()),
             None => who,
         };
-        let host = self.host.as_deref().map(|h| format!("@{h}")).unwrap_or_default();
+        let host = self.host.as_deref().map_or_default(|h| format!("@{h}"));
         let cwd = match (&self.cwd, self.container.as_ref().and_then(|c| c.cwd_inside.as_ref())) {
             (Some(h), Some(i)) if h != i => {
                 format!(" in {} (container: {})", h.display(), i.display())
@@ -256,8 +284,7 @@ impl CallerContext {
             (None, Some(i)) => format!(" in {} (container-internal)", i.display()),
             (None, None) => String::new(),
         };
-        let cont =
-            self.container.as_ref().map(|c| format!(" [{}]", c.summary())).unwrap_or_default();
+        let cont = self.container.as_ref().map_or_default(|c| format!(" [{}]", c.summary()));
         let cwd = format!("{cwd}{cont}");
         if self.remote {
             // Reported by the relay, not verified by the daemon.
@@ -313,6 +340,7 @@ fn exe_matches(binding: &std::path::Path, exe: &std::path::Path) -> bool {
 impl Bindings {
     /// Single-line summary for lists and dialogs (`cwd=/work host=build-1 container=...`);
     /// empty text when nothing is restricted. Control characters are not filtered here.
+    #[must_use]
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if let Some(p) = &self.cwd_prefix {
@@ -333,7 +361,9 @@ impl Bindings {
         parts.join(" ")
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// True if no binding is set.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.cwd_prefix.is_none()
             && self.anchor_exe.is_none()
             && self.host.is_none()
@@ -343,6 +373,7 @@ impl Bindings {
 
     /// True if every configured restriction is satisfied. A restriction whose caller
     /// attribute is unknown does not match.
+    #[must_use]
     pub fn matches(&self, c: &CallerContext) -> bool {
         let cwd_ok = self.cwd_prefix.as_ref().is_none_or(|p| {
             c.cwd.as_ref().is_some_and(|cwd| sesa_platform::fs::path_starts_with(cwd, p))
@@ -371,15 +402,22 @@ impl Bindings {
 /// A registered agent. Holds only the token hash.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
+    /// Agent id.
     pub id: AgentId,
+    /// Name shown to people.
     pub display_name: String,
+    /// Interval in which the lease must be renewed, in seconds.
     pub renew_interval_secs: u64,
     /// Bearer agents only; key-paired (Ed25519) agents have none.
     #[serde(default)]
     pub token_hash: Option<TokenHash>,
+    /// Agent access ends here unless renewed.
     pub lease_expires_at: DateTime<Utc>,
+    /// Pairing time.
     pub created_at: DateTime<Utc>,
+    /// Where the agent may be used.
     pub bindings: Bindings,
+    /// Authentication method.
     pub auth: AgentAuthKind,
     /// Project root this agent was paired for (`sesa mcp --agent auto`); requests from
     /// outside it need approval.
@@ -406,8 +444,11 @@ pub struct Agent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantStatus {
+    /// Usable.
     Active,
+    /// Withdrawn.
     Revoked,
+    /// Past its expiry.
     Expired,
     /// A `once` grant that has been used.
     Consumed,
@@ -429,25 +470,38 @@ impl fmt::Display for GrantStatus {
 pub struct ResolvedItem {
     /// Always carries `ItemKey::Id`.
     pub item_ref: ItemRef,
+    /// Name shown to people.
     pub display_name: String,
 }
 
 /// Approval of an agent for fields of one item.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grant {
+    /// Grant id.
     pub id: GrantId,
+    /// Agent holding the grant.
     pub agent_id: AgentId,
+    /// Item it covers.
     pub item: ResolvedItem,
+    /// Fields and their target names.
     pub mapping: Mapping,
+    /// Reason the agent gave.
     pub reason: String,
+    /// Approval time.
     pub granted_at: DateTime<Utc>,
+    /// Approver.
     pub granted_by: String,
     /// `None` = unlimited.
     pub expires_at: Option<DateTime<Utc>>,
+    /// Valid for a single use.
     pub once: bool,
+    /// Number of uses.
     pub uses: u64,
+    /// Last use.
     pub last_access_at: Option<DateTime<Utc>>,
+    /// Where the grant may be used.
     pub bindings: Bindings,
+    /// Lifecycle state.
     pub status: GrantStatus,
     /// What of the command's output the agent may see. Set by the approver only.
     #[serde(default)]
@@ -475,12 +529,15 @@ pub struct Grant {
     pub rev: u64,
 }
 
-fn is_zero_rev(r: &u64) -> bool {
+/// Keeps unrevised rows in their old serialized form.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes the field by reference")]
+const fn is_zero_rev(r: &u64) -> bool {
     *r == 0
 }
 
 impl Grant {
     /// True if the grant's validity is within `max_secs` (`once` always is; unlimited never).
+    #[must_use]
     pub fn within_secs(&self, max_secs: u64) -> bool {
         self.once
             || self.expires_at.is_some_and(|e| {
@@ -491,6 +548,7 @@ impl Grant {
     /// True if the caller may use this grant: the bindings match and, for a caller that comes
     /// through a `shared` relay, the grant is bound to exactly that relay host (not `*`) and
     /// is not longer than `shared_max_grant` (ADR 0018).
+    #[must_use]
     pub fn usable_by(&self, c: &CallerContext) -> bool {
         if !self.bindings.matches(c) {
             return false;
@@ -528,10 +586,14 @@ pub enum GrantKind {
 }
 
 impl GrantKind {
+    /// True if the grant releases the value itself.
+    #[must_use]
     pub fn is_secret(&self) -> bool {
         *self == Self::Secret
     }
-    pub fn as_str(self) -> &'static str {
+    /// The lower-case kind name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Secret => "secret",
             Self::Exec => "exec",
@@ -542,6 +604,7 @@ impl GrantKind {
 
 impl Grant {
     /// Placeholder item of an [`GrantKind::Exec`] grant.
+    #[must_use]
     pub fn exec_placeholder() -> (ResolvedItem, Mapping) {
         (
             ResolvedItem {
@@ -558,6 +621,7 @@ impl Grant {
     }
 
     /// True if the time limit has passed (independent of `status`).
+    #[must_use]
     pub fn is_time_expired(&self, now: DateTime<Utc>) -> bool {
         self.expires_at.is_some_and(|e| now >= e)
     }
@@ -577,7 +641,9 @@ pub enum OutputMode {
 }
 
 impl OutputMode {
-    pub fn as_str(self) -> &'static str {
+    /// The lower-case mode name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Masked => "masked",
             Self::ExitCodeOnly => "exit-code-only",
@@ -606,6 +672,7 @@ impl std::str::FromStr for OutputMode {
 
 /// Glob match of `pattern` against the whole of `text`: `*` = any run (also empty),
 /// `?` = exactly one character, everything else literal.
+#[must_use]
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
@@ -642,17 +709,20 @@ pub const DISCOVER_COMMAND: &str = "# sesa: learn the host key only, nothing is 
 
 /// True for the approval string of a host key discovery (J1). No grant ever covers it: it is
 /// always an explicit prompt, and an approval of it cannot be remembered.
+#[must_use]
 pub fn is_discovery_command(command: &str) -> bool {
     is_ssh_command_string(command) && command.trim_end().ends_with(DISCOVER_COMMAND)
 }
 
 /// True for the command string of a signature request on a forwarded agent.
+#[must_use]
 pub fn is_forwarded_sign_command(command: &str) -> bool {
     command.strip_prefix(FORWARDED_SIGN_VERB).is_some_and(|r| r.starts_with(' '))
 }
 
 /// True when the ssh/ssh-su approval string `command` carries the `-A` marker (agent forwarding
 /// through sesa's own forward socket, F1).
+#[must_use]
 pub fn ssh_command_forwards_agent(command: &str) -> bool {
     is_ssh_command_string(command)
         && parse_ssh_parts(command.trim())
@@ -661,6 +731,7 @@ pub fn ssh_command_forwards_agent(command: &str) -> bool {
 
 /// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `scp-up `,
 /// `scp-down `).
+#[must_use]
 pub fn is_ssh_command_string(command: &str) -> bool {
     ["ssh ", "ssh-su ", "scp-up ", "scp-down "].iter().any(|v| command.starts_with(v))
 }
@@ -668,7 +739,9 @@ pub fn is_ssh_command_string(command: &str) -> bool {
 /// A parsed ssh/scp approval string: verb, login markers, destination token and the rest
 /// (remote command for `ssh`, remote path and local path for transfers).
 struct SshParts<'a> {
+    /// First word of the string.
     verb: &'a str,
+    /// Login markers with their values.
     markers: Vec<(&'a str, &'a str)>,
     /// Destination token (`[user@]host`; for transfers the part before the first `:`).
     dest: &'a str,
@@ -681,6 +754,7 @@ struct SshParts<'a> {
     su: Vec<(&'a str, &'a str)>,
 }
 
+/// Parses an ssh/scp approval string; `None` if malformed.
 fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
     let (verb, mut rest) = s.split_once(' ')?;
     let scp = match verb {
@@ -747,6 +821,7 @@ fn take_marker(s: &str) -> Option<(&str, &str, &str)> {
 /// (`*` never crosses a space, markers must match exactly, a pattern without markers does not
 /// cover a command with markers; the lone `ssh *`, `scp-up *`, `scp-down *` match everything); only the remote
 /// command / path part is a plain glob. Other commands use [`glob_match`].
+#[must_use]
 pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
     if !is_ssh_command_string(command) {
         return glob_match(pattern, command);
@@ -830,14 +905,18 @@ fn jump_match(pattern: &str, value: &str) -> bool {
 pub struct SshSuInfo {
     /// The ssh login user when the string names one.
     pub ssh_user: Option<String>,
+    /// Destination host.
     pub host: String,
+    /// Target user of `su`.
     pub su_user: String,
     /// The string names a vault login for the su password (`--su-password`).
     pub su_password: bool,
+    /// Command to run.
     pub command: String,
 }
 
 /// Takes an `ssh-su` approval string apart; `None` for every other string.
+#[must_use]
 pub fn ssh_su_info(command: &str) -> Option<SshSuInfo> {
     let command = command.trim();
     if !command.starts_with("ssh-su ") {
@@ -882,6 +961,7 @@ fn destination_match(pattern: &str, dest: &str) -> bool {
 /// missing user on either side is treated as a possible match, so the finding errs on the
 /// warning side). `ssh *` / `ssh-su *` cover every account. Used by the request review (S1b):
 /// an agent that controls the ssh account can capture the su password typed there.
+#[must_use]
 pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
     let Some(cp) = parse_ssh_parts(command) else {
         return false;
@@ -907,6 +987,7 @@ pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
 }
 
 /// Destination (`[user@]host`) and `-p` port of an ssh/scp approval command string.
+#[must_use]
 pub fn ssh_destination(command: &str) -> Option<(&str, Option<&str>)> {
     let p = parse_ssh_parts(command.trim())?;
     let port = p.markers.iter().find(|(m, _)| *m == "-p").map(|(_, v)| *v);
@@ -919,6 +1000,7 @@ pub fn ssh_destination(command: &str) -> Option<(&str, Option<&str>)> {
 /// `host:` for `scp-up` / `scp-down`.
 /// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
 /// kept part (the pattern could never be narrower than the approved host).
+#[must_use]
 pub fn ssh_host_pattern(command: &str) -> Option<String> {
     let command = command.trim();
     let (verb, rest) = command.split_once(' ')?;
@@ -996,13 +1078,21 @@ pub enum AccessMode {
 /// An agent's request for access.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessRequest {
+    /// Request id.
     pub id: RequestId,
+    /// Requesting agent.
     pub agent_id: AgentId,
+    /// Item as the agent named it.
     pub item: ItemRefInput,
+    /// Requested fields and target names.
     pub mapping: Mapping,
+    /// Reason the agent gave.
     pub reason: String,
+    /// How values would be delivered.
     pub mode: AccessMode,
+    /// Who is asking.
     pub caller: CallerContext,
+    /// Request time.
     pub created_at: DateTime<Utc>,
     /// Command line the agent wants to run (for command-bound grants and approval prompts).
     #[serde(default)]
@@ -1013,20 +1103,33 @@ pub struct AccessRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditKind {
+    /// Secret access served.
     AccessAllowed,
+    /// Secret access refused.
     AccessDenied,
+    /// An approval prompt was raised.
     ApprovalRequested,
+    /// A request was approved.
     ApprovalGranted,
+    /// A request was denied.
     ApprovalDenied,
+    /// Nobody answered a request in time.
     ApprovalTimedOut,
+    /// A grant was withdrawn.
     GrantRevoked,
     /// An approver edited a grant (detail lists the changed attributes, never values).
     GrantUpdated,
+    /// An agent renewed its lease.
     LeaseRenewed,
+    /// An agent lease ran out.
     LeaseExpired,
+    /// An agent was paired.
     AgentPaired,
+    /// An agent was removed.
     AgentRemoved,
+    /// An account was unlocked.
     Unlocked,
+    /// An account was locked.
     Locked,
     /// Legacy: a grant mirror write failed (the mirror was removed by ADR 0039; old audit
     /// logs still contain it).
@@ -1197,9 +1300,13 @@ pub enum AuditKind {
 /// Audit log entry. Never contains secret values.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuditEvent {
+    /// When it happened.
     pub timestamp: DateTime<Utc>,
+    /// What happened.
     pub kind: AuditKind,
+    /// Agent involved.
     pub agent_id: Option<AgentId>,
+    /// Grant involved.
     pub grant_id: Option<GrantId>,
     /// Display name of the item (and requested selectors), never values.
     pub item: Option<String>,
@@ -1214,7 +1321,9 @@ pub struct AuditEvent {
 }
 
 impl AuditEvent {
-    pub fn new(timestamp: DateTime<Utc>, kind: AuditKind) -> Self {
+    /// An event of `kind` with every optional field unset.
+    #[must_use]
+    pub const fn new(timestamp: DateTime<Utc>, kind: AuditKind) -> Self {
         Self {
             timestamp,
             kind,
@@ -1266,7 +1375,7 @@ pub(crate) mod testutil {
             auth: AgentAuthKind::BearerToken,
             project: None,
             agent_type: None,
-            scope: Default::default(),
+            scope: crate::scope::SearchScope::default(),
             relay: None,
             remote_trust: None,
         }
@@ -1865,6 +1974,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::many_single_char_names, reason = "short names for the fixtures")]
     fn serde_roundtrip() {
         let a = agent(5);
         let g = grant(&a, "A=password");

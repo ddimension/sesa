@@ -122,6 +122,7 @@ pub const GUARDED_KEYS: &[&str] = &[
 
 /// The guard key (`Weakening::key`) of a `config.toml` key such as `policy.max_grant_secs`, or
 /// `None` if the setting is not guarded.
+#[must_use]
 pub fn guard_key_of(toml_key: &str) -> Option<&'static str> {
     let (head, last) = toml_key.rsplit_once('.').unwrap_or(("", toml_key));
     let last = last.strip_suffix("_secs").unwrap_or(last);
@@ -143,17 +144,22 @@ pub struct Weakening {
 /// Instance facts a login depends on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceGuard {
+    /// Server URL.
     pub url: String,
+    /// Whether the server offers SSO.
     pub sso: bool,
 }
 
 /// Account facts that decide where and how a login goes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountGuard {
+    /// Instance the account logs in to.
     pub instance: InstanceId,
+    /// Login email.
     pub email: String,
     /// Effective auth method.
     pub auth: AuthMethod,
+    /// Allowed unlock methods.
     pub unlock: Vec<crate::config::UnlockMethod>,
     /// Per account override of `[quick_unlock] enabled`.
     pub quick_unlock: Option<bool>,
@@ -167,43 +173,59 @@ pub struct AccountGuard {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GuardedSettings {
+    /// Snapshot format version.
     pub version: u32,
+    /// `[policy]`.
     pub policy: Policy,
+    /// `[approver]`.
     pub approver: ApproverConfig,
     /// `[mcp]`; snapshots written before it existed hold the defaults.
     pub mcp: McpConfig,
+    /// `[quick_unlock]`.
     pub quick_unlock: QuickUnlockConfig,
+    /// `[lock]`.
     pub lock: LockConfig,
     /// `[review] rules` (ADR 0037).
     pub review_rules: bool,
     /// `[review.llm]` (ADR 0037, R2).
     pub review_llm: crate::config::ReviewLlmConfig,
+    /// `[send]`.
     pub send: SendConfig,
+    /// `[ssh_agent]`.
     pub ssh_agent: SshAgentConfig,
     /// `[ssh_exec]` (ADR 0038); snapshots written before it existed hold the defaults.
     pub ssh_exec: SshExecConfig,
     /// `[exec]`; snapshots written before it existed hold the defaults.
     pub exec: ExecConfig,
+    /// `[vault_api]`.
     pub vault_api: VaultApiConfig,
     /// `[oidc]` (ADR 0029).
     pub oidc: OidcConfig,
+    /// `[credential_helpers]`.
     pub credential_helpers: CredentialHelpersConfig,
+    /// `[limits]`.
     pub limits: LimitsConfig,
     /// `[relay]`, `None` normalized to the default section.
     pub relay: RelayConfig,
     /// `[hub]`, `None` normalized to the default (no gateways).
     pub hub: HubConfig,
+    /// `[ssh_forward]`.
     pub ssh_forward: SshForwardConfig,
+    /// Wait for a "login with device" approval, in seconds.
     pub device_login_timeout_secs: u64,
     /// `[daemon] restart_token_ttl` (ADR 0042).
     pub restart_token_ttl_secs: u64,
+    /// `[inbox] account`.
     pub inbox_account: Option<AccountId>,
     /// `[inbox] auto_grant` (ADR 0032).
     pub inbox_auto_grant: AutoGrant,
     /// `[inbox] existing_item_grant_expiry` (ADR 0032).
     pub inbox_existing_expiry: String,
+    /// `[paths]`.
     pub paths: Paths,
+    /// Accepted instances by id.
     pub instances: BTreeMap<String, InstanceGuard>,
+    /// Accepted accounts by id.
     pub accounts: BTreeMap<String, AccountGuard>,
 }
 
@@ -215,6 +237,7 @@ impl Default for GuardedSettings {
 
 impl GuardedSettings {
     /// Projection of a configuration.
+    #[must_use]
     pub fn from_config(c: &Config) -> Self {
         Self {
             version: SNAPSHOT_VERSION,
@@ -281,11 +304,19 @@ impl GuardedSettings {
     }
 
     /// The snapshot file content.
+    ///
+    /// # Errors
+    ///
+    /// Serialization failure.
     pub fn to_toml(&self) -> Result<String, String> {
         toml::to_string(self).map_err(|e| e.to_string())
     }
 
     /// Parses a snapshot file.
+    ///
+    /// # Errors
+    ///
+    /// A snapshot that does not parse.
     pub fn from_toml(s: &str) -> Result<Self, String> {
         let g: Self = toml::from_str(s).map_err(|e| e.to_string())?;
         if g.version == 0 || g.version > SNAPSHOT_VERSION {
@@ -297,6 +328,7 @@ impl GuardedSettings {
 
 /// Hex SHA-256 of the configuration file bytes: identifies the content a pending change
 /// belongs to. Clients compute it the same way over the file they wrote.
+#[must_use]
 pub fn hash_bytes(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(64);
@@ -308,31 +340,42 @@ pub fn hash_bytes(bytes: &[u8]) -> String {
 
 // ---- rendering ----
 
+/// Renders a switch.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "passed to `hold` as a function of `&T`")]
 fn show_bool(v: &bool) -> String {
     v.to_string()
 }
 
+/// Renders a duration.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "passed to `hold` as a function of `&T`")]
 fn show_secs(v: &u64) -> String {
     format_secs(*v)
 }
 
+/// Renders a plain value.
 fn show_num<T: ToString>(v: &T) -> String {
     v.to_string()
 }
 
+/// Renders an optional duration; unset means unlimited.
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn show_opt_secs(v: &Option<u64>) -> String {
     v.map_or_else(|| "unlimited".to_owned(), format_secs)
 }
 
+/// Renders an idle timeout; zero means disabled.
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "passed to `hold` as a function of `&T`")]
 fn show_idle(v: &u64) -> String {
     if *v == 0 { "disabled".to_owned() } else { format_secs(*v) }
 }
 
+/// Renders a string setting.
 #[allow(clippy::ptr_arg)] // used as `Fn(&String)` by `hold::<String>`
 fn show_str(v: &String) -> String {
     v.clone()
 }
 
+/// Renders a list setting.
 fn show_list<T: std::fmt::Display>(v: &[T]) -> String {
     if v.is_empty() {
         "(none)".to_owned()
@@ -342,6 +385,7 @@ fn show_list<T: std::fmt::Display>(v: &[T]) -> String {
 }
 
 /// A proxy URL without its password.
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn show_proxy(v: &Option<String>) -> String {
     let Some(p) = v else {
         return "(none)".to_owned();
@@ -355,10 +399,14 @@ fn show_proxy(v: &Option<String>) -> String {
     }
 }
 
+/// Renders an optional path.
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn show_path(v: &Option<PathBuf>) -> String {
     v.as_ref().map_or_else(|| "(default)".to_owned(), |p| p.display().to_string())
 }
 
+/// Renders an optional value.
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn show_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
     v.as_ref().map_or_else(|| "(default)".to_owned(), ToString::to_string)
 }
@@ -366,12 +414,14 @@ fn show_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
 // ---- comparators (weaker = true) ----
 
 /// `a` → `b` turns a protective switch off (`true` = protective).
-pub fn cmp_protective_off(acc: &bool, req: &bool) -> bool {
+#[must_use]
+pub const fn cmp_protective_off(acc: &bool, req: &bool) -> bool {
     *acc && !*req
 }
 
 /// `a` → `b` turns a permissive switch on (`true` = permissive).
-pub fn cmp_permissive_on(acc: &bool, req: &bool) -> bool {
+#[must_use]
+pub const fn cmp_permissive_on(acc: &bool, req: &bool) -> bool {
     !*acc && *req
 }
 
@@ -381,6 +431,7 @@ pub fn cmp_higher<T: PartialOrd>(acc: &T, req: &T) -> bool {
 }
 
 /// `None` = no limit; a larger limit or no limit is weaker.
+#[must_use]
 pub fn cmp_opt_higher(acc: &Option<u64>, req: &Option<u64>) -> bool {
     match (acc, req) {
         (None, _) => false,
@@ -390,7 +441,8 @@ pub fn cmp_opt_higher(acc: &Option<u64>, req: &Option<u64>) -> bool {
 }
 
 /// `0` = disabled (an idle lock that is off is the weakest).
-pub fn cmp_idle_longer(acc: &u64, req: &u64) -> bool {
+#[must_use]
+pub const fn cmp_idle_longer(acc: &u64, req: &u64) -> bool {
     match (*acc, *req) {
         (0, _) => false,
         (_, 0) => true,
@@ -413,7 +465,8 @@ pub fn cmp_loses<T: PartialEq>(acc: &[T], req: &[T]) -> bool {
     acc.iter().any(|a| !req.contains(a))
 }
 
-fn expose_rank(e: SshExpose) -> u8 {
+/// Exposure ordered from the most to the least restrictive.
+const fn expose_rank(e: SshExpose) -> u8 {
     match e {
         SshExpose::Granted => 0,
         SshExpose::List => 1,
@@ -421,7 +474,8 @@ fn expose_rank(e: SshExpose) -> u8 {
     }
 }
 
-fn list_rank(e: HelperList) -> u8 {
+/// List mode ordered from the most to the least restrictive.
+const fn list_rank(e: HelperList) -> u8 {
     match e {
         HelperList::Empty => 0,
         HelperList::Granted => 1,
@@ -434,6 +488,7 @@ fn dur_secs(s: &str) -> u64 {
 }
 
 /// `[relay] shared_max_grant` in seconds (`once` = 0, unset = default, invalid = unlimited).
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn grant_secs(v: &Option<String>) -> u64 {
     match v.as_deref().map(str::trim) {
         None => crate::config::DEFAULT_SHARED_MAX_GRANT_SECS,
@@ -461,6 +516,7 @@ fn issuers_gain(acc: &[OidcIssuerConfig], req: &[OidcIssuerConfig]) -> bool {
     })
 }
 
+/// Renders issuer names and audiences.
 fn show_issuers(v: &[OidcIssuerConfig]) -> String {
     if v.is_empty() {
         return "(none)".to_owned();
@@ -481,6 +537,7 @@ fn show_issuers(v: &[OidcIssuerConfig]) -> String {
         .join("; ")
 }
 
+/// Renders approver names and rights.
 fn show_approvers(v: &[HubApprover]) -> String {
     if v.is_empty() {
         return "(none)".to_owned();
@@ -488,14 +545,15 @@ fn show_approvers(v: &[HubApprover]) -> String {
     v.iter()
         .map(|a| {
             let fp = crate::hub::parse_ssh_ed25519(&a.pubkey)
-                .map(|k| crate::hub::ed25519_fingerprint(&k))
-                .unwrap_or_else(|_| "invalid key".to_owned());
+                .map_or_else(|_| "invalid key".to_owned(), |k| crate::hub::ed25519_fingerprint(&k));
             format!("{} = {fp}{}", a.name, if a.can_unlock { " (can unlock)" } else { "" })
         })
         .collect::<Vec<_>>()
         .join("; ")
 }
 
+/// Renders the hub notification settings.
+#[expect(clippy::ref_option, reason = "passed to `hold` as a function of `&T`")]
 fn show_notify(v: &Option<HubNotify>) -> String {
     match v {
         None => "(none)".to_owned(),
@@ -521,7 +579,9 @@ fn approvers_gain(acc: &[HubApprover], req: &[HubApprover]) -> bool {
     })
 }
 
+/// Renders the gateways and what they may do.
 fn show_gateways(v: &[HubGateway]) -> String {
+    use std::fmt::Write as _;
     if v.is_empty() {
         return "(none)".to_owned();
     }
@@ -529,10 +589,10 @@ fn show_gateways(v: &[HubGateway]) -> String {
         .map(|g| {
             let mut t = format!("{} = {} ({}", g.name, g.ssh, g.trust);
             if !g.ssh_options.is_empty() {
-                t.push_str(&format!(", options: {}", g.ssh_options.join(" ")));
+                let _ = write!(t, ", options: {}", g.ssh_options.join(" "));
             }
             if let Some(d) = &g.forward_dir {
-                t.push_str(&format!(", forward_dir: {d}"));
+                let _ = write!(t, ", forward_dir: {d}");
             }
             t.push(')');
             t
@@ -548,6 +608,7 @@ fn loopback_url(endpoint: &str) -> bool {
     c.endpoint_is_loopback()
 }
 
+/// Keeps `acc` in `req` and records a weakening if `weaker(acc, req)`.
 fn hold<T: Clone>(
     out: &mut Vec<Weakening>,
     key: &str,
@@ -564,6 +625,8 @@ fn hold<T: Clone>(
 
 /// Runs `new` through the accepted settings: returns the configuration to install (weaker
 /// guarded values replaced by the accepted ones) and the held changes (empty = nothing held).
+#[expect(clippy::many_single_char_names, reason = "short names for the configuration sections")]
+#[expect(clippy::too_many_lines, reason = "one entry per guarded setting")]
 pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening>) {
     let mut c = new.clone();
     let a = accepted;
@@ -677,7 +740,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     );
     // a held maximum can end up below the requested default: the default follows it
     if dur_secs(&c.mcp.default_exec_timeout) > dur_secs(&c.mcp.max_exec_timeout) {
-        c.mcp.default_exec_timeout = c.mcp.max_exec_timeout.clone();
+        c.mcp.default_exec_timeout.clone_from(&c.mcp.max_exec_timeout);
     }
     hold(
         out,
@@ -937,7 +1000,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &a.exec.shell,
         &mut c.exec.shell,
         |a, r| a != r && ExecConfig::is_shell_path(r),
-        |v| v.clone(),
+        std::clone::Clone::clone,
     );
 
     // vault api: enabling it, adding a TCP listener or a longer token lifetime is weaker
@@ -1130,7 +1193,14 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |v| show_gateways(v),
     );
     // desktop mode (ADR 0036): true -> false makes the daemon headless (no screen-lock locking)
-    hold(out, "hub.desktop", &a.hub.desktop, &mut hub.desktop, |a, r| *a && !*r, |v| v.to_string());
+    hold(
+        out,
+        "hub.desktop",
+        &a.hub.desktop,
+        &mut hub.desktop,
+        |a, r| *a && !*r,
+        std::string::ToString::to_string,
+    );
     // remote approvers (ADR 0028): a new approver, another key or `can_unlock` is a new way to
     // approve; removing one applies at once
     hold(
@@ -1215,7 +1285,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &a.inbox_auto_grant,
         &mut c.inbox.auto_grant,
         |a, r| r.rank() > a.rank(),
-        |v| v.to_string(),
+        std::string::ToString::to_string,
     );
     hold(
         out,
@@ -1240,6 +1310,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     (c, w)
 }
 
+/// Holds weaker changes to instances.
 fn guard_instances(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>) {
     for i in &mut c.instances {
         let Some(acc) = a.instances.get(i.id.as_str()) else {
@@ -1251,6 +1322,7 @@ fn guard_instances(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>
     }
 }
 
+/// Holds weaker changes to accounts.
 fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>) {
     // Resolve the effective auth before anything changes (needs the instances as requested).
     let resolved: Vec<AuthMethod> = c.accounts.iter().map(|x| c.auth_of(x)).collect();
@@ -1268,7 +1340,7 @@ fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>)
             &acc.instance,
             &mut acct.instance,
             cmp_changed,
-            |v| v.to_string(),
+            std::string::ToString::to_string,
         );
         hold(
             out,
@@ -1329,7 +1401,8 @@ fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>)
     }
 }
 
-fn auth_name(a: AuthMethod) -> &'static str {
+/// The name of an unlock method in `config.toml`.
+const fn auth_name(a: AuthMethod) -> &'static str {
     match a {
         AuthMethod::Sso => "sso",
         AuthMethod::Password => "password",
@@ -1338,6 +1411,7 @@ fn auth_name(a: AuthMethod) -> &'static str {
 }
 
 #[cfg(test)]
+#[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
 mod tests {
     use super::*;
 
@@ -1356,6 +1430,7 @@ mod tests {
     const ISSUER: &str = "[[oidc.issuer]]\nname = \"gitlab\"\nissuer = \"https://gitlab.example\"\naudiences = [\"sesa\"]\n";
 
     #[test]
+    #[expect(clippy::nonminimal_bool, reason = "spells out the platform default")]
     fn a_missing_approver_cli_key_follows_the_platform_default() {
         let unset = cfg("");
         assert_eq!(unset.approver.cli, !cfg!(windows));
@@ -2071,8 +2146,7 @@ mod tests {
         let (eff, w) = guard(
             &none,
             &cfg(&format!(
-                "[hub]\napprover_group = \"sesa-approvers\"\napprover_socket = \"/run/a/b.sock\"\n{}",
-                n
+                "[hub]\napprover_group = \"sesa-approvers\"\napprover_socket = \"/run/a/b.sock\"\n{n}"
             )),
         );
         assert_eq!(keys(&w), ["hub.approver_group", "hub.approver_socket", "hub.notify"]);

@@ -12,7 +12,12 @@ pub const PORTS: std::ops::RangeInclusive<u16> = 8065..=8070;
 #[derive(Debug, PartialEq, Eq)]
 pub enum Callback {
     /// `?code&state`.
-    Code { code: String, state: String },
+    Code {
+        /// Authorization code.
+        code: String,
+        /// Value to compare with the one sent.
+        state: String,
+    },
     /// `?error=...` from the identity provider.
     Error(String),
     /// Anything else (favicon, probes): answered with 404, we keep waiting.
@@ -20,6 +25,7 @@ pub enum Callback {
 }
 
 /// Parses a query string (without the leading `?`).
+#[must_use]
 pub fn parse_query(query: &str) -> Callback {
     let (mut code, mut state, mut error) = (None, None, None);
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
@@ -38,6 +44,7 @@ pub fn parse_query(query: &str) -> Callback {
 }
 
 /// The request target of `GET <target> HTTP/1.x`: `(path, query)`.
+#[must_use]
 pub fn parse_request_target(line: &str) -> Option<(String, String)> {
     let mut parts = line.split_whitespace();
     if parts.next() != Some("GET") {
@@ -48,6 +55,7 @@ pub fn parse_request_target(line: &str) -> Option<(String, String)> {
 }
 
 /// Parses the request line (`GET /?code=..&state=.. HTTP/1.1`).
+#[must_use]
 pub fn parse_request_line(line: &str) -> Callback {
     match parse_request_target(line) {
         Some((_, q)) => parse_query(&q),
@@ -58,6 +66,7 @@ pub fn parse_request_line(line: &str) -> Callback {
 /// Where the desktop has to listen for the redirect of an authorize URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RedirectTarget {
+    /// Loopback port to listen on.
     pub port: u16,
     /// Path of the redirect (`/` for the Bitwarden clients).
     pub path: String,
@@ -65,6 +74,10 @@ pub struct RedirectTarget {
 
 /// Extracts `redirect_uri` from an authorize URL. Only `http://localhost|127.0.0.1:<port>` with
 /// a port in [`PORTS`] is accepted: a hub must not make the desktop listen anywhere else.
+///
+/// # Errors
+///
+/// No `redirect_uri`, or one that is not loopback HTTP on a port in [`PORTS`].
 pub fn redirect_target(authorize_url: &str) -> Result<RedirectTarget, String> {
     let u = Url::parse(authorize_url).map_err(|_| "malformed sign-in URL".to_owned())?;
     let redirect = u
@@ -90,6 +103,7 @@ pub const PAGE: &str = "<!doctype html><html><head><meta charset=\"utf-8\"><titl
 <body><p>Login complete. You can close this window.</p></body></html>";
 
 /// A minimal HTTP/1.1 answer.
+#[must_use]
 pub fn response(status: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
@@ -99,6 +113,10 @@ Connection: close\r\nCache-Control: no-store\r\n\r\n{body}",
 }
 
 /// Validates a relayed or received callback against the expected `state`; returns the code.
+///
+/// # Errors
+///
+/// An identity provider error, a wrong `state` or an unexpected request.
 pub fn check(cb: Callback, expected_state: &str) -> Result<String, String> {
     match cb {
         Callback::Code { code, state } => {
