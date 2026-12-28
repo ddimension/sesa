@@ -51,8 +51,11 @@ Rules:
 /// Where to find the daemon and the agent token.
 #[derive(Debug, Clone, Default)]
 pub struct McpOptions {
+    /// Daemon socket (`--socket`).
     pub socket: Option<PathBuf>,
+    /// Config file (`--config`).
     pub config: Option<PathBuf>,
+    /// Agent token file (`--token-file`).
     pub token_file: Option<PathBuf>,
     /// Agent name (Ed25519 key `<config dir>/agents/NAME.key`).
     pub agent: Option<String>,
@@ -70,6 +73,9 @@ pub struct McpOptions {
 }
 
 /// Runs the server on stdin/stdout until EOF.
+///
+/// # Errors
+/// Reading stdin failed.
 pub async fn run_stdio(opts: McpOptions) -> std::io::Result<()> {
     let input = tokio::io::BufReader::new(tokio::io::stdin());
     serve(opts, input, tokio::io::stdout()).await
@@ -77,15 +83,20 @@ pub async fn run_stdio(opts: McpOptions) -> std::io::Result<()> {
 
 /// One JSON-RPC session: the shared output, requests we sent to the client and their answers.
 struct Session<W> {
+    /// Tool implementations and their connection to the daemon.
     state: tools::State,
+    /// Output stream, shared by replies and server requests.
     out: Mutex<W>,
+    /// Server requests awaiting a reply, by request id.
     waiting: std::sync::Mutex<HashMap<String, oneshot::Sender<Value>>>,
+    /// Counter for server request ids.
     next_id: AtomicU64,
     /// The client declared the `roots` capability.
     client_roots: AtomicBool,
 }
 
 impl<W: AsyncWrite + Unpin + Send + 'static> Session<W> {
+    /// Writes one newline-delimited message; a closed pipe is ignored.
     async fn send(&self, msg: &Value) {
         let mut o = self.out.lock().await;
         let mut s = msg.to_string();
@@ -100,10 +111,13 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Session<W> {
     async fn refresh_roots(&self) {
         let id = format!("sesa-roots-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
+        self.waiting
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id.clone(), tx);
         self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "roots/list"})).await;
         let reply = tokio::time::timeout(self.state.roots_timeout(), rx).await;
-        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
         let root = reply.ok().and_then(Result::ok).and_then(|m| {
             m["result"]["roots"].as_array().and_then(|rs| {
                 rs.iter()
@@ -116,6 +130,9 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Session<W> {
 }
 
 /// Serves one session over the given streams.
+///
+/// # Errors
+/// Reading `input` failed.
 pub async fn serve<R, W>(opts: McpOptions, input: R, output: W) -> std::io::Result<()>
 where
     R: AsyncBufRead + Unpin,
@@ -136,7 +153,7 @@ where
         }
         let session = session.clone();
         tasks.spawn(async move {
-            if let Some(reply) = handle_line(&session, &line).await {
+            if let Some(reply) = Box::pin(handle_line(&session, &line)).await {
                 session.send(&reply).await;
             }
             // A run interrupted by a signal ends the process with it once the last run of this
@@ -165,10 +182,13 @@ async fn instructions(state: &tools::State) -> String {
     }
 }
 
+/// A JSON-RPC error response.
+#[expect(clippy::needless_pass_by_value, reason = "callers hand over the request id")]
 fn error(id: Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
+/// Handles one input line; `None` when there is nothing to reply.
 async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
     session: &Session<W>,
     line: &str,
@@ -186,7 +206,11 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
     let Some(method) = method else {
         // Response to a request we sent (roots/list).
         if let Some(rid) = id.as_ref().and_then(Value::as_str) {
-            let tx = session.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(rid);
+            let tx = session
+                .waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(rid);
             if let Some(tx) = tx {
                 let _ = tx.send(msg);
             }
@@ -230,7 +254,7 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
                 return Some(error(id, -32602, "missing tool name"));
             };
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            match state.call(name, args).await {
+            match Box::pin(state.call(name, args)).await {
                 Some(r) => r,
                 None => return Some(error(id, -32602, "unknown tool")),
             }
@@ -294,6 +318,6 @@ mod tests {
         for t in tool_definitions().as_array().unwrap() {
             assert_eq!(t["inputSchema"]["type"], "object");
         }
-        assert!(!INSTRUCTIONS.is_empty());
+        assert_ne!(INSTRUCTIONS, "");
     }
 }
