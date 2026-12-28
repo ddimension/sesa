@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-28
+
 ### Added
 - A restart of `sesad` no longer forces a new sign-in with two-factor code ([ADR 0042](docs/adr/0042-refresh-token-across-restarts.md)): an orderly stop keeps the refresh token in the OS keyring (never in a file) for `[daemon] restart_token_ttl` (default `15m`, `0` = off, at most `1h`, guarded); the next start reads and deletes it. Unlocking is unchanged. The Windows MSI stops the daemon of the installing user before it ends the programs.
 - SSO accounts with two-factor login in Vaultwarden can sign in: sesa asks for the TOTP code after the browser sign-in and uses the remember token like a password login.
