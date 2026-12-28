@@ -1617,14 +1617,15 @@ mod tests {
     #[test]
     fn guarded_keys_match_the_guard() {
         let src = include_str!("config_guard.rs");
-        let lines: Vec<&str> = src.lines().map(str::trim).collect();
+        // the calls are found on one line or wrapped, however rustfmt breaks them; comments do not count
+        let code: Vec<&str> = src.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        let code = code.join("\n");
         let mut used: Vec<&str> = Vec::new();
-        for (i, l) in lines.iter().enumerate() {
-            if *l == "out," {
-                let next = lines[i + 1];
-                if let Some(k) = next.strip_prefix('"').and_then(|r| r.strip_suffix("\",")) {
-                    used.push(k);
-                }
+        for call in code.split("hold(").skip(1) {
+            let Some(args) = call.trim_start().strip_prefix("out,") else { continue };
+            let Some(rest) = args.trim_start().strip_prefix('"') else { continue };
+            if let Some((key, _)) = rest.split_once("\",") {
+                used.push(key);
             }
         }
         // instance and account keys are built with `format!` and not listed
