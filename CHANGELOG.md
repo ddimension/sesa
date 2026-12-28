@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-28
+
+v0.4.1 and v0.4.2 were tagged but never published (first the MSI signing, then the publish step failed); their changes are part of this release: see [0.4.2](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#042---2026-12-28) (Rust 1.101 and all dependencies, 10-digit TOTP, host dialog and approval dialog fixes) and [0.4.1](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
+
 ### Added
 
 - The build and test scripts can use rootless podman instead of docker: automatically when `docker` is missing, or with `SESA_CONTAINER_ENGINE=podman`. Docker stays the default.
