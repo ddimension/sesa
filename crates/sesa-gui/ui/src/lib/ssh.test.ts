@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { limitLabel, envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches, signOnceOnly, forwardedViaText } from './ssh';
+import { limitLabel, envLine, shQuote, availableLimits, defaultLimit, hostText, signText, sshPattern, sshPatternMatches, signOnceOnly, forwardedViaText, commandLogin } from './ssh';
 
 const full = { host: 'host.example', host_key: 'SHA256:abc', command: 'ssh-sign host.example SHA256:abc' };
 const none = { host: null, host_key: null, command: 'ssh-sign - -' };
@@ -65,5 +65,13 @@ describe('forwarded signatures (F1) without an onward host key', () => {
     expect(signOnceOnly({ host_key: null })).toBe(false);
     expect(forwardedViaText({ forwarded_via: 'build1' })).toBe('build1 (reported by the client, not verified)');
     expect(forwardedViaText({ forwarded_via: 'build1', forwarded_via_verified: true })).toBe('build1');
+  });
+});
+
+describe('command request summary', () => {
+  it('names the vault login and says so when there is none', () => {
+    expect(commandLogin('password: web1 root')).toBe('password: web1 root');
+    expect(commandLogin(null)).toBe('no vault item');
+    expect(commandLogin(undefined)).toBe('no vault item');
   });
 });

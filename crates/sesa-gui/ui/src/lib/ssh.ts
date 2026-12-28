@@ -96,3 +96,8 @@ export function shQuote(v: string): string {
 export function envLine(socket: string): string {
   return `export SSH_AUTH_SOCK=${shQuote(socket)}`;
 }
+
+/** Request summary of a command approval: the vault login the daemon names (ssh_exec, ssh_copy). */
+export function commandLogin(vaultLogin: string | null | undefined): string {
+  return clean(vaultLogin).trim() || 'no vault item';
+}

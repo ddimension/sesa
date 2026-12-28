@@ -166,6 +166,8 @@ export interface CaptureCommandKind {
   reason: string;
   /** One line supplied by sesa (ssh_exec: the key), never agent text (ADR 0038). */
   context?: string | null;
+  /** ssh_exec / ssh_copy: the vault items of the login (`password: <name>`), from the daemon (older daemons: absent). */
+  vault_login?: string | null;
 }
 
 export type SendDeliver = 'agent' | 'approver';

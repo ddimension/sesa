@@ -1730,6 +1730,11 @@ pub enum PendingKind {
         /// authenticates, ADR 0038); never agent text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context: Option<String>,
+        /// `ssh_exec` / `ssh_copy`: the vault items the announced execution logs in with
+        /// (`key: <name>`, `password: <name>`, ...) for the request summary; never agent text.
+        /// `None` when no vault item is used.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_login: Option<String>,
     },
     /// An agent wants to share a secret with a third party through a Bitwarden Send (ADR 0015).
     /// Always needs a fresh decision (never covered by a grant). The decision carries

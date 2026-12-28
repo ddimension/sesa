@@ -358,6 +358,7 @@ function pending(kind: MockKind): PendingApproval {
       cwd: PROJECT,
       captures: [],
       context: 'key: Deploy key for the production database cluster (SHA256:Lq3Zsmockmockmockmockmockmockmockmockmock) from the vault; signs only for this command',
+      vault_login: 'key: Deploy key for the production database cluster',
       reason: danger
         ? 'Upgrade the monitoring agent on the primary database host to the version that fixes the memory leak seen in the nightly report; I will check the service status afterwards. '.repeat(2)
         : 'Restart nginx on web-1 after the certificate renewal so that the new certificate is served',

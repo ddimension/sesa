@@ -1100,6 +1100,7 @@ mod tests {
             captures: vec!["TOKEN".into()],
             reason: "r".into(),
             context: None,
+            vault_login: None,
         };
         let (_, body) = notification_text(&c);
         assert_eq!(

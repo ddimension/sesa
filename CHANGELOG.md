@@ -8,6 +8,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - CI: `scripts/build-static.sh` retries the image build (the base image mirror fails now and then).
 - Docs: step-by-step installation guides from zero including Claude Code for [Linux](docs/install-linux.md) and [Windows 11](docs/install-windows.md), linked from the README.
 
+### Fixed
+- Model review: an `ssh_copy` upload could be described as a download. The prompt now says which way `scp-up` and `scp-down` copy, and the context sesa gives the model names the direction of the announced transfer.
+- GUI: the request summary of an `ssh_exec` / `ssh_copy` command approval said "no vault item" although the login is a vault key or password; it now names it (the daemon sends the names in the new `vault_login` field).
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

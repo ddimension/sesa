@@ -339,6 +339,36 @@ impl SshState {
         self.exec.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The vault items an announced execution logs in with, short enough for a request
+    /// summary: destination first, then the su password and the jump hosts (J1).
+    pub(crate) fn exec_vault_login(&self, agent: AgentId, command: &str) -> Option<String> {
+        if !is_ssh_exec_command(command) {
+            return None;
+        }
+        let st = self.exec();
+        let (pid, e) = st.entries.iter().find(|(_, e)| {
+            e.agent_id == agent
+                && e.command == command
+                && e.approved_at.is_none()
+                && e.hop_of.is_none()
+        })?;
+        let mut items = vault_items(e, "");
+        if let Some(p) = e.su.as_ref().and_then(|su| su.password.as_ref()) {
+            items.push(format!("su password: {}", clean(&p.name)));
+        }
+        let mut hops: Vec<(usize, &Entry)> = st
+            .entries
+            .values()
+            .filter(|h| h.approved_at.is_none())
+            .filter_map(|h| h.hop_of.filter(|(p, _)| p == pid).map(|(_, i)| (i, h)))
+            .collect();
+        hops.sort_by_key(|(i, _)| *i);
+        for (_, h) in hops {
+            items.extend(vault_items(h, "jump host "));
+        }
+        (!items.is_empty()).then(|| items.join(", "))
+    }
+
     /// The line shown to the approver for an announced `ssh_exec` command.
     pub(crate) fn exec_context(
         &self,
@@ -863,6 +893,15 @@ fn login_lines(e: &Entry, prefix: &str) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// The vault key and password of one execution (or hop) by name.
+fn vault_items(e: &Entry, prefix: &str) -> Vec<String> {
+    let key = e.key.iter().map(|k| ("key", &k.name));
+    let password = e.password.iter().map(|p| ("password", &p.name));
+    key.chain(password)
+        .map(|(kind, name)| format!("{prefix}{kind}: {}", clean(name)))
+        .collect()
 }
 
 fn clean(s: &str) -> String {

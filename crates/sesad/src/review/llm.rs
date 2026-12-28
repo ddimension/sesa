@@ -65,7 +65,8 @@ How sesa delivers secrets: the requested fields are injected as the listed envir
 the command (exec mode), or, for a command `ssh [-i SHA256:<fp>] [--password <login item>] [-J <jump hosts>] [-p P] \
 [user@]host <cmd>` or `scp-up|scp-down ... host:<remote> <local>`, used by sesa itself for the ssh login \
 (key, or password through askpass) without the agent seeing them; the part after the host runs on that \
-remote host. A secret used only for the login is expected, not a mismatch. \"output_mode\" in the \
+remote host. `scp-up` copies the LOCAL file (the last word) TO the remote path on the host (an upload); \
+`scp-down` copies the remote path FROM the host to the local path (a download). A secret used only for the login is expected, not a mismatch. \"output_mode\" in the \
 request is the access mode: exec = the command runs under sesa and its output is masked by sesa (the \
 human may further restrict it to the exit code or to success/failure, then the agent gets no output), \
 reveal = the agent itself sees the secret value, verify = the value is only compared, never shown.
@@ -104,6 +105,15 @@ pub fn system_prompt(language: &str, deep: bool) -> String {
     }
     p.push_str(&format!(" Write in {lang}."));
     p
+}
+
+/// Which way a transfer verb of an announced execution copies; `None` for `ssh` and `ssh-su`.
+fn scp_direction(verb: &str) -> Option<&'static str> {
+    match verb {
+        "scp-up" => Some("upload: local file -> remote host"),
+        "scp-down" => Some("download: remote host -> local file"),
+        _ => None,
+    }
 }
 
 /// One or two ASCII words, at most 20 characters (see
@@ -642,6 +652,9 @@ impl Inner {
         {
             let mut ssh = serde_json::Map::new();
             ssh.insert("kind".into(), t.verb.into());
+            if let Some(d) = scp_direction(t.verb) {
+                ssh.insert("direction".into(), d.into());
+            }
             ssh.insert("host".into(), clean_text(&t.host, 100).into());
             if let Some(u) = &t.user {
                 ssh.insert("user".into(), clean_text(u, 60).into());
@@ -1073,6 +1086,24 @@ mod tests {
                 .unwrap()
                 .contains("Deutsch")
         );
+    }
+
+    #[test]
+    fn scp_direction_is_in_the_context_and_the_prompt() {
+        use crate::sshagent::login::Verb;
+        assert_eq!(
+            scp_direction(Verb::ScpUp.word()),
+            Some("upload: local file -> remote host")
+        );
+        assert_eq!(
+            scp_direction(Verb::ScpDown.word()),
+            Some("download: remote host -> local file")
+        );
+        assert_eq!(scp_direction(Verb::Ssh.word()), None);
+        assert_eq!(scp_direction(Verb::SshSu.word()), None);
+        let sys = system_prompt("English", false);
+        assert!(sys.contains("`scp-up` copies the LOCAL file (the last word) TO the remote path"));
+        assert!(sys.contains("`scp-down` copies the remote path FROM the host to the local path"));
     }
 
     #[test]

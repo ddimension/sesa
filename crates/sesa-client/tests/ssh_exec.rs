@@ -1108,12 +1108,16 @@ async fn password_login_goes_through_the_askpass_helper_and_is_remembered() {
     let t = spawn_exec(&agent, askpass_opts(), spec_plain(), "echo hi").await;
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     let PendingKind::CaptureCommand {
-        command, context, ..
+        command,
+        context,
+        vault_login,
+        ..
     } = &p.kind
     else {
         panic!("{:?}", p.kind)
     };
     // the daemon names the login source in the approved string and in the context line
+    assert_eq!(vault_login.as_deref(), Some("password: web1 root"));
     let c = context.as_deref().unwrap();
     assert!(c.contains("password: web1 root from the vault"), "{c}");
     assert!(!c.contains("key:"), "{c}");
@@ -1185,11 +1189,18 @@ async fn a_vault_key_is_tried_before_the_password_and_both_are_named() {
     let t = spawn_exec(&agent, askpass_opts(), spec_plain(), "echo hi").await;
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     let PendingKind::CaptureCommand {
-        command, context, ..
+        command,
+        context,
+        vault_login,
+        ..
     } = &p.kind
     else {
         panic!()
     };
+    assert_eq!(
+        vault_login.as_deref(),
+        Some("key: web key, password: web1 root")
+    );
     let c = context.as_deref().unwrap();
     assert!(
         c.contains("key: web key") && c.contains("password: web1 root"),

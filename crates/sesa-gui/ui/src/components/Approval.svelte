@@ -19,7 +19,7 @@
   import { useConfirmQuestion, useConfirmReason, useConfirmation } from '../lib/itemPolicy';
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
-  import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, type SshLimit } from '../lib/ssh';
+  import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, commandLogin, type SshLimit } from '../lib/ssh';
   import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSuInfo } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
@@ -555,7 +555,7 @@
   // Compact summary that stays visible while the long review scrolls (agent, item, command, fit, severity).
   const reviewHdr = $derived(current && (access || pick || multi || capture) ? reviewHeader(current) : null);
   const stickyItem = $derived(
-    access ? clean(ssh ? ssh.key_name : (access.item_display ?? access.item)) : multi ? 'several items' : pick ? 'item to be chosen' : 'no vault item',
+    access ? clean(ssh ? ssh.key_name : (access.item_display ?? access.item)) : multi ? 'several items' : pick ? 'item to be chosen' : commandLogin(capture?.vault_login),
   );
   const stickyCommand = $derived(clean(capture?.command ?? req?.command ?? ''));
   const stickyTitle = $derived(`${clean(current?.agent_name ?? '')} \u2192 ${stickyItem}${stickyCommand ? `\n${stickyCommand}` : ''}`);
