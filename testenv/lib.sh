@@ -2,11 +2,14 @@
 TE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 P="$(dirname "$TE_DIR")"
 DATA="$P/.testenv"
+# shellcheck source=scripts/container.sh
+source "$P/scripts/container.sh"
 ENV_FILE="$DATA/.env"
 KC_URL=http://localhost:18081
 VW_URL=http://localhost:18080
 VW2_URL=http://localhost:18082   # instance without SSO
-if command -v docker-compose >/dev/null 2>&1; then DC=(docker-compose); else DC=(docker compose); fi
+# A standalone docker-compose would talk to the docker socket, not to podman.
+if [ "$SESA_CONTAINER_ENGINE" != podman ] && command -v docker-compose >/dev/null 2>&1; then DC=(docker-compose); else DC=(docker compose); fi
 dc() { "${DC[@]}" -p sesa-testenv --env-file "$ENV_FILE" -f "$TE_DIR/compose.yaml" "$@"; }
 # curl on the host network: runs in a throwaway container because some shells (e.g. sandbox/netns)
 # cannot see the host ports. A direct host curl would be equivalent.

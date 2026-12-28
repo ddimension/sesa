@@ -14,11 +14,13 @@
 # to the target needs its own (forwarded) signature approval, a denied one fails, and without
 # `forward_agent` the remote has no agent. Both networks, the
 # containers and the key directory are removed afterwards.
-# Needs docker and network access (apt, image build). Usage: scripts/test-ssh-real.sh
+# Needs docker or podman and network access (apt, image build). Usage: scripts/test-ssh-real.sh
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
+# shellcheck source=scripts/container.sh
+source "$SCRIPT_DIR/container.sh"
 cd "$(dirname "$SCRIPT_DIR")"
 
 cargo build -q -p sesa-cli 2>&1 || exit 1

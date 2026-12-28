@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Build with cache reuse, output under $SESA_RELEASE_ROOT, and cleanup.
 # Usage: scripts/build.sh [--release|--debug] [--ci] [--with-gui] [--no-static]
-#   --with-gui   also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker)
-#   --no-static  skip the static musl server build (scripts/build-static.sh, needs docker); it produces
+#   --with-gui   also builds sesa-gui in the build container (scripts/build-gui.sh, needs docker or podman)
+#   --no-static  skip the static musl server build (scripts/build-static.sh, needs docker or podman); it produces
 #                <version>/linux-x86_64-musl/ for `sesa remote add|upgrade`; with dpkg-deb present it then also
 #                builds <version>/linux-x86_64-deb/sesa_<version>_amd64.deb (scripts/build-deb.sh)
 set -euo pipefail

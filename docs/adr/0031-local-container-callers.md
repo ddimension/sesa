@@ -24,4 +24,4 @@ Agents and tools increasingly run in containers on the same machine as `sesad` (
 - A container with details unavailable (no CLI, `inspect = off`, containerd/CRI-O without a CLI) can only be bound through the host directory binding, not by image.
 - Remote docker contexts and docker-in-docker are not supported: the cgroup and mounts are read on the host that runs `sesad`.
 - Rootful docker with a container running as root fails the same-uid rule (documented).
-- Not verified: Kubernetes, containerd/CRI-O without a docker or podman CLI, Podman Quadlet. Real docker is exercised in the e2e script.
+- Not verified: Kubernetes, containerd/CRI-O without a docker or podman CLI, Podman Quadlet. Real docker or rootless podman is exercised in the e2e script.

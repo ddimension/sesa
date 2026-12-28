@@ -15,7 +15,7 @@ The Tauri GUI (`crates/sesa-gui`) needs GTK 3, WebKitGTK 4.1, libayatana-appindi
 
 ## Consequences
 
-- Building the GUI needs Docker; building everything else does not. The first run builds the image (a few minutes), later runs reuse it (rebuilt automatically when the Dockerfile changes).
+- Building the GUI needs Docker or podman; building everything else does not. The first run builds the image (a few minutes), later runs reuse it (rebuilt automatically when the Dockerfile changes).
 - The binary links dynamically against the host's webkit2gtk-4.1/GTK/appindicator runtime libraries; it is not portable to other distributions (a bundle format such as AppImage is out of scope for now).
 - The GUI crate does not use workspace inheritance for dependencies; its own lock file pins the Tauri dependency tree.
 - Alternative considered: installing the dev packages on the host (needs root) or `default-members` in the main workspace (still breaks `--workspace` checks on the host).

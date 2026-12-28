@@ -8,6 +8,8 @@
 #                    (`scripts/hostnet-test.sh` finds and runs the integration tests this way)
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/container.sh
+source "$ROOT/scripts/container.sh"
 TARGET="${CARGO_TARGET_DIR:-/vol/release/sesa/cache/target}"
 bin="${1:?binary name missing}"; shift
 if [[ "$bin" == /* ]]; then

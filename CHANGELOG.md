@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- The build and test scripts can use rootless podman instead of docker: automatically when `docker` is missing, or with `SESA_CONTAINER_ENGINE=podman`. Docker stays the default.
+
 ### Changed
 
 - The GUI frontend no longer uses deprecated Svelte syntax (declaration tags, `class` attribute and attachments instead of `{@const}`, `class:` and `use:`); behavior is unchanged.

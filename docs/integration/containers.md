@@ -62,4 +62,4 @@ A connection from a container never gets the approver role, even with the same u
 - docker-in-docker and remote Docker contexts (`DOCKER_HOST=ssh://...`): not supported; the cgroup and mounts are read on the host that runs `sesad`.
 - containerd/CRI-O (Kubernetes) have no CLI the daemon uses: id only.
 - A second socket for other uids is an open option (ADR 0031), not built.
-- Tested with Docker; podman is covered by output-format tests only.
+- Tested with Docker and rootless podman (`scripts/e2e-testenv.sh`).

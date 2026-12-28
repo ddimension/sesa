@@ -101,7 +101,7 @@ Run `sesa_X.Y.Z_x64.msi` from the release page (unsigned: SmartScreen asks for c
 
 ```bash
 scripts/build.sh              # release build into $SESA_RELEASE_ROOT/<version>/<platform>/ (also the static musl build; --no-static skips it)
-scripts/build.sh --with-gui   # also the GUI (Docker build container)
+scripts/build.sh --with-gui   # also the GUI (docker or podman build container)
 scripts/install.sh            # copies sesa, sesad (and sesa-gui, if built) to ~/bin
 scripts/install.sh --desktop  # also the application menu entry and icon of the GUI
 ```

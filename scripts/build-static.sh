@@ -27,7 +27,9 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
-command -v docker >/dev/null || fail "docker is required for the static build (or use --no-static with build.sh)"
+# shellcheck source=scripts/container.sh
+source "$SCRIPT_DIR/container.sh"
+command -v docker >/dev/null || fail "docker or podman is required for the static build (or use --no-static with build.sh)"
 cd "$PROJECT_DIR"
 
 IMAGE="sesa-build-musl:alpine"

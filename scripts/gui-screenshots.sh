@@ -18,6 +18,8 @@ OUT="$SCRATCH/gui-shots/$LABEL"
 DIST="$SCRATCH/gui-shots/dist-mock"
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
+# shellcheck source=scripts/container.sh
+source "$SCRIPT_DIR/container.sh"
 R="$SESA_RELEASE_ROOT"
 UI="${UI_DIR:-$PROJECT_DIR/crates/sesa-gui/ui}"   # UI_DIR: build another copy of the UI (e.g. for BEFORE shots)
 CHROME="${CHROME:-google-chrome}"

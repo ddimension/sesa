@@ -15,7 +15,7 @@ This environment and the e2e script run on Linux; Windows manual tests are in [w
 
 Compose project `sesa-testenv`, files in `testenv/`. All containers use `network_mode: host` so that Vaultwarden (in the container) and browser/CLI (host) see the same issuer `http://localhost:18081/realms/sesa`. Vaultwarden binds only to `127.0.0.1`; sshd listens only on `127.0.0.1:18022` (`ListenAddress` in `testenv/sshd/entrypoint.sh`). Keycloak also binds only to localhost via `KC_HTTP_HOST=127.0.0.1` (HTTP 18081 and management port 9000). The test environment is therefore not reachable from outside.
 
-Prerequisite: Docker with `docker-compose` (v2 standalone) or `docker compose`; the scripts detect both.
+Prerequisite: Docker with `docker-compose` (v2 standalone) or `docker compose` (the scripts detect both), or podman with a compose provider ([container engine](operations.md#container-engine-docker-or-podman)).
 
 ## Start / stop / status
 
