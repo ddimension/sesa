@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- GUI: **Rekey…** and **Grants** in the host details did nothing except close the dialog.
+- `scripts/gui-smoke.sh` failed with "GUI did not connect": the daemon trusts only a GUI installed next to itself, so the script now installs the programs into one directory first.
+
 ## [0.4.1] - 2026-12-28
 
 ### Added

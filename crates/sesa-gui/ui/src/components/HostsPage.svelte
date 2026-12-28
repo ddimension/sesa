@@ -193,8 +193,9 @@
         A changed host key blocks the host until you replace the stored keys. Use Rekey only after a deliberate change (reinstalled or re-keyed host); sesa shows the old and the offered fingerprints first.
       </p>
       <div class="actions">
-        {#if detail}{@const d = detail}<button disabled={busy !== null} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => { detail = null; void startRekey(d); }}>Rekey…</button>{/if}
-        {#if detail && onGrants}{@const d = detail}<button title="Show the grants that mention {clean(grantsQueryFor(d))}" onclick={() => { detail = null; onGrants(grantsQueryFor(d)); }}>Grants</button>{/if}
+        <!-- `d` follows `detail`: take the host before `detail = null` -->
+        {#if detail}{@const d = detail}<button disabled={busy !== null} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => { const h = d; detail = null; void startRekey(h); }}>Rekey…</button>{/if}
+        {#if detail && onGrants}{@const d = detail}<button title="Show the grants that mention {clean(grantsQueryFor(d))}" onclick={() => { const h = d; detail = null; onGrants(grantsQueryFor(h)); }}>Grants</button>{/if}
         <button onclick={() => (detail = null)}>Close</button>
       </div>
     </div>
