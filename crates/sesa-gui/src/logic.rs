@@ -24,7 +24,9 @@ pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
 /// re-prompt confirmation is derived here from `reprompt_name`.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DecideInput {
+    /// Request being decided.
     pub request_id: RequestId,
+    /// Approve or deny.
     pub approve: bool,
     /// `once`, `15m`, `1h`, `8h`, `1d`, `7d`, `30d` or `unlimited`.
     #[serde(default)]
@@ -32,11 +34,13 @@ pub struct DecideInput {
     /// Must be true for `unlimited`.
     #[serde(default)]
     pub confirm_unlimited: bool,
+    /// Renew interval in seconds.
     #[serde(default)]
     pub renew_secs: Option<u64>,
     /// Edited mapping (`TARGET=selector,...`); `None` keeps the request's mapping.
     #[serde(default)]
     pub mapping: Option<String>,
+    /// What the agent may see of the command output.
     #[serde(default)]
     pub output_mode: Option<OutputMode>,
     /// Glob over the command line; empty or `None` = any command.
@@ -77,7 +81,7 @@ pub struct DecideInput {
     #[serde(default)]
     pub confirm_each_use: bool,
     /// CI workloads (OIDC, ADR 0029): claim constraints of the new grant, `claim=pattern`.
-    /// `None` = the daemon proposes project_path, ref_protected and environment.
+    /// `None` = the daemon proposes `project_path`, `ref_protected` and environment.
     #[serde(default)]
     pub claims: Option<Vec<String>>,
     /// Container binding of the new grant/agent (ADR 0031): only for a request from a local
@@ -89,13 +93,18 @@ pub struct DecideInput {
 /// One item of a decision on an item-less request with several targets.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct PickGroupInput {
+    /// Item chosen for this group.
     pub item: String,
+    /// `TARGET=selector,...` of this group.
     pub mapping: String,
 }
 
 impl DecideInput {
     /// Validates the input and builds the client parameters (without the re-prompt note, see
     /// [`check_reprompt`]). A denial ignores everything but the request id.
+    ///
+    /// # Errors
+    /// A value is invalid, or `unlimited` is not confirmed.
     pub fn into_params(self) -> Result<DecideParams, String> {
         if !self.approve {
             return Ok(DecideParams::deny(self.request_id));
@@ -149,7 +158,7 @@ impl DecideInput {
             })
             .transpose()?;
         let claims = match &self.claims {
-            Some(c) => sesa_core::oidc::parse_constraints(c).map_err(|e| e.to_string())?,
+            Some(c) => sesa_core::oidc::parse_constraints(c)?,
             None => Vec::new(),
         };
         let host = self.host.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
@@ -174,6 +183,9 @@ impl DecideInput {
 /// Re-validation of a decision on an ssh signature request (ADR 0012): the mapping is fixed
 /// (`SSH_SIGN=ssh.sign`) and must not be edited; a command pattern (host restriction) has to
 /// match the request's own `ssh.command`, otherwise the grant would never apply.
+///
+/// # Errors
+/// The mapping was edited or the command pattern does not match the request.
 pub fn check_ssh_decision(p: &PendingApproval, input: &DecideInput) -> Result<(), String> {
     let PendingKind::Access { ssh: Some(info), .. } = &p.kind else {
         return Ok(());
@@ -194,6 +206,7 @@ pub fn check_ssh_decision(p: &PendingApproval, input: &DecideInput) -> Result<()
 }
 
 /// Finds the vault item a pending access request refers to (same matching as `sesa approve`).
+#[must_use]
 pub fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
     let PendingKind::Access { item, item_display, .. } = &p.kind else {
         return None;
@@ -201,6 +214,7 @@ pub fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a
     find_ref(items, item, item_display.as_deref())
 }
 
+/// The listed item a reference points to; `display` also matches the name.
 fn find_ref<'a>(
     items: &'a [ListedItem],
     item: &sesa_core::item_ref::ItemRefInput,
@@ -217,6 +231,7 @@ fn find_ref<'a>(
 
 /// Items an approval of an item-less or multi-part request would hand out: the items chosen
 /// in `input` (`item` / `groups`) plus the parts of a multi-part request that need approval.
+#[must_use]
 pub fn chosen_items<'a>(
     items: &'a [ListedItem],
     p: &PendingApproval,
@@ -248,6 +263,9 @@ pub fn chosen_items<'a>(
 
 /// Re-prompt rule for several items: every re-prompt item among `items` needs its exact name
 /// in `typed`. Returns the note to send, or `None` if no item needs a confirmation.
+///
+/// # Errors
+/// A re-prompt item's name was not typed.
 pub fn check_reprompt_all(
     items: &[&ListedItem],
     typed: &[String],
@@ -267,6 +285,9 @@ pub fn check_reprompt_all(
 
 /// Re-prompt rule: approving a re-prompt item requires typing its exact name. Returns the
 /// note to send (`reprompt-confirmed`) or `None` if no confirmation is needed.
+///
+/// # Errors
+/// The typed name does not match the re-prompt item.
 pub fn check_reprompt(
     item: Option<&ListedItem>,
     typed: Option<&str>,
@@ -278,29 +299,39 @@ pub fn check_reprompt(
     }
 }
 
-/// True if approving this request only renews the lease (no grant parameters apply).
 /// True for the light confirmation of one use of a live grant (I1): no grant parameters apply.
-pub fn is_use_confirmation(p: &PendingApproval) -> bool {
+#[must_use]
+pub const fn is_use_confirmation(p: &PendingApproval) -> bool {
     matches!(&p.kind, PendingKind::Access { why: ApprovalReason::ConfirmUse, .. })
 }
 
-pub fn is_renewal(p: &PendingApproval) -> bool {
+/// True if approving this request only renews the lease (no grant parameters apply).
+#[must_use]
+pub const fn is_renewal(p: &PendingApproval) -> bool {
     matches!(&p.kind, PendingKind::Access { why: ApprovalReason::LeaseExpired, .. })
 }
 
 /// Limits the approver chose for a send request, as sent by the frontend.
 #[derive(Debug, Clone, Deserialize)]
 pub struct SendDecisionInput {
+    /// How often the Send may be opened.
     pub max_access_count: u32,
+    /// Lifetime of the Send in seconds.
     pub expires_in_secs: u64,
+    /// Protect the Send with a password.
     pub password_protect: bool,
+    /// Hide the sender's email address from the recipient.
     pub hide_email: bool,
+    /// Who receives the URL.
     pub deliver: SendDeliver,
 }
 
 /// Validates the approver's send limits against the policy limits carried by the request and
 /// builds the decision: access count `1..=max_access_cap`, expiry `1..=max_expiry_secs`, and
 /// the delivery may only be downgraded (`agent` -> `approver`), never upgraded.
+///
+/// # Errors
+/// Not a Send request, or a value exceeds what the request allows.
 pub fn build_send_decision(
     kind: &PendingKind,
     input: &SendDecisionInput,
@@ -330,10 +361,13 @@ pub fn build_send_decision(
 /// One mapping line for the editor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapEntry {
+    /// Environment variable name.
     pub target: String,
+    /// Item field selector.
     pub selector: String,
 }
 
+/// Editor form of a mapping.
 fn to_entries(m: &Mapping) -> Vec<MapEntry> {
     m.entries()
         .iter()
@@ -342,6 +376,9 @@ fn to_entries(m: &Mapping) -> Vec<MapEntry> {
 }
 
 /// Parses a mapping string into editor entries.
+///
+/// # Errors
+/// The mapping does not parse.
 pub fn mapping_parse(mapping: &str, prefix: Option<&str>) -> Result<Vec<MapEntry>, String> {
     let p = prefix.map(env_slug);
     Mapping::parse_with_prefix(mapping, p.as_deref())
@@ -351,6 +388,9 @@ pub fn mapping_parse(mapping: &str, prefix: Option<&str>) -> Result<Vec<MapEntry
 
 /// Validates editor entries (target names, selectors, duplicates, `agent_*`) and returns the
 /// canonical mapping string.
+///
+/// # Errors
+/// The entries are empty, invalid, duplicated or name an `agent_*` field.
 pub fn mapping_build(entries: &[MapEntry]) -> Result<String, String> {
     if entries.is_empty() {
         return Err("select at least one field".into());
@@ -369,12 +409,15 @@ pub fn mapping_build(entries: &[MapEntry]) -> Result<String, String> {
 }
 
 /// Suggests targets by convention (shared with the CLI field picker).
+///
+/// # Errors
+/// A selector does not parse.
 pub fn mapping_suggest(prefix: &str, selectors: &[String]) -> Result<Vec<MapEntry>, String> {
     let sels = selectors
         .iter()
         .map(|s| FieldSelector::from_str(s).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(suggest_mapping(&env_slug(prefix), &sels).map(|m| to_entries(&m)).unwrap_or_default())
+    Ok(suggest_mapping(&env_slug(prefix), &sels).map_or_else(Vec::new, |m| to_entries(&m)))
 }
 
 /// Selectable selectors of an item (no `*`, no `agent_*`).
@@ -388,6 +431,7 @@ pub fn selectable(item: &ItemSummary) -> Vec<String> {
 }
 
 /// Tray tooltip.
+#[must_use]
 pub fn tooltip(pending: usize, connected: bool) -> String {
     if !connected {
         "sesa: daemon not running".into()
@@ -398,17 +442,20 @@ pub fn tooltip(pending: usize, connected: bool) -> String {
     }
 }
 
-fn plural(n: usize) -> &'static str {
+/// English plural suffix for `n`.
+const fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
 /// Label of the tray menu entry.
+#[must_use]
 pub fn pending_label(pending: usize) -> String {
     format!("Pending approvals ({pending})")
 }
 
 /// Notification text for a new request (`<agent> requests <item>`); control characters of
 /// agent-supplied strings are replaced.
+#[must_use]
 pub fn notification_text(p: &PendingApproval) -> (String, String) {
     let agent = clean(&p.agent_name);
     match &p.kind {
@@ -431,7 +478,7 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
             format!(
                 "{agent} wants to sign with the ssh key {}{}",
                 clean(&info.key_name),
-                info.host.as_deref().map(|h| format!(" for {}", clean(h))).unwrap_or_default()
+                info.host.as_deref().map_or_else(String::new, |h| format!(" for {}", clean(h)))
             ),
         ),
         PendingKind::Access { item, item_display, .. } => {
@@ -443,7 +490,7 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
             format!(
                 "{agent} asks for {}{}",
                 clean(&targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(", ")),
-                hint.as_deref().map(|h| format!(" (item hint: {})", clean(h))).unwrap_or_default()
+                hint.as_deref().map_or_else(String::new, |h| format!(" (item hint: {})", clean(h)))
             ),
         ),
         PendingKind::Multi { parts, pick_targets, .. } => (
@@ -489,6 +536,7 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
 
 /// Notification text for `Event::UnlockNeeded` (an ssh client asked for a key of a locked
 /// account); control characters are replaced.
+#[must_use]
 pub fn unlock_needed_text(account: &str) -> (String, String) {
     (
         "sesa: unlock needed".into(),
@@ -497,6 +545,7 @@ pub fn unlock_needed_text(account: &str) -> (String, String) {
 }
 
 /// Notification text for an attached hub whose vault got locked (screen lock, restart).
+#[must_use]
 pub fn hub_locked_text(hub: &str) -> (String, String) {
     (
         format!("sesa: {} is locked", clean(hub)),
@@ -506,6 +555,7 @@ pub fn hub_locked_text(hub: &str) -> (String, String) {
 
 /// True when a hub went from unlocked to locked: only a known `Some(false)` before and
 /// `Some(true)` now counts (the first sight of a hub that is already locked is no event).
+#[must_use]
 pub fn became_locked(before: Option<bool>, now: Option<bool>) -> bool {
     before == Some(false) && now == Some(true)
 }
@@ -513,6 +563,7 @@ pub fn became_locked(before: Option<bool>, now: Option<bool>) -> bool {
 /// Notification text for `Event::ConfigPendingChanged` (a configuration change that weakens
 /// guarded settings waits for a confirmation, ADR 0024). Settings are not named: the keys come
 /// from the configuration file.
+#[must_use]
 pub fn config_pending_text(count: usize) -> (String, String) {
     (
         "sesa: configuration change waiting".into(),
@@ -524,11 +575,13 @@ pub fn config_pending_text(count: usize) -> (String, String) {
 }
 
 /// Replaces control characters in agent-supplied strings.
+#[must_use]
 pub fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// Reconnect delay: 1 s, 2 s, 4 s, 8 s, then 10 s.
+#[must_use]
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs((1u64 << attempt.min(3)).min(10))
 }
@@ -558,6 +611,7 @@ impl PendingQueue {
         }
     }
 
+    /// Drops a request; false if it was not queued.
     pub fn remove(&mut self, id: RequestId) -> bool {
         let n = self.0.len();
         self.0.retain(|p| p.id != id);
@@ -571,24 +625,32 @@ impl PendingQueue {
         new
     }
 
+    /// Empties the queue.
     pub fn clear(&mut self) {
         self.0.clear();
     }
 
-    pub fn len(&self) -> usize {
+    /// Number of queued requests.
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.0.len()
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// True if nothing is queued.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    /// Copy of the queued requests in arrival order.
+    #[must_use]
     pub fn to_vec(&self) -> Vec<PendingApproval> {
         self.0.clone()
     }
 }
 
 /// Locates `sesad`: `~/bin/sesad` first, then `PATH`.
+#[must_use]
 pub fn find_sesad(home: Option<&str>, path: Option<&str>) -> Option<PathBuf> {
     let exe = |p: &PathBuf| p.is_file();
     let name = format!("sesad{}", std::env::consts::EXE_SUFFIX);
@@ -650,10 +712,10 @@ mod tests {
                 context: None,
             },
             findings: Vec::new(),
-            review_state: Default::default(),
+            review_state: sesa_client::proto::ReviewState::default(),
             review: None,
             deep_available: false,
-            deep_state: Default::default(),
+            deep_state: sesa_client::proto::ReviewState::default(),
             deep: None,
         }
     }

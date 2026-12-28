@@ -23,24 +23,38 @@ use crate::logic::{
 use crate::source::Source;
 use crate::windows;
 
+/// Command result; the error is the message shown in the UI.
 type Res<T> = Result<T, String>;
+/// The managed connection core.
 type Ctx<'a> = State<'a, Arc<Core>>;
 
+/// Turns an error into its UI message.
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// State of the local daemon connection.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn connection(core: Ctx) -> ConnState {
     core.conn_state()
 }
 
+/// Account states of the daemon that owns `source`.
+///
+/// # Errors
+/// The source is invalid or unreachable, or the daemon call fails.
 #[tauri::command]
 pub async fn status(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AccountStatus>> {
     core.client_for(source.as_deref()).await?.status().await.map_err(err)
 }
 
 /// Approvals waiting on the source: this computer's queue or the attached hub's list.
+///
+/// # Errors
+/// `source` is not a valid source name.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn list_pending(core: Ctx, source: Option<String>) -> Res<Vec<PendingApproval>> {
     Ok(core.pending_of(&Source::parse(source.as_deref())?))
@@ -97,9 +111,14 @@ pub struct ApprovalContext {
     /// (unknown agent, failed lookup): the frontend then sends an interval only when the user
     /// edited it, so an approval never overwrites an interval it could not see.
     pub renew_known: bool,
+    /// The item has the re-prompt flag: approving needs its name typed.
     pub reprompt: bool,
 }
 
+/// Collects what the approval window shows about one pending request.
+///
+/// # Errors
+/// The request is no longer pending or the source cannot be reached.
 #[tauri::command]
 pub async fn approval_context(
     core: Ctx<'_>,
@@ -117,7 +136,7 @@ pub async fn approval_context(
         | PendingKind::Multi { agent_id, .. }
         | PendingKind::CaptureCommand { agent_id, .. }
         | PendingKind::Send { agent_id, .. } => Some(*agent_id),
-        _ => None,
+        PendingKind::Pairing { .. } => None,
     };
     let PendingKind::Access { item_display, mapping, item: item_ref, .. } = &p.kind else {
         let default = default_renew(&core, &client, &src).await;
@@ -153,7 +172,7 @@ pub async fn approval_context(
     let own = agents.ok().and_then(|a| a.into_iter().find(|x| Some(x.id) == request_agent));
     let renew_known = own.is_some();
     let renew_secs = own.map_or(default_renew, |a| a.renew_interval_secs);
-    let selectors = item.as_ref().map(|li| logic::selectable(&li.item)).unwrap_or_default();
+    let selectors = item.as_ref().map_or_else(Vec::new, |li| logic::selectable(&li.item));
     let prefix = item_display.clone().unwrap_or_default();
     Ok(ApprovalContext {
         suggested: logic::mapping_suggest(&prefix, &selectors).unwrap_or_default(),
@@ -176,6 +195,9 @@ fn item_account(p: &PendingApproval) -> Option<AccountId> {
 
 /// Sends the decision. Re-validates everything the frontend claims (unlimited and reveal
 /// confirmation, re-prompt item name) so a buggy or compromised frontend cannot skip it.
+///
+/// # Errors
+/// The input is invalid, a confirmation is missing, the request is gone or the daemon refuses.
 #[tauri::command]
 pub async fn decide(
     core: Ctx<'_>,
@@ -246,13 +268,25 @@ pub async fn decide(
 /// component state only.
 #[derive(Serialize)]
 pub struct SendResult {
+    /// Metadata of the created Send.
     pub send: SendInfo,
+    /// Access URL; it grants access to the shared content.
     pub url: String,
+    /// Access password, if the Send is protected.
     pub password: Option<String>,
+}
+
+impl std::fmt::Debug for SendResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendResult").field("send", &self.send).finish_non_exhaustive()
+    }
 }
 
 /// Approves a send request with the limits the approver chose (validated against the policy
 /// limits of the request) and creates the Send.
+///
+/// # Errors
+/// The request is gone, the limits exceed the policy or the daemon fails.
 #[tauri::command]
 pub async fn decide_send(
     core: Ctx<'_>,
@@ -283,24 +317,36 @@ pub async fn decide_send(
 }
 
 /// Sends created through sesa (metadata only), newest first.
+///
+/// # Errors
+/// The local daemon is unreachable or refuses.
 #[tauri::command]
 pub async fn list_sends(core: Ctx<'_>) -> Res<Vec<SendInfo>> {
     core.client()?.list_sends().await.map_err(err)
 }
 
 /// Deletes a Send on the server (the link stops working at once).
+///
+/// # Errors
+/// The local daemon is unreachable or the Send cannot be deleted.
 #[tauri::command]
 pub async fn revoke_send(core: Ctx<'_>, id: String) -> Res<()> {
     core.client()?.revoke_send(&id).await.map_err(err)
 }
 
 /// State of the ssh-agent and its keys (ADR 0012; metadata and public keys only).
+///
+/// # Errors
+/// The local daemon is unreachable or refuses.
 #[tauri::command]
 pub async fn ssh_agent_info(core: Ctx<'_>) -> Res<sesa_client::SshAgentStatus> {
     core.client()?.ssh_agent_info().await.map_err(err)
 }
 
 /// Status page: daemon, accounts, relays, active agents, counters and endpoints (G2).
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn status_report(
     core: Ctx<'_>,
@@ -311,6 +357,9 @@ pub async fn status_report(
 }
 
 /// Rotates the grant signing key of an account (ADR 0039).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn grants_rekey(
     core: Ctx<'_>,
@@ -327,6 +376,9 @@ pub async fn grants_rekey(
 
 /// Lists (`rows` = null) or adopts unsigned grant rows (ADR 0039); `rows` carry the digests
 /// of the listing.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn grants_adopt(
     core: Ctx<'_>,
@@ -342,6 +394,9 @@ pub async fn grants_adopt(
 }
 
 /// Deletes the grant rows that do not verify (ADR 0039).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn grants_purge_invalid(
     core: Ctx<'_>,
@@ -356,6 +411,9 @@ pub async fn grants_purge_invalid(
 }
 
 /// The configuration change the daemon holds for a confirmation, if any (ADR 0024).
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn config_pending(
     core: Ctx<'_>,
@@ -365,6 +423,9 @@ pub async fn config_pending(
 }
 
 /// Accepts or rejects the held configuration change identified by `hash` (ADR 0024).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses, e.g. for an outdated `hash`.
 #[tauri::command]
 pub async fn config_decide(
     core: Ctx<'_>,
@@ -375,6 +436,10 @@ pub async fn config_decide(
     core.client_for(source.as_deref()).await?.config_decide(&hash, accept).await.map_err(err)
 }
 
+/// All grants of the daemon that owns `source`.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant>> {
     core.client_for(source.as_deref()).await?.list_all_grants().await.map_err(err)
@@ -382,16 +447,27 @@ pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant
 
 /// Starts the deep model review of an open request (ADR 0037, R3); the result arrives as an
 /// `approval_updated` event.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn review_deep(core: Ctx<'_>, request_id: RequestId, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.review_deep(request_id).await.map_err(err)
 }
 
+/// Revokes a grant.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn revoke(core: Ctx<'_>, grant_id: GrantId, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.revoke(grant_id).await.map_err(err)
 }
 
+/// Changes an existing grant and returns the new state.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn update_grant(
     core: Ctx<'_>,
@@ -405,25 +481,31 @@ pub async fn update_grant(
 /// Input of `create_grant` (the UI's "add grant" / "duplicate grant" actions).
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CreateGrantInput {
+    /// Agent that receives the grant.
     pub agent_id: sesa_core::ids::AgentId,
     /// Item reference (name, UUID or `vw://` URI).
     pub item: String,
     /// `TARGET=selector,...`
     pub mapping: String,
+    /// Reason recorded with the grant.
     #[serde(default)]
     pub reason: Option<String>,
     /// `once`, `unlimited` or `<n>[smhd]` (default `1h`).
     #[serde(default)]
     pub expires: Option<String>,
+    /// What the agent may see of the command output.
     #[serde(default)]
     pub output_mode: Option<sesa_core::model::OutputMode>,
+    /// Glob over the command line; `None` allows any command.
     #[serde(default)]
     pub command_pattern: Option<String>,
+    /// Directory the grant is limited to.
     #[serde(default)]
     pub cwd_prefix: Option<std::path::PathBuf>,
     /// Container binding (ADR 0031).
     #[serde(default)]
     pub container: Option<sesa_core::container::ContainerBinding>,
+    /// Host binding of the grant.
     #[serde(default)]
     pub host: Option<String>,
     /// `reprompt-confirmed` for re-prompt items (the UI asks for the item name first).
@@ -438,6 +520,9 @@ pub struct CreateGrantInput {
 }
 
 /// Creates a grant for an agent without a request (`sesa grants add`).
+///
+/// # Errors
+/// `expires` or `claims` do not parse, or the daemon refuses.
 #[tauri::command]
 pub async fn create_grant(
     core: Ctx<'_>,
@@ -465,13 +550,16 @@ pub async fn create_grant(
             host: input.host,
             note: input.note,
             confirm_each_use: input.confirm_each_use,
-            claims: sesa_core::oidc::parse_constraints(&input.claims).map_err(|e| e.to_string())?,
+            claims: sesa_core::oidc::parse_constraints(&input.claims)?,
         })
         .await
         .map_err(err)
 }
 
 /// Sets the item policy (`sesa items policy`): `always` = confirm every use, `off` = none.
+///
+/// # Errors
+/// The local daemon is unreachable or refuses.
 #[tauri::command]
 pub async fn set_item_policy(
     core: Ctx<'_>,
@@ -481,17 +569,28 @@ pub async fn set_item_policy(
     core.client()?.set_item_policy(item, confirm).await.map(|_| ()).map_err(err)
 }
 
+/// Paired agents of the daemon that owns `source`.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn list_agents(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AgentInfo>> {
     core.client_for(source.as_deref()).await?.list_agents().await.map_err(err)
 }
 
+/// Last `n` audit events, at most 1000.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn audit_tail(core: Ctx<'_>, n: usize, source: Option<String>) -> Res<Vec<AuditEvent>> {
     core.client_for(source.as_deref()).await?.audit_tail(n.min(1000)).await.map_err(err)
 }
 
 /// Items with field descriptors (names and types), never values.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn list_items(
     core: Ctx<'_>,
@@ -507,6 +606,9 @@ pub async fn list_items(
 }
 
 /// Names and placement of all items per account (search scope picker; metadata only).
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn scope_catalog(
     core: Ctx<'_>,
@@ -518,11 +620,16 @@ pub async fn scope_catalog(
 /// Result of `scope_preview`.
 #[derive(Debug, Serialize)]
 pub struct ScopePreviewOut {
+    /// Number of items covered, also beyond `limit`.
     pub total: usize,
+    /// The covered items that are listed.
     pub items: Vec<sesa_client::proto::ScopePreviewItem>,
 }
 
 /// Items an entry list covers right now (count and the first `limit` names).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses the entries.
 #[tauri::command]
 pub async fn scope_preview(
     core: Ctx<'_>,
@@ -540,6 +647,9 @@ pub async fn scope_preview(
 }
 
 /// Sets the search scope and/or its options of an agent (`None` = unchanged).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn agent_set_scope(
     core: Ctx<'_>,
@@ -556,11 +666,19 @@ pub async fn agent_set_scope(
         .map_err(err)
 }
 
+/// Locks one account, or all with `None`.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn lock(core: Ctx<'_>, account: Option<AccountId>, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.lock(account).await.map_err(err)
 }
 
+/// Reconnects the live updates of one account, or all with `None`.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn reconnect(
     core: Ctx<'_>,
@@ -570,29 +688,50 @@ pub async fn reconnect(
     core.client_for(source.as_deref()).await?.reconnect(account).await.map_err(err)
 }
 
+/// Parses a mapping string into editor entries.
+///
+/// # Errors
+/// The mapping does not parse.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn mapping_parse(mapping: String, prefix: Option<String>) -> Res<Vec<MapEntry>> {
     logic::mapping_parse(&mapping, prefix.as_deref())
 }
 
+/// Builds the canonical mapping string from editor entries.
+///
+/// # Errors
+/// The entries are empty, invalid, duplicated or name an `agent_*` field.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn mapping_build(entries: Vec<MapEntry>) -> Res<String> {
     logic::mapping_build(&entries)
 }
 
+/// Proposes target names for selectors by convention.
+///
+/// # Errors
+/// A selector does not parse.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn mapping_suggest(prefix: String, selectors: Vec<String>) -> Res<Vec<MapEntry>> {
     logic::mapping_suggest(&prefix, &selectors)
 }
 
 /// Open inbox entries (metadata and proposals, never values).
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn inbox_list(core: Ctx<'_>, source: Option<String>) -> Res<Vec<InboxEntry>> {
     core.client_for(source.as_deref()).await?.inbox_list().await.map_err(err)
 }
 
-/// The host inventory of ssh_exec (ADR 0038): destinations, host key fingerprints, remembered
+/// The host inventory of `ssh_exec` (ADR 0038): destinations, host key fingerprints, remembered
 /// key, facts. Public data only.
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn hosts_list(
     core: Ctx<'_>,
@@ -601,13 +740,19 @@ pub async fn hosts_list(
     core.client_for(source.as_deref()).await?.hosts_list(None).await.map_err(err)
 }
 
-/// Removes a host from the inventory (the next ssh_exec to it is a first contact again).
+/// Removes a host from the inventory (the next `ssh_exec` to it is a first contact again).
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn host_forget(core: Ctx<'_>, host: String, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.host_forget(host).await.map_err(err)
 }
 
 /// Re-scans a host and returns the stored and the offered host keys (nothing is changed).
+///
+/// # Errors
+/// The source is unreachable or the host cannot be scanned.
 #[tauri::command]
 pub async fn host_rekey_preview(
     core: Ctx<'_>,
@@ -618,6 +763,9 @@ pub async fn host_rekey_preview(
 }
 
 /// Replaces the stored host keys by the offered ones; `confirmed` are the fingerprints the user saw.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses the fingerprints.
 #[tauri::command]
 pub async fn host_rekey(
     core: Ctx<'_>,
@@ -630,6 +778,9 @@ pub async fn host_rekey(
 
 /// Collects the system facts of a host again with a read-only ssh run from THIS computer (the
 /// remembered key or the local ssh-agent); this computer's daemon owns the inventory entry.
+///
+/// # Errors
+/// The local daemon is unreachable or the ssh probe fails.
 #[tauri::command]
 pub async fn host_probe(core: Ctx<'_>, host: String) -> Res<()> {
     let c = core.client()?;
@@ -637,6 +788,9 @@ pub async fn host_probe(core: Ctx<'_>, host: String) -> Res<()> {
 }
 
 /// Folders, organizations and writable collections per unlocked account (picker data).
+///
+/// # Errors
+/// The source is unreachable or the daemon call fails.
 #[tauri::command]
 pub async fn placement_options(
     core: Ctx<'_>,
@@ -649,14 +803,20 @@ pub async fn placement_options(
 /// Result of `inbox_place`.
 #[derive(Debug, Serialize)]
 pub struct PlacedItem {
+    /// Account the item was placed in.
     pub account: AccountId,
+    /// Vault id of the item.
     pub item_id: uuid::Uuid,
+    /// Name of the item.
     pub item_name: String,
     /// Created folders / collections and existing ones selected instead of duplicates.
     pub notes: Vec<String>,
 }
 
 /// Places an inbox entry (`sesa inbox place`); the daemon validates the placement.
+///
+/// # Errors
+/// The source is unreachable or the daemon rejects the placement.
 #[tauri::command]
 pub async fn inbox_place(
     core: Ctx<'_>,
@@ -674,17 +834,27 @@ pub async fn inbox_place(
 }
 
 /// Discards an inbox entry: deletes the staged value permanently and revokes its grants.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn inbox_discard(core: Ctx<'_>, secret_id: SecretId, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.inbox_discard(secret_id).await.map_err(err)
 }
 
 /// Starts `sesad --foreground` detached (from `~/bin` or `PATH`).
+///
+/// # Errors
+/// `sesad` is not found or cannot be spawned.
 #[tauri::command]
 pub fn start_sesad() -> Res<()> {
     spawn_sesad()
 }
 
+/// Spawns `sesad` in its own process group so that it outlives the GUI.
+///
+/// # Errors
+/// `sesad` is not found or cannot be spawned.
 pub fn spawn_sesad() -> Res<()> {
     let exe = locate_sesad().ok_or("sesad not found next to sesa-gui, in ~/bin or in PATH")?;
     let mut cmd = Command::new(exe);
@@ -715,6 +885,11 @@ pub(crate) fn locate_sesad() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Opens or raises the dashboard window.
+///
+/// # Errors
+/// The window cannot be created.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn open_dashboard(app: AppHandle) -> Res<()> {
     windows::open_dashboard(&app).map_err(err)
@@ -722,6 +897,10 @@ pub fn open_dashboard(app: AppHandle) -> Res<()> {
 
 /// Opens the approval window, optionally at one request (`focus_source` / `focus_id`: the
 /// request clicked on the Approvals page, of this computer or an attached hub).
+///
+/// # Errors
+/// `focus_source` is invalid or the window cannot be created.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn open_approval(
     app: AppHandle,
@@ -745,11 +924,14 @@ pub fn open_approval(
 }
 
 /// The request the approval window was asked to show (taken once; `None` = the first one).
+#[must_use]
 #[tauri::command]
 pub fn approval_focus() -> Option<windows::FocusRequest> {
     windows::take_focus()
 }
 
+/// Hides the approval window unless it holds a Send result.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn close_approval(app: AppHandle) {
     windows::close_approval(&app);
@@ -757,6 +939,7 @@ pub fn close_approval(app: AppHandle) {
 
 /// The Send result dialog was closed: the approval window may close again (when no request
 /// is pending).
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn release_approval(app: AppHandle, core: Ctx) {
     windows::hold_approval(false);
@@ -765,6 +948,8 @@ pub fn release_approval(app: AppHandle, core: Ctx) {
     }
 }
 
+/// Name and version of this GUI.
+#[must_use]
 #[tauri::command]
 pub fn app_info() -> serde_json::Value {
     serde_json::json!({ "name": "sesa-gui", "version": env!("CARGO_PKG_VERSION") })
@@ -775,11 +960,14 @@ pub fn app_info() -> serde_json::Value {
 pub struct DaemonVersionStatus {
     /// Version the daemon reported in the handshake (`None`: not connected or an old daemon).
     pub daemon_version: Option<String>,
+    /// Version of this GUI.
     pub gui_version: String,
     /// True if a daemon is connected and its version differs from this GUI's.
     pub mismatch: bool,
 }
 
+/// Compares the daemon version with the GUI version.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn daemon_version_status(core: Ctx) -> DaemonVersionStatus {
     let gui_version = sesa_core::version::current();
@@ -792,6 +980,9 @@ pub fn daemon_version_status(core: Ctx) -> DaemonVersionStatus {
 
 /// Stops the daemon gracefully (accounts are locked) and starts the installed version. The
 /// connection loop reconnects on its own; accounts have to be unlocked again.
+///
+/// # Errors
+/// The daemon cannot be stopped in time or the new one cannot be started.
 #[tauri::command]
 pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
     let socket = core.paths.socket.clone();
@@ -809,6 +1000,7 @@ pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
 
 // ---- Remote hosts (R1b): thin wrappers over `sesa remote ...` ----
 
+/// Path of the `sesa` command line tool; an error message for the UI if it is not found.
 pub(crate) fn sesa_binary() -> Res<std::path::PathBuf> {
     crate::remotes::find_sesa(
         std::env::current_exe().ok().as_deref(),
@@ -821,6 +1013,7 @@ pub(crate) fn sesa_binary() -> Res<std::path::PathBuf> {
     })
 }
 
+/// Runs `sesa remote <args>` off the async runtime and returns its JSON.
 async fn sesa_remote(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
     let sesa = sesa_binary()?;
     let socket = core.paths.socket.clone();
@@ -834,6 +1027,9 @@ async fn sesa_remote(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
 }
 
 /// Remotes set up with `sesa remote add` plus the relay state of the daemon.
+///
+/// # Errors
+/// The CLI is missing or `sesa remote list` fails.
 #[tauri::command]
 pub async fn remotes_list(core: Ctx<'_>) -> Res<serde_json::Value> {
     // The stored records come from the CLI; the relay state comes from the GUI's own approver
@@ -848,6 +1044,9 @@ pub async fn remotes_list(core: Ctx<'_>) -> Res<serde_json::Value> {
 }
 
 /// Dry run of `sesa remote add`: probes the host and lists every planned change.
+///
+/// # Errors
+/// Invalid host or name, or the CLI fails.
 #[tauri::command]
 pub async fn remote_add_plan(
     core: Ctx<'_>,
@@ -860,6 +1059,9 @@ pub async fn remote_add_plan(
 
 /// `sesa remote add --yes`: installs, configures, writes the ssh config and pairs; returns after
 /// the pairing was approved (in this GUI) or failed.
+///
+/// # Errors
+/// Invalid host or name, or the CLI fails.
 #[tauri::command]
 pub async fn remote_add(
     core: Ctx<'_>,
@@ -903,12 +1105,20 @@ async fn set_up_link(core: &Core, dry_run: Vec<String>) -> Res<Option<String>> {
     Ok((!existed).then_some(l.name))
 }
 
+/// `sesa remote upgrade --yes` for a configured remote.
+///
+/// # Errors
+/// Invalid name, or the CLI fails.
 #[tauri::command]
 pub async fn remote_upgrade(core: Ctx<'_>, name: String) -> Res<()> {
     crate::remotes::add_args(&name, None, &[])?;
     sesa_remote(&core, vec!["upgrade".into(), name, "--yes".into()]).await.map(|_| ())
 }
 
+/// `sesa remote remove --yes`, optionally uninstalling on the host.
+///
+/// # Errors
+/// Invalid name, or the CLI fails.
 #[tauri::command]
 pub async fn remote_remove(core: Ctx<'_>, name: String, uninstall: bool) -> Res<()> {
     crate::remotes::add_args(&name, None, &[])?;

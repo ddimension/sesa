@@ -21,7 +21,7 @@ fn main() {
                 }
                 sesa_gui::os::harden();
             }
-            sesa_gui::app::run(background)
+            sesa_gui::app::run(background);
         }
         Err((msg, code)) => {
             if code == 0 {

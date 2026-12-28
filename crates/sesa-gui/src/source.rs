@@ -11,7 +11,9 @@ use sesa_client::proto::HubTargetInfo;
 /// The daemon a request goes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Source {
+    /// This computer's daemon.
     Local,
+    /// An attached hub, by name.
     Hub(String),
 }
 
@@ -20,6 +22,9 @@ pub const LOCAL: &str = "local";
 
 impl Source {
     /// `None`, empty and `local` are this computer; anything else must be a valid hub name.
+    ///
+    /// # Errors
+    /// Not `local` and not a valid hub name.
     pub fn parse(s: Option<&str>) -> Result<Self, String> {
         match s {
             None | Some("" | LOCAL) => Ok(Self::Local),
@@ -30,6 +35,9 @@ impl Source {
 }
 
 /// Checks that `name` is an attached hub that can be reached right now.
+///
+/// # Errors
+/// The hub is unknown or not attached.
 pub fn check_attached(targets: &[HubTargetInfo], name: &str) -> Result<(), String> {
     match targets.iter().find(|t| t.name == name) {
         None => Err(format!("unknown source `{name}`: no such hub is attached")),

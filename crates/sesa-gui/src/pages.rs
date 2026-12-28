@@ -35,9 +35,12 @@ use uuid::Uuid;
 use crate::core::Core;
 use crate::logic::{self, MapEntry};
 
+/// Command result; the error is the message shown in the UI.
 type Res<T> = Result<T, String>;
+/// The managed connection core.
 type Ctx<'a> = State<'a, Arc<Core>>;
 
+/// Turns an error into its UI message.
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -45,6 +48,7 @@ fn err(e: impl std::fmt::Display) -> String {
 // --- field picker output and profiles ------------------------------------------------------
 
 /// Quotes a string for a POSIX shell (only when needed).
+#[must_use]
 pub fn sh_quote(s: &str) -> String {
     let plain =
         !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
@@ -54,13 +58,18 @@ pub fn sh_quote(s: &str) -> String {
 /// Ready-to-use texts for a picked item and mapping (names and selectors only).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PickOutput {
+    /// Reference of the picked item.
     pub item_ref: String,
+    /// Canonical mapping string.
     pub map: String,
+    /// `sesa run` command line.
     pub run: String,
     /// Arguments of the MCP tool `request_access`.
     pub mcp: serde_json::Value,
 }
 
+/// # Errors
+/// The entries do not form a valid mapping.
 pub fn build_pick(item_ref: &str, entries: &[MapEntry], reason: &str) -> Res<PickOutput> {
     let map = logic::mapping_build(entries)?;
     let reason = if reason.trim().is_empty() { "TODO: why" } else { reason.trim() };
@@ -75,6 +84,7 @@ pub fn build_pick(item_ref: &str, entries: &[MapEntry], reason: &str) -> Res<Pic
 }
 
 /// Full id-based reference of a listed item (needs the instance of its account).
+#[must_use]
 pub fn item_reference(li: &ListedItem, instance: &str) -> String {
     ItemRef {
         instance: instance.into(),
@@ -85,6 +95,10 @@ pub fn item_reference(li: &ListedItem, instance: &str) -> String {
     .to_string()
 }
 
+/// Texts to use a picked item and mapping.
+///
+/// # Errors
+/// The source is unreachable, the item or account is unknown or the mapping is invalid.
 #[tauri::command]
 pub async fn pick_output(
     core: Ctx<'_>,
@@ -109,22 +123,32 @@ pub async fn pick_output(
     build_pick(&item_reference(li, &instance), &entries, &reason)
 }
 
+/// Directory of `config.toml`, where the profiles live.
 fn config_dir(paths: &Resolved) -> PathBuf {
     paths.config_file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
+/// A saved profile prepared for the editor.
 #[derive(Debug, Serialize)]
 pub struct ProfileView {
+    /// Profile name.
     pub name: String,
+    /// Item reference as stored.
     pub item: String,
+    /// Mapping as stored.
     pub map: String,
+    /// Stored reason.
     pub reason: Option<String>,
+    /// Account named by the reference.
     pub account: Option<String>,
     /// Item id if the reference is id-based.
     pub item_id: Option<String>,
+    /// The mapping as editor entries.
     pub entries: Vec<MapEntry>,
 }
 
+/// # Errors
+/// The item reference or the mapping does not parse.
 pub fn profile_view(name: &str, p: Profile) -> Res<ProfileView> {
     let input: ItemRefInput = p.item.parse().map_err(err)?;
     let (item_id, prefix) = match &input.item {
@@ -142,17 +166,30 @@ pub fn profile_view(name: &str, p: Profile) -> Res<ProfileView> {
     })
 }
 
+/// Names of the saved profiles.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn profile_list(core: Ctx) -> Vec<String> {
     profile::list(&config_dir(&core.paths))
 }
 
+/// Loads a saved profile for the editor.
+///
+/// # Errors
+/// The profile is missing or invalid.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn profile_load(core: Ctx, name: String) -> Res<ProfileView> {
     let p = profile::load(&config_dir(&core.paths), &name).map_err(err)?;
     profile_view(&name, p)
 }
 
+/// Saves a profile under `name`.
+///
+/// # Errors
+/// The name is invalid or the file cannot be written.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn profile_save(
     core: Ctx,
@@ -167,6 +204,11 @@ pub fn profile_save(
         .map_err(err)
 }
 
+/// Deletes a saved profile.
+///
+/// # Errors
+/// The name is invalid or the file cannot be removed.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn profile_delete(core: Ctx, name: String) -> Res<()> {
     profile::remove(&config_dir(&core.paths), &name).map_err(err)
@@ -174,6 +216,10 @@ pub fn profile_delete(core: Ctx, name: String) -> Res<()> {
 
 // --- agents ---------------------------------------------------------------------------------
 
+/// Sets the renew interval (seconds) of an agent.
+///
+/// # Errors
+/// The interval is out of range, the source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn agent_set_renew(
     core: Ctx<'_>,
@@ -190,6 +236,9 @@ pub async fn agent_set_renew(
 }
 
 /// Changes the trust level of a paired relay (`shared` | `personal`); audited by the daemon.
+///
+/// # Errors
+/// Unknown level, unreachable source or the daemon refuses.
 #[tauri::command]
 pub async fn agent_set_relay_trust(
     core: Ctx<'_>,
@@ -204,6 +253,9 @@ pub async fn agent_set_relay_trust(
 
 /// Sets (`personal` | `shared`) or clears (`inherit`) the trust override of an agent for requests
 /// through a relay (ADR 0033); audited by the daemon.
+///
+/// # Errors
+/// Unknown level, unreachable source or the daemon refuses.
 #[tauri::command]
 pub async fn agent_set_remote_trust(
     core: Ctx<'_>,
@@ -222,6 +274,9 @@ pub async fn agent_set_remote_trust(
 }
 
 /// Removes the agent; the daemon revokes its grants.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses.
 #[tauri::command]
 pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId, source: Option<String>) -> Res<()> {
     core.client_for(source.as_deref()).await?.remove_agent(agent_id).await.map_err(err)
@@ -229,15 +284,21 @@ pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId, source: Option<Strin
 
 // --- servers and accounts ---------------------------------------------------------------------
 
+/// The configured servers and accounts.
 #[derive(Debug, Serialize)]
 pub struct ServersView {
+    /// Path of the config file.
     pub config_file: String,
+    /// Configured servers.
     pub instances: Vec<InstanceConfig>,
+    /// Configured accounts.
     pub accounts: Vec<AccountConfig>,
     /// The config file could not be read or is invalid.
     pub error: Option<String>,
 }
 
+/// Reads servers and accounts from the config file; a failure is reported in `error`.
+#[must_use]
 pub fn servers_view(path: &Path) -> ServersView {
     let cfg = ConfigFile::load(path).and_then(|c| c.config());
     let (instances, accounts, error) = match cfg {
@@ -247,17 +308,24 @@ pub fn servers_view(path: &Path) -> ServersView {
     ServersView { config_file: path.display().to_string(), instances, accounts, error }
 }
 
+/// Servers and accounts of this computer.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn servers_list(core: Ctx) -> ServersView {
     servers_view(&core.paths.config_file)
 }
 
+/// Result of testing a server URL.
 #[derive(Debug, Serialize)]
 pub struct ProbeView {
+    /// What the server answered.
     pub probe: Probe,
+    /// Proposed server id, derived from the URL.
     pub suggested_id: String,
 }
 
+/// Tests whether a URL is a usable server.
 #[tauri::command]
 pub async fn server_probe(url: String) -> ProbeView {
     let probe = conntest::probe(&url).await;
@@ -276,12 +344,20 @@ async fn edit_config(
     Ok(reload_daemon(&core.paths.socket).await)
 }
 
+/// Adds a server and returns the reload note.
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn server_add(core: Ctx<'_>, id: String, url: String, sso: bool) -> Res<String> {
     let url = conntest::normalize_url(&url);
     edit_config(&core, |cf| cf.add_instance(&id, &url, sso)).await
 }
 
+/// Changes URL or SSO flag of a server.
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn server_edit(
     core: Ctx<'_>,
@@ -293,11 +369,19 @@ pub async fn server_edit(
     edit_config(&core, |cf| cf.edit_instance(&id, url.as_deref(), sso)).await
 }
 
+/// Removes a server.
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn server_remove(core: Ctx<'_>, id: String) -> Res<String> {
     edit_config(&core, |cf| cf.remove_instance(&id)).await
 }
 
+/// Adds an account.
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn account_add(
     core: Ctx<'_>,
@@ -311,6 +395,9 @@ pub async fn account_add(
 }
 
 /// Edits an account by replacing it (remove + add in one atomic save).
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn account_edit(
     core: Ctx<'_>,
@@ -327,6 +414,10 @@ pub async fn account_edit(
     .await
 }
 
+/// Removes an account.
+///
+/// # Errors
+/// The change is invalid or the file cannot be saved.
 #[tauri::command]
 pub async fn account_remove(core: Ctx<'_>, id: String) -> Res<String> {
     edit_config(&core, |cf| cf.remove_account(&id)).await
@@ -337,12 +428,16 @@ pub async fn account_remove(core: Ctx<'_>, id: String) -> Res<String> {
 /// Progress of a login as sent to the dialog (`sesa://login`). Never contains secrets.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LoginEvent {
+    /// Account being unlocked.
     pub account: String,
     /// `master_password`, `totp`, `open_browser`, `choose_method`, `device_approval`, `done` or
     /// `failed`.
     pub kind: &'static str,
+    /// Prompt session to answer or cancel.
     pub session: Option<String>,
+    /// Sign-in page opened in the browser.
     pub url: Option<String>,
+    /// Why the login failed.
     pub message: Option<String>,
     /// `choose_method`: the allowed unlock methods (`password`, `device`).
     pub methods: Option<Vec<String>>,
@@ -353,6 +448,7 @@ pub struct LoginEvent {
 }
 
 impl LoginEvent {
+    /// Event of `kind` without details.
     fn new(account: &str, kind: &'static str) -> Self {
         Self {
             account: account.to_owned(),
@@ -365,6 +461,7 @@ impl LoginEvent {
             timeout_secs: None,
         }
     }
+    /// `failed` event with its reason.
     fn failed(account: &str, message: String) -> Self {
         Self { message: Some(message), ..Self::new(account, "failed") }
     }
@@ -373,17 +470,29 @@ impl LoginEvent {
 /// Pending input prompts of running logins, keyed by prompt session.
 #[derive(Default)]
 pub struct Logins {
+    /// One channel per prompt that awaits input.
     waiters: Mutex<HashMap<Uuid, oneshot::Sender<SecretValue>>>,
 }
 
+impl std::fmt::Debug for Logins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Logins").finish_non_exhaustive()
+    }
+}
+
 impl Logins {
+    /// Registers the channel of a prompt.
     fn put(&self, session: Uuid, tx: oneshot::Sender<SecretValue>) {
         self.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(session, tx);
     }
+    /// Removes and returns the channel of a prompt.
     fn take(&self, session: Uuid) -> Option<oneshot::Sender<SecretValue>> {
         self.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&session)
     }
     /// Hands the answer to the waiting login task.
+    ///
+    /// # Errors
+    /// No prompt is waiting or the login task is gone.
     pub fn answer(&self, session: Uuid, value: SecretValue) -> Res<()> {
         self.take(session)
             .ok_or("no login prompt is waiting for input")?
@@ -492,6 +601,7 @@ pub async fn run_login(
         ev.session = Some(session.to_string());
         ev.methods = methods;
         emit(ev);
+        #[expect(clippy::single_match_else, reason = "the fallback arm returns; kept as a match")]
         match tokio::time::timeout(LOGIN_INPUT_TIMEOUT, rx).await {
             Ok(Ok(value)) => {
                 if let Err(e) = stream.input(session, value).await {
@@ -506,6 +616,10 @@ pub async fn run_login(
     }
 }
 
+/// Starts unlocking an account; prompts arrive as `sesa://login` events.
+///
+/// # Errors
+/// The source is unreachable or the daemon refuses the login.
 #[tauri::command]
 pub async fn login_start(
     app: AppHandle,
@@ -525,6 +639,10 @@ pub async fn login_start(
 }
 
 /// Answers a master password / TOTP prompt. The value is moved into a zeroizing wrapper at once.
+///
+/// # Errors
+/// No prompt is waiting for this session.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn login_input(logins: State<'_, Arc<Logins>>, session: Uuid, value: String) -> Res<()> {
     logins.answer(session, SecretValue::new(value))
@@ -532,6 +650,9 @@ pub fn login_input(logins: State<'_, Arc<Logins>>, session: Uuid, value: String)
 
 /// Abandons a prompt (dialog closed): the login task ends with "login cancelled". Also tells the
 /// daemon to stop waiting for the other device ("login with device").
+///
+/// # Errors
+/// Never fails; the daemon cancellation is best effort.
 #[tauri::command]
 pub async fn login_cancel(
     core: Ctx<'_>,
@@ -548,6 +669,9 @@ pub async fn login_cancel(
 
 /// Quick unlock of a locked account (PIN, or polkit / fingerprint when `pin` is `None`). The
 /// PIN is wrapped into a zeroizing value at once; the answer carries no key material.
+///
+/// # Errors
+/// The local daemon is unreachable or the unlock fails.
 #[tauri::command]
 pub async fn quick_unlock(
     core: Ctx<'_>,
@@ -566,6 +690,9 @@ pub async fn quick_unlock(
 }
 
 /// Enables/disables quick unlock, changes method or lifetime; a `pin` wraps the key now.
+///
+/// # Errors
+/// Unknown method, unreachable daemon or the daemon refuses.
 #[tauri::command]
 pub async fn set_quick_unlock(
     core: Ctx<'_>,
@@ -583,6 +710,7 @@ pub async fn set_quick_unlock(
 }
 
 /// Opens an http(s) URL in the system browser (`xdg-open` / `open`; Windows: the shell).
+#[expect(clippy::must_use_candidate, reason = "the login flow opens a browser best effort")]
 pub fn open_url_best_effort(url: &str) -> bool {
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.contains(['\n', '\0']) {
         return false;
@@ -609,6 +737,11 @@ pub fn open_url_best_effort(url: &str) -> bool {
     }
 }
 
+/// Opens a link from the UI in the system browser.
+///
+/// # Errors
+/// The URL is not http(s) or no opener can be started.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn open_url(url: String) -> Res<()> {
     open_url_best_effort(&url)
@@ -627,6 +760,7 @@ pub fn autostart_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Opti
 }
 
 /// Desktop entry content; `exe` is quoted per the Desktop Entry `Exec` rules.
+#[must_use]
 pub fn autostart_entry(exe: &str) -> String {
     let quoted = if exe.contains([' ', '\t', '"', '\'', '\\', '$', '`']) {
         format!(
@@ -643,6 +777,7 @@ pub fn autostart_entry(exe: &str) -> String {
     )
 }
 
+/// Where this user's autostart entry lives.
 #[cfg(not(windows))]
 fn autostart_file() -> Res<PathBuf> {
     autostart_path(
@@ -652,6 +787,8 @@ fn autostart_file() -> Res<PathBuf> {
     .ok_or_else(|| "cannot determine the autostart directory (no HOME)".to_owned())
 }
 
+/// Whether the autostart entry exists.
+#[must_use]
 #[tauri::command]
 pub fn autostart_get() -> bool {
     #[cfg(windows)]
@@ -666,6 +803,9 @@ pub fn autostart_get() -> bool {
 
 /// Creates or removes the autostart entry (Windows: the `HKCU` Run key). Only called when the
 /// user toggles it in the GUI.
+///
+/// # Errors
+/// The registry entry cannot be written or removed.
 #[cfg(windows)]
 #[tauri::command]
 pub fn autostart_set(enabled: bool) -> Res<()> {
@@ -673,6 +813,9 @@ pub fn autostart_set(enabled: bool) -> Res<()> {
 }
 
 /// Creates or removes the autostart entry. Only called when the user toggles it in the GUI.
+///
+/// # Errors
+/// The directory or path cannot be determined, or the file cannot be written or removed.
 #[cfg(not(windows))]
 #[tauri::command]
 pub fn autostart_set(enabled: bool) -> Res<()> {
@@ -696,26 +839,35 @@ pub fn autostart_set(enabled: bool) -> Res<()> {
 /// `[ssh_agent]` as shown in the settings (ADR 0012).
 #[derive(Debug, Serialize)]
 pub struct SshAgentView {
+    /// `ssh_agent.enabled`.
     pub enabled: bool,
     /// Effective socket path.
     pub socket: String,
+    /// Which keys the agent offers.
     pub expose: String,
 }
 
 /// Enables or disables the ssh-agent in the config file and reloads the daemon; returns a note
 /// about the reload.
+///
+/// # Errors
+/// The config cannot be changed or saved.
 #[tauri::command]
 pub async fn ssh_agent_set_enabled(core: Ctx<'_>, enabled: bool) -> Res<String> {
     edit_config(&core, |cf| cf.set_ssh_agent_enabled(enabled)).await
 }
 
 /// The schema of `config.toml` (sections and settings) the settings page renders (ADR 0025).
+#[must_use]
 #[tauri::command]
 pub fn settings_schema() -> sesa_core::config_schema::Schema {
     sesa_core::config_schema::schema()
 }
 
 /// Effective values, explicitly set keys and the file hash for the settings page.
+///
+/// # Errors
+/// The config cannot be read or the hub cannot be reached.
 #[tauri::command]
 pub async fn settings_get(core: Ctx<'_>, source: Option<String>) -> Res<SettingsSnapshot> {
     match crate::source::Source::parse(source.as_deref())? {
@@ -732,6 +884,7 @@ pub async fn settings_get(core: Ctx<'_>, source: Option<String>) -> Res<Settings
 
 /// The read-only settings of a hub in the shape of the settings page. There is no file on this
 /// computer: `set` is empty and the hash is not used (nothing can be written).
+#[must_use]
 pub fn hub_settings_snapshot(
     hub: &str,
     view: sesa_client::proto::SettingsView,
@@ -761,7 +914,8 @@ pub struct ApplyOutcome {
 }
 
 /// How long to wait for the daemon to announce a held change after the reload (ms).
-fn hold_wait_ms(predicted: Option<usize>, guarded_changed: bool) -> u64 {
+#[expect(clippy::match_same_arms, reason = "each case is listed in order of precedence")]
+const fn hold_wait_ms(predicted: Option<usize>, guarded_changed: bool) -> u64 {
     match predicted {
         Some(n) if n > 0 => 3000,
         Some(_) => 0,
@@ -795,6 +949,9 @@ async fn await_held(
 
 /// Writes setting changes (validated, comments kept), reloads the daemon and reports a change
 /// that the daemon holds as weakening (the caller confirms it with `config_decide`).
+///
+/// # Errors
+/// The config file cannot be loaded.
 #[tauri::command]
 pub async fn settings_apply(core: Ctx<'_>, changes: Vec<SettingChange>) -> Res<ApplyOutcome> {
     let mut cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
@@ -818,8 +975,11 @@ pub async fn settings_apply(core: Ctx<'_>, changes: Vec<SettingChange>) -> Res<A
 #[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct ImportOpts {
+    /// Replace values that already exist.
     pub overwrite: bool,
+    /// Also take settings that only fit the exporting computer.
     pub include_host_specific: bool,
+    /// Skip unknown keys instead of failing.
     pub ignore_unknown: bool,
 }
 
@@ -836,13 +996,21 @@ impl From<ImportOpts> for sesa_client::settings_transfer::ImportOptions {
 /// What was exported, for the confirmation line of the dialog.
 #[derive(Debug, Serialize)]
 pub struct ExportOutcome {
+    /// File written.
     pub path: String,
+    /// Number of servers exported.
     pub servers: usize,
+    /// Number of accounts exported.
     pub accounts: usize,
+    /// Number of settings exported.
     pub settings: usize,
 }
 
 /// Writes the settings export to `path` (mode 0600). Settings only, nothing secret.
+///
+/// # Errors
+/// No file name, or the config cannot be read or the file written.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn settings_export(core: Ctx, path: String, include_host_specific: bool) -> Res<ExportOutcome> {
     let path = path.trim();
@@ -878,6 +1046,10 @@ pub fn settings_export(core: Ctx, path: String, include_host_specific: bool) -> 
 
 /// The preview of importing the export file `text`: what is added, changed, unchanged or skipped.
 /// Writes nothing.
+///
+/// # Errors
+/// The export or the config file cannot be parsed.
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn settings_import_preview(
     core: Ctx,
@@ -893,11 +1065,13 @@ pub fn settings_import_preview(
 /// Result of [`settings_import_apply`].
 #[derive(Debug, Serialize)]
 pub struct ImportOutcome {
+    /// The merge that was applied.
     pub plan: sesa_client::settings_transfer::ImportPlan,
     /// Backup of the previous file, if there was one.
     pub backup: Option<String>,
     /// What happened to the daemon reload.
     pub note: String,
+    /// False if the reload found no daemon.
     pub daemon_running: bool,
     /// The change the daemon holds because it weakens guarded settings (ADR 0024).
     pub pending: Option<sesa_client::proto::PendingConfigInfo>,
@@ -905,6 +1079,9 @@ pub struct ImportOutcome {
 
 /// Imports the export file `text` (the same merge as the preview, computed again), reloads the
 /// daemon and reports a held change like [`settings_apply`].
+///
+/// # Errors
+/// The export or config cannot be parsed or the file cannot be written.
 #[tauri::command]
 pub async fn settings_import_apply(
     core: Ctx<'_>,
@@ -948,21 +1125,34 @@ pub async fn settings_import_apply(
     })
 }
 
+/// Values of the settings page.
 #[derive(Debug, Serialize)]
 pub struct SettingsView {
+    /// Path of the config file.
     pub config_file: String,
+    /// Why the config could not be loaded; the values are then defaults.
     pub config_error: Option<String>,
+    /// `[policy]` section.
     pub policy: Policy,
+    /// `[lock]` section.
     pub lock: LockConfig,
+    /// `[quick_unlock]` section.
     pub quick_unlock: QuickUnlockConfig,
+    /// `[ssh_agent]` section.
     pub ssh_agent: SshAgentView,
+    /// How long "login with device" waits, in seconds.
     pub device_login_timeout_secs: u64,
+    /// Whether the GUI starts at login.
     pub autostart: bool,
+    /// Version of this GUI.
     pub gui_version: &'static str,
+    /// Output of `sesad --version`, if found.
     pub sesad_version: Option<String>,
+    /// Protocol version this GUI speaks.
     pub protocol_version: u32,
 }
 
+/// Version printed by the installed `sesad`.
 fn sesad_version() -> Option<String> {
     let exe = crate::commands::locate_sesad()?;
     let out = crate::os::command(exe).arg("--version").output().ok()?;
@@ -970,6 +1160,9 @@ fn sesad_version() -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Effective settings of this computer.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn settings_info(core: Ctx) -> SettingsView {
     let cfg = ConfigFile::load(&core.paths.config_file).and_then(|c| c.config());
@@ -1052,7 +1245,7 @@ mod tests {
         assert_eq!(v.item_id.as_deref(), Some("6f1d3a64-5f6c-4c1e-9d0e-3f4c0f3a9b11"));
         assert_eq!(v.entries, vec![e("GH", "password")]);
         profile::remove(dir.path(), "gh").unwrap();
-        assert!(profile::list(dir.path()).is_empty());
+        assert_eq!(profile::list(dir.path()), Vec::<String>::new());
         assert!(profile::save(dir.path(), "../x", &p).is_err());
     }
 

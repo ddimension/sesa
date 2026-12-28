@@ -18,11 +18,15 @@ use crate::source::{Source, check_attached};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ConnState {
+    /// A connection attempt is running.
     Connecting,
+    /// Approver connection is up.
     Connected,
     /// The daemon cannot be reached; a retry follows after `retry_in_secs`.
     Disconnected {
+        /// Why the last attempt or connection ended.
         error: String,
+        /// Seconds until the next attempt.
         retry_in_secs: u64,
     },
 }
@@ -30,6 +34,7 @@ pub enum ConnState {
 /// Receiver of everything the UI layer reacts to. Called from the connection task; must not
 /// block.
 pub trait UiSink: Send + Sync + 'static {
+    /// The daemon connection changed its state.
     fn connection(&self, state: &ConnState);
     /// The pending queue changed (also called with an empty list on disconnect).
     fn queue(&self, pending: &[PendingApproval]);
@@ -43,11 +48,17 @@ pub trait UiSink: Send + Sync + 'static {
     fn hub_request(&self, _hub: &str, _p: &PendingApproval) {}
 }
 
+/// Daemon connection state shared by the connection task and the commands.
 pub struct Core {
+    /// Socket, state directory and configuration in use.
     pub paths: Resolved,
+    /// UI side that is told about changes.
     sink: Arc<dyn UiSink>,
+    /// Live approver connection to the local daemon.
     client: RwLock<Option<Client>>,
+    /// Approvals waiting on this computer.
     queue: Mutex<PendingQueue>,
+    /// Last reported connection state.
     conn: Mutex<ConnState>,
     /// One connection per attached hub that talks to it through the local daemon (ADR 0028).
     hub_clients: Mutex<HashMap<String, Client>>,
@@ -56,11 +67,19 @@ pub struct Core {
     hub_pending: Mutex<BTreeMap<String, Vec<PendingApproval>>>,
 }
 
+impl std::fmt::Debug for Core {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Core").field("socket", &self.paths.socket).finish_non_exhaustive()
+    }
+}
+
+/// Locks `m`, ignoring poisoning.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Core {
+    /// Core that is not connected until [`Core::run`] is spawned.
     pub fn new(paths: Resolved, sink: Arc<dyn UiSink>) -> Arc<Self> {
         Arc::new(Self {
             paths,
@@ -73,11 +92,15 @@ impl Core {
         })
     }
 
+    /// Snapshot of the approvals waiting on the attached hubs, by hub name.
     pub fn hub_pending_all(&self) -> BTreeMap<String, Vec<PendingApproval>> {
         lock(&self.hub_pending).clone()
     }
 
     /// Connection that talks to the attached hub `hub` through the local daemon.
+    ///
+    /// # Errors
+    /// The local daemon cannot be reached.
     pub async fn hub_client(&self, hub: &str) -> Result<Client, String> {
         if let Some(c) = lock(&self.hub_clients).get(hub).filter(|c| !c.is_closed()) {
             return Ok(c.clone());
@@ -91,6 +114,7 @@ impl Core {
         Ok(c)
     }
 
+    /// Passes the current hub lists to the UI.
     fn hub_queue_changed(&self) {
         let m = self.hub_pending_all();
         self.sink.hub_queue(&m);
@@ -105,6 +129,7 @@ impl Core {
         self.set_hub_list(hub, list);
     }
 
+    /// Stores a hub's pending list and announces the requests that are new.
     fn set_hub_list(&self, hub: &str, list: Vec<PendingApproval>) {
         let new: Vec<PendingApproval> = {
             let mut m = lock(&self.hub_pending);
@@ -126,6 +151,9 @@ impl Core {
     /// Connection to the daemon that owns `source` (`None` / `local`: this computer; otherwise
     /// an attached hub, through the local daemon). Unknown or unreachable hubs give a clear
     /// error (package A1b).
+    ///
+    /// # Errors
+    /// The name is invalid, the hub is not attached or the local daemon cannot be reached.
     pub async fn client_for(&self, source: Option<&str>) -> Result<Client, String> {
         match Source::parse(source)? {
             Source::Local => self.client(),
@@ -151,19 +179,25 @@ impl Core {
         self.pending_of(&src).into_iter().find(|p| p.id == id)
     }
 
+    /// Current connection state.
     pub fn conn_state(&self) -> ConnState {
         lock(&self.conn).clone()
     }
 
+    /// Approvals waiting on this computer.
     pub fn pending(&self) -> Vec<PendingApproval> {
         lock(&self.queue).to_vec()
     }
 
+    /// A request of this computer by id.
     pub fn pending_by_id(&self, id: RequestId) -> Option<PendingApproval> {
         lock(&self.queue).to_vec().into_iter().find(|p| p.id == id)
     }
 
     /// The live connection, or an error message for the UI.
+    ///
+    /// # Errors
+    /// `sesad` is not running or the connection is closed.
     pub fn client(&self) -> Result<Client, String> {
         let client = self
             .client
@@ -181,11 +215,13 @@ impl Core {
         Ok(client)
     }
 
-    fn set_conn(&self, st: ConnState) {
-        *lock(&self.conn) = st.clone();
-        self.sink.connection(&st);
+    /// Records and announces a connection state.
+    fn set_conn(&self, st: &ConnState) {
+        lock(&self.conn).clone_from(st);
+        self.sink.connection(st);
     }
 
+    /// Passes the current local queue to the UI.
     fn queue_changed(&self) {
         let v = self.pending();
         self.sink.queue(&v);
@@ -204,9 +240,9 @@ impl Core {
             self.hub_queue_changed();
             attempt = if was_connected { 0 } else { attempt + 1 };
             let wait = backoff(attempt);
-            self.set_conn(ConnState::Disconnected { error: err, retry_in_secs: wait.as_secs() });
+            self.set_conn(&ConnState::Disconnected { error: err, retry_in_secs: wait.as_secs() });
             tokio::time::sleep(wait).await;
-            self.set_conn(ConnState::Connecting);
+            self.set_conn(&ConnState::Connecting);
         }
     }
 
@@ -227,7 +263,7 @@ impl Core {
             Err(e) => return (e.to_string(), false),
         };
         *self.client.write().unwrap_or_else(PoisonError::into_inner) = Some(client.clone());
-        self.set_conn(ConnState::Connected);
+        self.set_conn(&ConnState::Connected);
         if let Err(e) = self.sync(&client).await {
             return (e, true);
         }
@@ -235,7 +271,7 @@ impl Core {
         loop {
             tokio::select! {
                 ev = rx.recv() => match ev {
-                    Ok(ev) => self.handle(ev),
+                    Ok(ev) => self.handle(&ev),
                     Err(RecvError::Lagged(_)) => {
                         if let Err(e) = self.sync(&client).await { return (e, true); }
                     }
@@ -248,6 +284,7 @@ impl Core {
         }
     }
 
+    /// Re-reads the pending approvals of this computer and the attached hubs.
     async fn sync(&self, client: &Client) -> Result<(), String> {
         let list = client.list_pending().await.map_err(|e| e.to_string())?;
         let new = lock(&self.queue).replace(list);
@@ -310,9 +347,10 @@ impl Core {
         }
     }
 
-    fn handle(self: &Arc<Self>, ev: Event) {
-        self.handle_hub(&ev);
-        match &ev {
+    /// Applies a daemon event to the queues and forwards it to the UI.
+    fn handle(self: &Arc<Self>, ev: &Event) {
+        self.handle_hub(ev);
+        match ev {
             Event::NewApprovalRequest { pending } => {
                 if lock(&self.queue).push((**pending).clone()) {
                     self.sink.new_request(pending);
@@ -327,12 +365,13 @@ impl Core {
             }
             _ => {}
         }
-        self.sink.event(&ev);
+        self.sink.event(ev);
     }
 }
 
 /// Short text for logs.
-pub fn outcome_text(o: ApprovalOutcome) -> &'static str {
+#[must_use]
+pub const fn outcome_text(o: ApprovalOutcome) -> &'static str {
     match o {
         ApprovalOutcome::Approved => "approved",
         ApprovalOutcome::Denied => "denied",

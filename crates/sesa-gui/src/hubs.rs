@@ -14,10 +14,13 @@ use tauri::State;
 
 use crate::core::Core;
 
+/// Command result; the error is the message shown in the UI.
 type Res<T> = Result<T, String>;
+/// The managed connection core.
 type Ctx<'a> = State<'a, Arc<Core>>;
 
 /// Hub names come from a text field and reach the command line: letters, digits, `-`, `_`.
+#[must_use]
 pub fn valid_hub_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
@@ -25,6 +28,7 @@ pub fn valid_hub_name(s: &str) -> bool {
 }
 
 /// `[user@]host` without anything an option could start with.
+#[must_use]
 pub fn valid_destination(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -34,12 +38,19 @@ pub fn valid_destination(s: &str) -> bool {
         })
 }
 
-#[derive(serde::Serialize)]
+/// Answer of [`hub_targets`].
+#[derive(Debug, serde::Serialize)]
 pub struct Targets {
+    /// Approver public key of this computer.
     pub public_key: Option<String>,
+    /// The hubs and their link state.
     pub targets: Vec<HubTargetInfo>,
 }
 
+/// Hubs attached to the local daemon.
+///
+/// # Errors
+/// The local daemon is unreachable or refuses.
 #[tauri::command]
 pub async fn hub_targets(core: Ctx<'_>) -> Res<Targets> {
     let (public_key, targets) = core.client()?.hub_targets().await.map_err(|e| e.to_string())?;
@@ -47,11 +58,14 @@ pub async fn hub_targets(core: Ctx<'_>) -> Res<Targets> {
 }
 
 /// Approvals waiting on the attached hubs, by hub name.
+#[must_use]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri commands take owned values")]
 #[tauri::command]
 pub fn hub_pending(core: Ctx) -> BTreeMap<String, Vec<PendingApproval>> {
     core.hub_pending_all()
 }
 
+/// Runs `sesa hub <args>` off the async runtime and returns its JSON.
 async fn sesa_hub(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
     let sesa = crate::commands::sesa_binary()?;
     let socket = core.paths.socket.clone();
@@ -64,6 +78,7 @@ async fn sesa_hub(core: &Core, args: Vec<String>) -> Res<serde_json::Value> {
     .map_err(|e| e.to_string())?
 }
 
+/// Validates the text fields and builds the `sesa hub attach` arguments.
 fn attach_args(name: &str, ssh: &str, approver: Option<&str>, extra: &[&str]) -> Res<Vec<String>> {
     if !valid_hub_name(name) || name == crate::source::LOCAL {
         return Err("invalid hub name (letters, digits, `-`, `_`; `local` is reserved)".to_owned());
@@ -94,6 +109,9 @@ fn claimed_name(approver: Option<&str>) -> String {
 }
 
 /// Dry run of `sesa hub attach`: the managed ssh block and the public key (nothing is written).
+///
+/// # Errors
+/// Invalid name, destination or approver, or the CLI fails.
 #[tauri::command]
 pub async fn hub_attach_plan(
     core: Ctx<'_>,
@@ -119,6 +137,9 @@ pub async fn hub_attach_plan(
 
 /// Attaches the hub: the attach record in the daemon, the managed ssh block through
 /// `sesa hub attach --ssh-config-only`.
+///
+/// # Errors
+/// Invalid name, destination or approver, the daemon refuses or the CLI fails.
 #[tauri::command]
 pub async fn hub_attach(
     core: Ctx<'_>,
@@ -154,6 +175,7 @@ pub async fn hub_attach(
     Ok(out)
 }
 
+/// Arguments of the run that writes the managed ssh block.
 fn write_args(name: &str, ssh: &str, approver: Option<&str>, remote: &str) -> Res<Vec<String>> {
     let mut v = attach_args(name, ssh, approver, &["--yes", "--ssh-config-only"])?;
     // one argument: a value from the hub is never read as an option
@@ -161,6 +183,10 @@ fn write_args(name: &str, ssh: &str, approver: Option<&str>, remote: &str) -> Re
     Ok(v)
 }
 
+/// `sesa hub detach` for an attached hub.
+///
+/// # Errors
+/// Invalid name, or the CLI fails.
 #[tauri::command]
 pub async fn hub_detach(core: Ctx<'_>, name: String) -> Res<()> {
     if !valid_hub_name(&name) {

@@ -16,6 +16,9 @@ pub mod windows;
 
 /// Command line: `--version`, `--help`, `--background`. Returns the exit code if the process
 /// should exit without starting the GUI (so these work without a display).
+///
+/// # Errors
+/// The message to print and the exit code (0 for `--version` and `--help`, 2 for unknown options).
 pub fn parse_args(args: &[String]) -> Result<bool, (String, u8)> {
     let mut background = false;
     for a in args {
