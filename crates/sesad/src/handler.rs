@@ -167,6 +167,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             forward_agent,
             shell,
             wraps_secrets,
+            session_template,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -191,6 +192,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         forward_agent,
                         shell,
                         wraps_secrets,
+                        session_template,
                     },
                 )
                 .await
@@ -201,15 +203,21 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             };
             inner.ssh_exec_learn(agent_id, &id, &keys)
         }
-        Request::SshExecPassword { id, su } => {
+        Request::SshExecPassword { id, su, step } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
             if su {
-                inner.ssh_exec_su_password(agent_id, &conn.caller, &id).await
+                inner.ssh_exec_su_password(agent_id, &conn.caller, &id, step).await
             } else {
                 inner.ssh_exec_password(agent_id, &id).await
             }
+        }
+        Request::SshExecRepick { id } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            Response::SshExecRepick { asked: inner.ssh.repick_asked(agent_id, &id) }
         }
         Request::HostFacts { id, output, error } => {
             let Role::Agent { agent_id } = conn.role else {
@@ -651,6 +659,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
+        Request::DecideRepick { request_id, repick } => inner.decide_repick(request_id, repick),
         Request::DecideSend { request_id, decision } => {
             inner.decide_send(request_id, decision).await
         }

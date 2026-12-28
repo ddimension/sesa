@@ -261,6 +261,45 @@ mod tests {
         for bad in ["../x", "/etc/passwd", "link", "dirlink/x", "", "a/../../x"] {
             assert!(read_project_file(&root, bad, Trim::Newline).is_err(), "{bad}");
         }
+        // every reader, every way out of the project; no message repeats what a file holds
+        std::fs::write(root.join("inside"), "inside-secret").unwrap();
+        let abs = outside.join("x");
+        for bad in [
+            "..",
+            "../x",
+            "./..",
+            "a/../../x",
+            "inside/../../x",
+            "./../conf-out/x",
+            "/etc/passwd",
+            "//etc/passwd",
+            "/proc/self/environ",
+            abs.to_str().unwrap(),
+            "link",
+            "./link",
+            "dirlink",
+            "dirlink/x",
+            "dirlink/../x",
+            "",
+            " ",
+            ".",
+            "missing",
+            "inside/x",
+        ] {
+            let errors = [
+                read_project_file(&root, bad, Trim::Newline).map(|_| ()),
+                read_project_file(&root, bad, Trim::None).map(|_| ()),
+                read_project_bytes(&root, bad, 1 << 20).map(|_| ()),
+            ];
+            for e in errors {
+                let e = e.expect_err(bad);
+                assert!(
+                    !e.contains("outside-secret") && !e.contains("inside-secret"),
+                    "{bad}: {e}"
+                );
+            }
+        }
+        assert!(read_project_bytes(&root, "inside", 4).is_err(), "size limit");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         assert!(read_project_file(&root, "sub", Trim::Newline).is_err());
         std::fs::write(root.join("empty"), "\n").unwrap();

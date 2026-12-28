@@ -445,6 +445,21 @@ pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant
     core.client_for(source.as_deref()).await?.list_all_grants().await.map_err(err)
 }
 
+/// Answers the approval of an ssh execution with "choose another login" (one of the request's
+/// `repick` entries): the request is withdrawn and comes back after the choice.
+///
+/// # Errors
+/// The source is unreachable or the request does not offer the choice.
+#[tauri::command]
+pub async fn decide_repick(
+    core: Ctx<'_>,
+    request_id: RequestId,
+    repick: sesa_client::proto::Repick,
+    source: Option<String>,
+) -> Res<()> {
+    core.client_for(source.as_deref()).await?.decide_repick(request_id, repick).await.map_err(err)
+}
+
 /// Starts the deep model review of an open request (ADR 0037, R3); the result arrives as an
 /// `approval_updated` event.
 ///

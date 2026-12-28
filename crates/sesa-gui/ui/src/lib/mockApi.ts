@@ -3,7 +3,7 @@
 // daemon. Selected by `VITE_SESA_MOCK` or `?mock` in the URL; no real secrets or hosts here.
 //
 // Query parameters: `view=approval|dashboard`, `kind=access|pairing|capture|reveal|mismatch|notcovered|
-// renew|reprompt|pick|multi|extend|login|sshexec|sshexecfindings|...` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
+// renew|reprompt|pick|multi|extend|login|sshexec|sshexecfindings|sshsession|sshsessiontemplate|...` (approval kind), `page=<dashboard page id>`, `theme=dark|light`.
 import { LOCAL, type AccountInput, type Api, type ApprovalFocus, type Unsubscribe } from './api';
 import { autoTarget } from './mapping';
 import { previewScope } from './scope';
@@ -80,9 +80,10 @@ import type {
   SshSignInfo,
   UnlockMethod,
   UpdateInfo,
+  Repick,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain', 'findings', 'findingsrunning', 'findingsfailed', 'findingsdeep', 'sshexec', 'sshexecfindings'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain', 'findings', 'findingsrunning', 'findingsfailed', 'findingsdeep', 'sshexec', 'sshexecfindings', 'sshsession', 'sshsessiontemplate', 'sshsuchain'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -231,6 +232,11 @@ const MOCK_FINDINGS: ReviewFinding[] = [
 
 const MOCK_LLM_FAILED: ReviewFinding = { source: 'llm', severity: 'info', code: 'llm_review_failed', message: 'local model review failed: timeout' };
 
+/** The pending approval of one mock kind (exported for the frontend tests). */
+export function mockPending(kind: MockKind): PendingApproval {
+  return pending(kind);
+}
+
 function pending(kind: MockKind): PendingApproval {
   if (kind === 'container' || kind === 'containerplain') {
     const k: PendingKind = {
@@ -346,6 +352,49 @@ function pending(kind: MockKind): PendingApproval {
     };
     return { ...base, kind: k };
   }
+  if (kind === 'sshsession' || kind === 'sshsessiontemplate') {
+    // `ssh_session` / `sesa ssh --session` (ADR 0045): commands typed into the CLI of a network device, with a built-in
+    // profile or a template written by the agent (shown in full, bound by its hash, always a finding).
+    const tpl = kind === 'sshsessiontemplate';
+    const head = tpl
+      ? `--template ${'3f9a'.repeat(16)}`
+      : '--profile cisco-ios';
+    const k: PendingKind = {
+      type: 'capture_command',
+      agent_id: AGENT_ID,
+      command: `ssh-session --password 0b0e7c64-0000-4000-8000-00000000mock technik@core-sw-01.example.invalid ${head} --enable-password 0b0e7c64-0000-4000-8000-00000000mock -- show version ; show running-config | include ^hostname ; show interfaces status ; show vlan brief`,
+      cwd: PROJECT,
+      captures: [],
+      context: tpl
+        ? `password: Core switch from the vault; handed to ssh, not to the agent | device session: TEMPLATE written by the agent (sha256 ${'3f9a'.repeat(16)}); it decides what sesa types and where the enable password goes | template: prompt pattern: ^core-sw-01>\\s*$ | template: enable command: enable | template: enable password is typed when the last line matches: ^Password:\\s*$ | template: privileged prompt pattern: ^core-sw-01#\\s*$ | template: setup commands: terminal length 0 | template: exit commands: exit | enable password: Core switch (custom field enable_password) from the vault; typed once, only into the enable password prompt`
+        : 'password: Core switch from the vault; handed to ssh, not to the agent | device session: built-in profile cisco-ios | enable password: Core switch (custom field enable_password) from the vault; typed once, only into the enable password prompt',
+      vault_login: 'password: Core switch',
+      reason: 'Read version, host name, interface states and VLANs of the core switch for the inventory comparison',
+    };
+    const repick: Repick[] = [{ what: 'key' }, { what: 'password' }, { what: 'local_agent' }, { what: 'enable_password' }];
+    if (!tpl) return { ...base, kind: k, repick };
+    const findings: ReviewFinding[] = [
+      { source: 'rules', severity: 'warn', code: 'session_template', message: 'The agent wrote its own session template: it decides what sesa types into the device. Check the template lines.' },
+      { source: 'rules', severity: 'warn', code: 'session_template_enable', message: 'The template decides where the enable password is typed: when the last line matches ^Password:\\s*$ after the command `enable`.' },
+    ];
+    return { ...base, kind: k, findings, repick };
+  }
+  if (kind === 'sshsuchain') {
+    // `ssh_su_exec` with a chain of su steps (`su_user: ["root", "postgres"]`): one `--su` per step, the
+    // daemon's `--su-password` marker after the step whose password comes from the vault.
+    const k: PendingKind = {
+      type: 'capture_command',
+      agent_id: AGENT_ID,
+      command: "ssh-su --password 0b0e7c64-0000-4000-8000-000000000001 technik@db-1.example.invalid --su root --su-password 0b0e7c64-0000-4000-8000-000000000002 --su postgres psql -c 'select count(*) from orders'",
+      cwd: PROJECT,
+      captures: [],
+      context:
+        'password: db-1 technik from the vault; handed to ssh through an askpass helper | runs as postgres via su (not sudo) | su chain: technik → root (password: db-1 root) → postgres (no password) → command | su password: db-1 root from the vault; handed to the client, which types it into su\'s prompt once',
+      vault_login: 'password: db-1 technik; su password: db-1 root',
+      reason: 'Count the orders to verify the nightly import on the database host',
+    };
+    return { ...base, kind: k, repick: [{ what: 'key' }, { what: 'password' }, { what: 'local_agent' }, { what: 'su_password' }] };
+  }
   if (kind === 'sshexec' || kind === 'sshexecfindings') {
     // `ssh_exec` / `sesa ssh` without secret inputs: a command approval whose command is the ssh string the daemon forms
     // (`ssh -i <key fingerprint> [user@]host <command>`, ADR 0038), with the key line it derives itself.
@@ -364,7 +413,8 @@ function pending(kind: MockKind): PendingApproval {
         ? 'Upgrade the monitoring agent on the primary database host to the version that fixes the memory leak seen in the nightly report; I will check the service status afterwards. '.repeat(2)
         : 'Restart nginx on web-1 after the certificate renewal so that the new certificate is served',
     };
-    if (!danger) return { ...base, kind: k };
+    const repick: Repick[] = [{ what: 'key' }, { what: 'password' }, { what: 'local_agent' }];
+    if (!danger) return { ...base, kind: k, repick };
     const findings: ReviewFinding[] = [
       { source: 'rules', severity: 'high', code: 'remote_pipe_to_shell', message: 'The remote command downloads a script and pipes it into a shell; what runs is not visible here.' },
       { source: 'rules', severity: 'warn', code: 'remote_root', message: 'The command runs as root on the remote host.' },
@@ -378,7 +428,7 @@ function pending(kind: MockKind): PendingApproval {
       fit_reason: 'The reason names an agent upgrade; the script is not identified as the monitoring agent installer.',
       narrower: 'Pin the installer by version and checksum, or run the host\'s package manager instead.',
     };
-    return { ...base, kind: k, findings, review_state: 'done', review, deep_available: true };
+    return { ...base, kind: k, findings, review_state: 'done', review, deep_available: true, repick };
   }
   if (kind === 'sendtext' || kind === 'sendfile' || kind === 'sendagent') {
     const file = kind === 'sendfile';
@@ -1213,6 +1263,7 @@ export class MockApi implements Api {
   approvalContext = async (_id: string): Promise<ApprovalContext> => context(this.p.kind);
   decide = async (): Promise<void> => {};
   reviewDeep = async (): Promise<void> => {};
+  decideRepick = async (): Promise<void> => {};
   decideSend = async (_id: string, i: SendDecisionInput): Promise<SendResult> => {
     const kind = pending(this.p.kind).kind;
     const file = kind.type === 'send' && kind.attachment != null;

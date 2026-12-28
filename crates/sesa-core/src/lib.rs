@@ -6,6 +6,7 @@ pub mod config_guard;
 pub mod config_schema;
 pub mod container;
 pub mod credential;
+pub mod device;
 pub mod duration;
 pub mod grant_field;
 pub mod hub;

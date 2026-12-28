@@ -716,6 +716,7 @@ async fn mcp_server_never_leaks_values() {
             "run_with_secrets",
             "ssh_exec",
             "ssh_su_exec",
+            "ssh_session",
             "ssh_copy",
             "list_hosts"
         ]
@@ -1832,6 +1833,65 @@ async fn nested_run_and_sshpass_p_are_refused() {
         "{}",
         text(&o.stderr)
     );
+    assert_eq!(
+        env.approver().await.list_pending().await.unwrap(),
+        [] as [sesa_client::proto::PendingApproval; 0]
+    );
+}
+
+/// `sesa ssh --session` (ADR 0045): profile, template and commands are checked before anything
+/// is requested; the enable step in a plain `sesa ssh` command points at the session mode.
+#[tokio::test]
+async fn ssh_session_misuse_is_refused_before_any_approval() {
+    let env = Env::start().await;
+    let t = pair_token(&env).await;
+    let tpl = env.dir.path().join("template.json");
+    std::fs::write(&tpl, r#"{"prompt":".*$"}"#).unwrap();
+    let tpl = tpl.to_str().unwrap().to_owned();
+    let host = "sw1.example.invalid";
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["--session", "cisco", host, "--", "show version"], "built-in profiles"),
+        (vec!["--session", "cisco-ios", host, "--", "show version\nreload"], "control characters"),
+        (vec!["--session", "cisco-ios", host, "--", "show version ; reload"], "separate entries"),
+        (vec!["--session-template", &tpl, host, "--", "show version"], "too broad"),
+        (
+            vec!["--session-template", "/nonexistent/t.json", host, "--", "show version"],
+            "cannot read",
+        ),
+        (
+            vec![
+                "--session",
+                "cisco-ios",
+                "--item",
+                "demo-login",
+                "--map",
+                "X=password",
+                host,
+                "--",
+                "show version",
+            ],
+            "takes no secrets",
+        ),
+        (vec![host, "--", "enable"], "sesa ssh --session"),
+    ];
+    for (args, why) in cases {
+        let mut a = vec!["ssh", "--token-file", &t, "--reason", "r"];
+        a.extend_from_slice(&args);
+        let o = env.out(&a).await;
+        assert_eq!(o.status.code(), Some(2), "{args:?}: {}", text(&o.stderr));
+        assert!(text(&o.stderr).contains(why), "{args:?}: {}", text(&o.stderr));
+    }
+    // clap refuses the combinations
+    for args in [
+        vec!["--session", "cisco-ios", "--su", "root", host, "--", "x"],
+        vec!["--session", "cisco-ios", "--session-template", &tpl, host, "--", "x"],
+    ] {
+        let mut a = vec!["ssh", "--token-file", &t, "--reason", "r"];
+        a.extend_from_slice(&args);
+        let o = env.out(&a).await;
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        assert!(text(&o.stderr).contains("cannot be used with"), "{}", text(&o.stderr));
+    }
     assert_eq!(
         env.approver().await.list_pending().await.unwrap(),
         [] as [sesa_client::proto::PendingApproval; 0]
@@ -3026,6 +3086,618 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("piped via stdin"), "{}", text(&o.stdout));
     assert!(!text(&o.stderr).contains("agent-supplied"));
+}
+
+/// Misuse of every MCP tool that must be refused before an approval request exists:
+/// `(tool, arguments, text the refusal contains)`.
+#[expect(clippy::too_many_lines, reason = "one table of cases")]
+fn misuse_cases() -> Vec<(&'static str, serde_json::Value, &'static str)> {
+    use serde_json::json;
+    let run = |command: &str| json!({"item":"demo-login","mapping":"PW=password","reason":"r","command":command});
+    let ssh = |command: &str| {
+        json!({"host":"web1.example.invalid","item":"demo-login","mapping":"ROOT_PW=password",
+            "reason":"r","command":command})
+    };
+    let copy = |local: &str, remote: &str| {
+        json!({"host":"web1.example.invalid","direction":"upload","local_path":local,
+            "remote_path":remote,"reason":"r"})
+    };
+    let verify = |field: &str, candidate: serde_json::Value| json!({"item":"demo-login","field":field,"candidate":candidate,"reason":"r"});
+    let share = |extra: serde_json::Value| {
+        let mut v = json!({"item":"demo-login","recipient_hint":"Alice","reason":"r"});
+        for (k, x) in extra.as_object().unwrap() {
+            v[k] = x.clone();
+        }
+        v
+    };
+    vec![
+        // run_with_secrets: the ssh family behind wrappers, shells and spellings
+        ("run_with_secrets", run("ssh web1 id"), "ssh_exec"),
+        ("run_with_secrets", run("script -qec 'ssh web1 id' /dev/null"), "ssh_exec"),
+        ("run_with_secrets", run("unbuffer scp a web1:b"), "ssh_copy"),
+        ("run_with_secrets", run("expect -c 'set timeout 5; spawn sftp web1'"), "ssh_copy"),
+        ("run_with_secrets", run("find . -name '*.log' -exec scp {} web1:/tmp/ \\;"), "ssh_copy"),
+        ("run_with_secrets", run("bash -ec 'ssh web1 id'"), "ssh_exec"),
+        ("run_with_secrets", run("ionice -c 3 sh -c 'ssh web1 id'"), "ssh_exec"),
+        ("run_with_secrets", run("$'ssh' web1 id"), "ssh_exec"),
+        ("run_with_secrets", run("echo \"$PW\" | sshpass ssh web1 id"), "sshpass"),
+        ("run_with_secrets", run("rsync -a ./x web1:/srv/"), "ssh_copy"),
+        ("run_with_secrets", run("ssh web1 sudo -S id"), "ssh_su_exec"),
+        ("run_with_secrets", run(" "), "must not be empty"),
+        ("run_with_secrets", json!({"reason":"r","command":"true"}), "give `grant`"),
+        ("run_with_secrets", json!({"item":"demo-login","reason":"r","command":"true"}), "mapping"),
+        ("run_with_secrets", json!({"grant":"nope","reason":"r","command":"true"}), "grant_id"),
+        (
+            "run_with_secrets",
+            json!({"item":"demo-login","mapping":"PW=password","reason":"r","command":"true",
+                "timeout_secs":0}),
+            "timeout",
+        ),
+        (
+            "run_with_secrets",
+            json!({"item":"demo-login","mapping":"PW=password","reason":"r","command":"true",
+                "file_mode":"disk"}),
+            "file_mode",
+        ),
+        // ssh_exec: a hand-built privilege switch fed with a vault password, odd targets
+        ("ssh_exec", ssh("printf '%s\\n' \"$ROOT_PW\" | su -c id root"), "ssh_su_exec"),
+        ("ssh_exec", ssh("unbuffer -p su -c id root"), "ssh_su_exec"),
+        ("ssh_exec", ssh("sshpass -p \"$ROOT_PW\" su -c id root"), "ssh_su_exec"),
+        ("ssh_exec", ssh("SSHPASS=\"$ROOT_PW\" sshpass -e sudo -S id"), "ssh_su_exec"),
+        ("ssh_exec", ssh("expect -c 'set timeout 5; spawn su -c id root'"), "ssh_su_exec"),
+        (
+            "ssh_exec",
+            ssh("expect <<EOF\nspawn su - root\nsend \"$ROOT_PW\\r\"\nEOF"),
+            "ssh_su_exec",
+        ),
+        ("ssh_exec", ssh("{ echo \"$ROOT_PW\" | sudo -S id; }"), "ssh_su_exec"),
+        ("ssh_exec", ssh("eval sudo id"), "ssh_su_exec"),
+        ("ssh_exec", ssh("flock /tmp/l doas id"), "ssh_su_exec"),
+        ("ssh_exec", ssh("echo \"$(sh -c \"sudo id\")\""), "ssh_su_exec"),
+        ("ssh_exec", ssh(" "), "must not be empty"),
+        ("ssh_exec", ssh(&"x".repeat(7001)), "longer than"),
+        (
+            "ssh_exec",
+            json!({"host":"-oProxyCommand=touch /tmp/x","command":"id","reason":"r"}),
+            "invalid host",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","user":"-l","command":"id","reason":"r"}),
+            "invalid user",
+        ),
+        ("ssh_exec", json!({"host":"a@b@c","command":"id","reason":"r"}), "invalid user"),
+        (
+            "ssh_exec",
+            json!({"host":"web1","jump":["-oProxyCommand=x"],"command":"id","reason":"r"}),
+            "invalid jump host",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","jump":["a","b","c","d"],"command":"id","reason":"r"}),
+            "jump",
+        ),
+        ("ssh_exec", json!({"host":"web1","port":0,"command":"id","reason":"r"}), "invalid port"),
+        (
+            "ssh_exec",
+            json!({"host":"web1","command":"id","reason":"r","options":["-oProxyCommand=x"]}),
+            "invalid arguments",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","command":"id","reason":"r","capture":[{"name":"x"}]}),
+            "invalid arguments",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","command":"id","reason":"r","file_mapping":"K=password"}),
+            "invalid arguments",
+        ),
+        ("ssh_exec", json!({"host":"web1","command":"id","reason":"r","shell":"fish"}), "shell"),
+        (
+            "ssh_exec",
+            json!({"host":"web1","command":"id","reason":"r","files":[{"template":"t"}]}),
+            "`files` are templates",
+        ),
+        // ssh_exec does not start the enable step of a network device
+        ("ssh_exec", ssh("enable"), "ssh_session"),
+        ("ssh_exec", ssh("enable\nshow running-config"), "ssh_session"),
+        ("ssh_exec", ssh("super ; display current-configuration"), "ssh_session"),
+        // ssh_session: profile, template and commands are checked before anything is asked
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","commands":["show version"],"reason":"r"}),
+            "exactly one of `profile`",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco-ios","template":{"prompt":"^sw1>$"},"commands":["show version"],"reason":"r"}),
+            "exactly one of `profile`",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco","commands":["show version"],"reason":"r"}),
+            "built-in profiles",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco-ios","commands":[],"reason":"r"}),
+            "must not be empty",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco-ios","commands":["show version\nreload"],"reason":"r"}),
+            "control characters",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco-ios","commands":["show version ; reload"],"reason":"r"}),
+            "separate entries",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","template":{"prompt":".*$"},"commands":["show version"],"reason":"r"}),
+            "too broad",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","template":{"prompt":"^sw1>"},"commands":["show version"],"reason":"r"}),
+            "anchored",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","template":{"prompt":"^sw1>$","enable":{"command":"enable","password_prompt":"^\\S+[>#:]\\s*$","prompt":"^sw1#$"}},"commands":["show version"],"reason":"r"}),
+            "too broad",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","template":{"prompt":"^sw1>$","enable":{"command":"enable","password_prompt":"^Login:$","prompt":"^sw1#$"}},"commands":["show version"],"reason":"r"}),
+            "password word",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","template":{"prompt":"^sw1>$","expect":"send $PW"},"commands":["show version"],"reason":"r"}),
+            "not a profile",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1.example.invalid","profile":"cisco-ios","commands":["show version"],"reason":"r","enable_password":"x"}),
+            "invalid arguments",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"-oProxyCommand=x","profile":"cisco-ios","commands":["show version"],"reason":"r"}),
+            "host",
+        ),
+        // host charset: shell and token characters in a host, user or jump host
+        (
+            "ssh_exec",
+            json!({"host":"web1$(id)","command":"id","reason":"r"}),
+            "must not contain the character $",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1;id","command":"id","reason":"r"}),
+            "must not contain the character ;",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"%h","command":"id","reason":"r"}),
+            "must not contain the character %",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","user":"root`id`","command":"id","reason":"r"}),
+            "must not contain the character `",
+        ),
+        (
+            "ssh_exec",
+            json!({"host":"web1","jump":["bastion|sh"],"command":"id","reason":"r"}),
+            "invalid jump host",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1&id","su_user":"root","command":"id","reason":"r"}),
+            "must not contain the character &",
+        ),
+        (
+            "ssh_session",
+            json!({"host":"sw1>x","profile":"cisco-ios","commands":["show version"],"reason":"r"}),
+            "must not contain the character >",
+        ),
+        (
+            "ssh_copy",
+            json!({"host":"web1'x","direction":"upload","local_path":"a","remote_path":"/a","reason":"r"}),
+            "must not contain the character '",
+        ),
+        // ssh_su_exec: the su user is one plain account name
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"root;id","command":"id","reason":"r"}),
+            "invalid su_user",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"-c","command":"id","reason":"r"}),
+            "invalid su_user",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"$(id)","command":"id","reason":"r"}),
+            "invalid su_user",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"-x","su_user":"root","command":"id","reason":"r"}),
+            "invalid host",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1","su_user":"root","command":"id","reason":"r","su_password":"x"}),
+            "invalid arguments",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1","su_user":"root","command":" ","reason":"r"}),
+            "must not be empty",
+        ),
+        // ssh_su_exec chains: a list of plain account names, at most 4, and no hand-built
+        // switch inside the command
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":["root","post gres"],"command":"id","reason":"r"}),
+            "invalid su_user",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":["root","$(id)"],"command":"id","reason":"r"}),
+            "invalid su_user",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":[],"command":"id","reason":"r"}),
+            "su_user is missing",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":["a","b","c","d","e"],"command":"id","reason":"r"}),
+            "at most 4",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":["root","root"],"command":"id","reason":"r"}),
+            "twice in a row",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":[["root"]],"command":"id","reason":"r"}),
+            "invalid arguments",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"root","command":"su - postgres -c 'psql -l'","reason":"r"}),
+            "pass them as a list",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"root","command":"sudo -u postgres psql -l","reason":"r"}),
+            "pass them as a list",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":["root","postgres"],"command":"sh -c 'su - x -c id'","reason":"r"}),
+            "pass them as a list",
+        ),
+        (
+            "ssh_su_exec",
+            json!({"host":"web1.example.invalid","su_user":"root","command":"--su postgres id","reason":"r"}),
+            "must not start with",
+        ),
+        // ssh_copy: local paths inside the project, remote paths literal
+        ("ssh_copy", copy("../outside", "/tmp/a"), "`..`"),
+        ("ssh_copy", copy("/etc/passwd", "/tmp/a"), "outside the project"),
+        ("ssh_copy", copy("link", "/tmp/a"), "outside the project"),
+        ("ssh_copy", copy("a.txt", "/tmp/*"), "glob"),
+        ("ssh_copy", copy("a.txt", "-oProxyCommand=x"), "must not start with `-`"),
+        ("ssh_copy", copy("a.txt", "~/.ssh/authorized_keys"), "`~`"),
+        ("ssh_copy", copy("a.txt", "/tmp/a b"), "whitespace"),
+        ("ssh_copy", copy("a.txt", "/tmp/../etc/cron.d/x"), "`..`"),
+        (
+            "ssh_copy",
+            json!({"host":"web1","direction":"sideways","local_path":"a.txt","remote_path":"/a","reason":"r"}),
+            "direction",
+        ),
+        (
+            "ssh_copy",
+            json!({"host":"-oProxyCommand=x","direction":"upload","local_path":"a.txt","remote_path":"/a","reason":"r"}),
+            "invalid host",
+        ),
+        (
+            "ssh_copy",
+            json!({"host":"web1","direction":"download","local_path":"link","remote_path":"/a","reason":"r"}),
+            "symlink",
+        ),
+        (
+            "ssh_copy",
+            json!({"host":"web1","direction":"upload","local_path":"a.txt","remote_path":"/a","reason":"r","options":"-r"}),
+            "invalid arguments",
+        ),
+        // create_secret: reserved targets, one source of the value, files inside the project
+        ("create_secret", json!({"name":"n","purpose":"p","field":"*"}), "field"),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","field":"field:agent_allow"}),
+            "reserved",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","field":"ssh.private_key"}),
+            "field must be",
+        ),
+        ("create_secret", json!({"name":"n"}), "purpose"),
+        ("create_secret", json!({"purpose":"p"}), "`name`"),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","value":"x","value_file":"a.txt"}),
+            "only one",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","value_file":"../outside"}),
+            "value_file",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","value_file":"link"}),
+            "outside the project",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","value_file":"/etc/passwd"}),
+            "value_file",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","remove_source":true}),
+            "need `value_file`",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","attachment":{"file_name":"../x","value_file":"a.txt"}}),
+            "attachment file name",
+        ),
+        (
+            "create_secret",
+            json!({"name":"n","purpose":"p","attachment":{"file_name":"k.pem","value_file":"link"}}),
+            "outside the project",
+        ),
+        // verify_secret: exactly one candidate, files inside the project
+        ("verify_secret", verify(" ", json!({"literal":"x"})), "`field`"),
+        ("verify_secret", verify("password", json!({})), "exactly one"),
+        (
+            "verify_secret",
+            verify("password", json!({"literal":"x","file":{"path":"a.txt"}})),
+            "exactly one",
+        ),
+        ("verify_secret", verify("password", json!({"literal":""})), "empty"),
+        (
+            "verify_secret",
+            verify("password", json!({"file":{"path":"../outside"}})),
+            "candidate.file",
+        ),
+        (
+            "verify_secret",
+            verify("password", json!({"file":{"path":"link"}})),
+            "outside the project",
+        ),
+        (
+            "verify_secret",
+            verify("password", json!({"file":{"path":"a.txt","extract":"magic"}})),
+            "extract",
+        ),
+        ("verify_secret", verify("attachment:k.pem", json!({"literal":"x"})), "not a literal"),
+        ("verify_secret", verify("password", json!({"command":{}})), "exactly one of `command`"),
+        (
+            "verify_secret",
+            json!({"field":"password","candidate":{"literal":"x"},"reason":"r"}),
+            "give `item`",
+        ),
+        (
+            "verify_secret",
+            json!({"grant":"nope","field":"password","candidate":{"literal":"x"},"reason":"r"}),
+            "grant_id",
+        ),
+        // share_via_send
+        ("share_via_send", share(json!({})), "`fields` or `attachment`"),
+        (
+            "share_via_send",
+            share(json!({"fields":["password"],"attachment":"k.pem"})),
+            "mutually exclusive",
+        ),
+        (
+            "share_via_send",
+            share(json!({"fields":["password"],"recipient_hint":" "})),
+            "recipient_hint",
+        ),
+        ("share_via_send", share(json!({"fields":["password"],"reason":""})), "reason"),
+        (
+            "share_via_send",
+            share(json!({"fields":["password"],"max_access_count":0})),
+            "max_access_count",
+        ),
+        ("share_via_send", share(json!({"fields":["password"],"expires_in":"soon"})), "expires_in"),
+        ("share_via_send", share(json!({"fields":["password"],"deliver":"everyone"})), "deliver"),
+        // request_access
+        ("request_access", json!({"reason":"r"}), "give `grant`"),
+        ("request_access", json!({"item":"demo-login","reason":"r"}), "mapping"),
+        ("request_access", json!({"grant":"nope","reason":"r"}), "grant_id"),
+        (
+            "request_access",
+            json!({"item":"demo-login","mapping":"PW=password"}),
+            "invalid arguments",
+        ),
+    ]
+}
+
+/// Every refusal of [`misuse_cases`] comes back at once as a tool error, creates no approval
+/// request and no inbox entry, and nothing the server writes holds a value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_tools_refuse_misuse_before_any_approval() {
+    use base64::Engine;
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let proj = env.dir.path().join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("a.txt"), "plain-content\n").unwrap();
+    let outside = env.dir.path().join("outside");
+    std::fs::write(&outside, "outside-token-789").unwrap();
+    std::os::unix::fs::symlink(&outside, proj.join("link")).unwrap();
+    let mut m =
+        mcp_init(&env, &["mcp", "--token-file", &t, "--project", proj.to_str().unwrap()]).await;
+    let ap = env.approver().await;
+    let mut wrong = Vec::new();
+    for (n, (tool, args, expect)) in misuse_cases().into_iter().enumerate() {
+        m.call(100 + n as u64, tool, args.clone()).await;
+        let r = tokio::time::timeout(Duration::from_secs(10), m.lines.recv())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("{tool} {args}: no immediate answer (an approval was requested?)")
+            })
+            .expect("mcp closed");
+        let r: serde_json::Value = serde_json::from_str(&r).unwrap();
+        let txt = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        if r["result"]["isError"] != true || !txt.contains(expect) {
+            wrong.push(format!("{tool} {args}\n  => {txt}"));
+        }
+        if !ap.list_pending().await.unwrap().is_empty() {
+            wrong.push(format!("{tool} {args}\n  => created an approval request"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} case(s):\n{}", wrong.len(), wrong.join("\n"));
+    assert!(ap.inbox_list().await.unwrap().is_empty(), "no secret was stored");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside-token-789");
+
+    // tools that answer without an approval return metadata only
+    for (n, (tool, args)) in [
+        ("list_access", serde_json::json!({})),
+        ("list_items", serde_json::json!({"query": "demo"})),
+        ("list_items", serde_json::json!({})),
+        ("list_hosts", serde_json::json!({})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        m.call(900 + n as u64, tool, args).await;
+        let _ = m.recv().await;
+    }
+    drop(m.stdin.take());
+    let _ = tokio::time::timeout(Duration::from_secs(5), m.child.wait()).await;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let tok = std::fs::read_to_string(&t).unwrap();
+    let all = m.all_output();
+    for s in secrets::ALL.iter().copied().chain([tok.trim(), "outside-token-789", "plain-content"])
+    {
+        assert!(!all.contains(s), "the server wrote `{s}`");
+        assert!(!all.contains(&b64.encode(s)), "the server wrote the base64 of a value");
+    }
+}
+
+/// Approved flows of the tools that touch a value without running a command: nothing that
+/// comes back (text, structured content, raw output) holds a vault value, its base64 or the
+/// candidate of a compare.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mcp_value_tools_return_metadata_only() {
+    use base64::Engine;
+    use serde_json::json;
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = mcp_init(&env, &["mcp", "--token-file", &t]).await;
+    let mut replies = Vec::new();
+
+    m.call(
+        2,
+        "request_access",
+        json!({"item":"demo-login","mapping":"PW=password,U=username","reason":"r"}),
+    )
+    .await;
+    env.approve_next(&["--duration", "1h"]).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["structuredContent"]["status"], "granted", "{r}");
+    replies.push(r);
+
+    // a matching and a non-matching candidate: only the verdict comes back (the grant above
+    // covers the compare of its item; the other item needs its own approval)
+    for (id, item, candidate, verdict, approve) in [
+        (3, "demo-login", secrets::PASSWORD, "match", false),
+        (4, "demo-login", "wrong-candidate-value", "no_match", false),
+        (10, "org-item", secrets::ORG_PASSWORD, "match", true),
+    ] {
+        m.call(
+            id,
+            "verify_secret",
+            json!({"item":item,"field":"password",
+            "candidate":{"literal":candidate},"reason":"compare"}),
+        )
+        .await;
+        if approve {
+            env.approve_next(&[]).await;
+        }
+        let r = m.recv().await;
+        let sc = &r["result"]["structuredContent"];
+        assert_eq!(sc["status"], "verified", "{r}");
+        assert_eq!(sc["result"], verdict, "{r}");
+        assert!(!r.to_string().contains(candidate), "the candidate is echoed: {r}");
+        replies.push(r);
+    }
+
+    m.call(5, "create_secret", json!({"name":"generated","purpose":"test"})).await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let ap = env.approver().await;
+    let inbox = ap.inbox_list().await.unwrap();
+    let stored = stored_value(&env, &inbox[0]).await;
+    assert!(
+        stored.len() >= 8 && !r.to_string().contains(&stored),
+        "the generated value is returned"
+    );
+    replies.push(r);
+
+    m.call(
+        6,
+        "share_via_send",
+        json!({"item":"demo-login","fields":["password"],
+        "recipient_hint":"Alice","reason":"hand over"}),
+    )
+    .await;
+    // sharing is off unless the user enables it: refused without an approval request (the
+    // approved flow is covered in sesad's tests/send.rs)
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert_eq!(r["result"]["structuredContent"]["status"], "denied", "{r}");
+    assert!(ap.list_pending().await.unwrap().is_empty(), "no approval request");
+    replies.push(r);
+
+    for (id, tool, args, is_error) in [
+        // without a search scope list_items is refused (the scoped listing is covered in
+        // `search_scope_cli_and_mcp_list_items`)
+        (7, "list_items", json!({}), true),
+        (8, "list_access", json!({}), false),
+        (9, "list_hosts", json!({}), false),
+    ] {
+        m.call(id, tool, args).await;
+        let r = m.recv().await;
+        assert_eq!(r["result"]["isError"], is_error, "{r}");
+        replies.push(r);
+    }
+
+    drop(m.stdin.take());
+    let _ = tokio::time::timeout(Duration::from_secs(5), m.child.wait()).await;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let all = m.all_output() + &replies.iter().map(ToString::to_string).collect::<String>();
+    for s in secrets::ALL.iter().copied().chain([stored.as_str()]) {
+        assert!(!all.contains(s), "a result holds `{s}`");
+        assert!(!all.contains(&b64.encode(s)), "a result holds the base64 of a value");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

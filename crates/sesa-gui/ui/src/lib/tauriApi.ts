@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, ReconnectResult, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant, UpdateInfo } from './types';
+import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, Repick, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, ReconnectResult, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant, UpdateInfo } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -40,6 +40,7 @@ export class TauriApi implements Api {
   decide = (input: Parameters<Api['decide']>[0], confirmReveal = false) =>
     this.t<void>('decide', { input, confirmReveal });
   reviewDeep = (requestId: string) => this.t<void>('review_deep', { requestId });
+  decideRepick = (requestId: string, repick: Repick) => this.t<void>('decide_repick', { requestId, repick });
   statusReport = (window?: Parameters<Api['statusReport']>[0]) => this.t<Awaited<ReturnType<Api['statusReport']>>>('status_report', { window: window ?? null });
   configPending = () => this.t<PendingConfig | null>('config_pending');
   configDecide = (hash: string, accept: boolean) => this.t<PendingConfig | null>('config_decide', { hash, accept });

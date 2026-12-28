@@ -165,8 +165,63 @@ pub struct SshPlan {
     /// `ssh_su_exec` (S1): the command runs through `su - USER -c ...` on a remote pseudo
     /// terminal; `prefix` then carries `-tt`.
     pub su: Option<SuPlan>,
+    /// `ssh_session` (ADR 0045): no remote command; the commands are typed into the CLI of the
+    /// device on a remote pseudo terminal (`prefix` then carries `-tt`).
+    pub session: Option<SessionPlan>,
     /// The wrapper for secrets and files (R1); the daemon's answer decides.
     pub shell: RemoteShell,
+}
+
+/// The device session of an `ssh_session` run (ADR 0045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionPlan {
+    /// The CLI dialect.
+    pub profile: sesa_core::device::Profile,
+    /// The commands to type, in order.
+    pub commands: Vec<String>,
+    /// The announced execution whose enable password is fetched after the approval
+    /// (`ssh_exec_su_password`); `None`: no enable password item.
+    pub password_id: Option<String>,
+    /// Filled after the approval.
+    pub password: Option<Pw>,
+    /// `sshpass` for the login password, from a root-owned directory (as for an su run).
+    pub sshpass_program: Option<String>,
+}
+
+/// One su step after the first of a chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuStepPlan {
+    /// User this step switches to.
+    pub user: String,
+    /// The announced execution whose password of this step is fetched after the approval;
+    /// `None`: sesa has no vault login for this step.
+    pub password_id: Option<String>,
+    /// Filled after the approval.
+    pub password: Option<Pw>,
+}
+
+impl SuPlan {
+    /// Every user of the chain in order; the command runs as the last one.
+    #[must_use]
+    pub fn users(&self) -> Vec<&str> {
+        std::iter::once(self.user.as_str())
+            .chain(self.tail.iter().map(|t| t.user.as_str()))
+            .collect()
+    }
+
+    /// The user the command runs as.
+    #[must_use]
+    pub fn runs_as(&self) -> &str {
+        self.tail.last().map_or(self.user.as_str(), |t| t.user.as_str())
+    }
+
+    /// The password of every step in chain order (`None`: that step must not ask).
+    #[must_use]
+    pub fn passwords(&self) -> Vec<Option<Pw>> {
+        std::iter::once(self.password.clone())
+            .chain(self.tail.iter().map(|t| t.password.clone()))
+            .collect()
+    }
 }
 
 /// The su part of an `ssh_su_exec` run (ADR 0038, S1).
@@ -182,6 +237,8 @@ pub struct SuPlan {
     pub password_id: Option<String>,
     /// Filled after the approval.
     pub password: Option<Pw>,
+    /// A chain of su steps (`--su root --su postgres`): the steps after the first.
+    pub tail: Vec<SuStepPlan>,
     /// Absolute path of `ssh` for this run (see [`trusted_program`]): the su password is only
     /// ever typed into a process the client started from a root-owned directory, never into a
     /// `PATH` lookup an agent could redirect.
@@ -365,8 +422,14 @@ fn bad_word(s: &str) -> bool {
     s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The first character of `s` that a host or user must not contain.
+fn refused_char(s: &str) -> Option<char> {
+    s.chars().find(|c| sesa_core::model::SSH_TARGET_REFUSED.contains(c))
+}
+
 /// Splits `user@host` and validates host and user: no leading `-`, no whitespace or control
-/// characters, no further `@`.
+/// characters, no further `@`, none of the characters `$`, `` ` ``, `;`, `%`, `'`, `"`, `|`,
+/// `&`, `<`, `>`. Names, IPv4 and IPv6 addresses (also in brackets) and ssh aliases pass.
 ///
 /// # Errors
 ///
@@ -386,6 +449,14 @@ pub fn normalize_target(t: &SshTarget) -> Result<SshTarget, String> {
             "invalid host: it must not be empty, start with `-` or contain whitespace or control characters"
                 .into(),
         );
+    }
+    if let Some(c) = refused_char(&out.host) {
+        return Err(format!(
+            "invalid host: it must not contain the character {c}. Pass a host name, an IP address or an ssh alias (letters, digits, `.`, `-`, `_`; `:` and `[]` for IPv6), optionally as `user@host`"
+        ));
+    }
+    if let Some(c) = out.user.as_deref().and_then(refused_char) {
+        return Err(format!("invalid user: it must not contain the character {c}"));
     }
     if let Some(u) = &out.user
         && (bad_word(u) || u.contains('@'))
@@ -422,10 +493,41 @@ pub fn approved_command(t: &SshTarget, command: &str) -> String {
     s
 }
 
-/// The command string of an `ssh_su_exec` run:
-/// `ssh-su [-p PORT] [user@]host --su SU_USER command`.
+/// What drives an `ssh_session` (ADR 0045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionSource {
+    /// A built-in profile by name (`cisco-ios`, ...).
+    Profile(String),
+    /// A template the agent wrote: JSON with the fields of a profile.
+    Template(String),
+}
+
+/// The command string of an `ssh_session` run:
+/// `ssh-session [-p PORT] [user@]host --profile NAME|--template SHA256 -- CMD1 ; CMD2`.
 #[must_use]
-pub fn approved_su_command(t: &SshTarget, su_user: &str, command: &str) -> String {
+pub fn approved_session_command(t: &SshTarget, marker: &str, commands: &[String]) -> String {
+    let mut s = String::from("ssh-session ");
+    s.push_str(&crate::route::jump_marker(&t.jump));
+    if let Some(p) = t.port {
+        let _ = write!(s, "-p {p} ");
+    }
+    if let Some(u) = &t.user {
+        s.push_str(u);
+        s.push('@');
+    }
+    s.push_str(&t.host);
+    s.push(' ');
+    s.push_str(marker);
+    s.push_str(" -- ");
+    s.push_str(&sesa_core::device::join_commands(commands));
+    s
+}
+
+/// The command string of an `ssh_su_exec` run:
+/// `ssh-su [-p PORT] [user@]host --su SU_USER [--su SU_USER ...] command` (one `--su` per step
+/// of a chain).
+#[must_use]
+pub fn approved_su_command(t: &SshTarget, su_users: &[String], command: &str) -> String {
     let mut s = String::from("ssh-su ");
     s.push_str(&crate::route::jump_marker(&t.jump));
     if let Some(p) = t.port {
@@ -436,8 +538,10 @@ pub fn approved_su_command(t: &SshTarget, su_user: &str, command: &str) -> Strin
         s.push('@');
     }
     s.push_str(&t.host);
-    s.push_str(" --su ");
-    s.push_str(su_user);
+    for u in su_users {
+        s.push_str(" --su ");
+        s.push_str(u);
+    }
     s.push(' ');
     s.push_str(command);
     s
@@ -935,7 +1039,7 @@ impl SshPlan {
     #[must_use]
     pub fn su_remote_command(&self, command: &str) -> String {
         let su = self.su.as_ref().expect("su plan");
-        crate::su::remote_command(&su.user, command, &su.marker)
+        crate::su::remote_command_chain(&su.users(), command, &su.marker)
     }
 
     /// The local argv of an `ssh_su_exec` run (login prefix, remote command).
@@ -956,6 +1060,7 @@ impl SshPlan {
         self.su
             .as_ref()
             .and_then(|s| s.sshpass_program.clone())
+            .or_else(|| self.session.as_ref().and_then(|s| s.sshpass_program.clone()))
             .unwrap_or_else(|| "sshpass".to_owned())
     }
 
@@ -987,6 +1092,13 @@ impl SshPlan {
             argv.extend([self.sshpass_name(), "-e".to_owned()]);
         }
         argv.extend(self.prefix.iter().cloned());
+        if self.session.is_some() {
+            if !env.is_empty() || !files.is_empty() {
+                return Err("internal: ssh_session takes no secrets or files".into());
+            }
+            // no remote command: the login opens the CLI of the device
+            return Ok((argv, None));
+        }
         if self.su.is_some() {
             if !env.is_empty() || !files.is_empty() {
                 return Err(
@@ -1099,7 +1211,8 @@ fn rsync_over_ssh(words: &[String]) -> bool {
 
 /// The refused program (`ssh`, `scp`, `sftp`, `sshpass`) a command runs, looking at the first
 /// word of every command segment (after environment assignments and the prefixes `exec`,
-/// `command`, `nohup`, `timeout N`, `env`, `sudo`) and into `sh -c '...'` strings.
+/// `command`, `nohup`, `timeout N`, `env`, `sudo`, `unbuffer`, `find -exec`, ...) and into
+/// `sh -c '...'`, `script -qec '...'` and `expect -c 'spawn ...'` strings.
 ///
 /// Windows: also `ssh.exe`, `SCP.EXE`, `C:\Windows\System32\OpenSSH\ssh.exe` (either separator,
 /// quoted or not) and the command after `cmd /c` or `powershell -Command`.
@@ -1395,31 +1508,73 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
     // `2>&1` / `<&3` are redirections, not command separators
     let s = s.replace(">&", ">").replace("<&", "<");
     for seg in s.split(|c: char| ";|&()\n`".contains(c)) {
-        let raw: Vec<String> = seg.split_whitespace().map(str::to_owned).collect();
-        let words = normalize_words(&raw);
+        let tokens = raw_tokens(seg);
+        let raw: Vec<String> = tokens.iter().map(|(_, t)| (*t).to_owned()).collect();
+        let (index, words) = normalize_indexed(&raw);
         if let Some(p) = scan_words(&words, depth) {
             return Some(p);
         }
-        // `sh -c '...'`, `su -c '...'` and friends: look into words that hold a whole command
-        // line.
+        // `sh -c '...'`, `su -c '...'`, `script -qec '...'` and friends: look into words that
+        // hold a whole command line.
         // Only when the segment's command word is a shell or takes `-c` the same way (`grep -c
-        // ssh file` counts matches).
-        if command_word(&words).is_some_and(|c| takes_command_string(&c))
-            && let Some(i) =
-                words.iter().position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
-            && i > 0
+        // ssh file` counts matches), and only behind that word (`ionice -c 3 sh -c '...'`).
+        if let Some(k) = command_index(&words)
+            && takes_command_string(base_name(&words[k]))
+            && let Some(rest) = command_string(seg, &tokens[index[k] + 1..])
+            && let Some(p) = scan_string(rest, depth + 1)
         {
-            let rest = seg
-                .split_once(words[i].as_str())
-                .map_or("", |(_, r)| r)
-                .trim()
-                .trim_matches(['\'', '"']);
-            if let Some(p) = scan_string(rest, depth + 1) {
-                return Some(p);
-            }
+            return Some(p);
         }
     }
     None
+}
+
+/// The whitespace-separated tokens of `seg` with their byte offsets.
+fn raw_tokens(seg: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in seg.char_indices() {
+        if c.is_whitespace() {
+            if let Some(s) = start.take() {
+                out.push((s, &seg[s..i]));
+            }
+        } else if start.is_none() {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        out.push((s, &seg[s..]));
+    }
+    out
+}
+
+/// What follows the command option among `tokens` of `seg`: `-c CMD`, a cluster of short
+/// options with `c` (`-lc`, `-ec`, `-qec`), glued (`-qcCMD`), `--command CMD` or
+/// `--command=CMD`. The surrounding quotes of the command are removed.
+fn command_string<'a>(seg: &'a str, tokens: &[(usize, &'a str)]) -> Option<&'a str> {
+    let unquote = |r: &'a str| r.trim().trim_matches(['\'', '"']);
+    for (at, token) in tokens {
+        let clean: String = token.chars().filter(|c| !matches!(c, '\\' | '\'' | '"')).collect();
+        if clean == "--command" {
+            return Some(unquote(&seg[at + token.len()..]));
+        }
+        if clean.starts_with("--command=") {
+            let eq = token.find('=')?;
+            return Some(unquote(&seg[at + eq + 1..]));
+        }
+        if clean.starts_with('-')
+            && !clean.starts_with("--")
+            && let Some(c) = token.find('c')
+        {
+            return Some(unquote(&seg[at + c + 1..]));
+        }
+    }
+    None
+}
+
+/// The last path component of a command word.
+fn base_name(word: &str) -> &str {
+    word.rsplit('/').next().unwrap_or(word)
 }
 
 /// Prepares the words of one command segment for the comparison: backslashes and quotes inside
@@ -1427,9 +1582,15 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
 /// `< x`, and the target word of a lone `>`), a word is cut at `<` / `>` (`ssh</dev/null`),
 /// empty words vanish.
 fn normalize_words(words: &[String]) -> Vec<String> {
+    normalize_indexed(words).1
+}
+
+/// [`normalize_words`] with the index of the word each result came from.
+fn normalize_indexed(words: &[String]) -> (Vec<usize>, Vec<String>) {
+    let mut index = Vec::new();
     let mut out = Vec::new();
     let mut skip_target = false;
-    for w in words {
+    for (n, w) in words.iter().enumerate() {
         if skip_target {
             skip_target = false;
             continue;
@@ -1438,6 +1599,8 @@ fn normalize_words(words: &[String]) -> Vec<String> {
             Some(i) => (&w[..i], Some(&w[i..])),
             None => (w.as_str(), None),
         };
+        // `$'ssh'` and `$"ssh"` are the word `ssh`
+        let head = head.replace("$'", "'").replace("$\"", "\"");
         let clean: String = head.chars().filter(|c| !matches!(c, '\\' | '\'' | '"')).collect();
         let clean = clean.trim_matches(['{', '}']).to_owned();
         if let Some(r) = redirect {
@@ -1449,10 +1612,11 @@ fn normalize_words(words: &[String]) -> Vec<String> {
             }
         }
         if !clean.is_empty() {
+            index.push(n);
             out.push(clean);
         }
     }
-    out
+    (index, out)
 }
 
 /// Options of a wrapper that take the next word as their argument.
@@ -1463,6 +1627,8 @@ fn wrapper_option_takes_arg(wrapper: &str, option: &str) -> bool {
         }
         "env" => matches!(option, "-u" | "-C" | "-S"),
         "nice" | "watch" => option == "-n",
+        "sshpass" => matches!(option, "-p" | "-f" | "-d" | "-P"),
+        "spawn" => matches!(option, "-ignore" | "-open" | "-leaveopen"),
         "ionice" => matches!(option, "-c" | "-n" | "-p"),
         "stdbuf" => matches!(option, "-i" | "-o" | "-e"),
         "time" => matches!(option, "-f" | "-o"),
@@ -1497,16 +1663,17 @@ fn takes_command_string(base: &str) -> bool {
             | "runuser"
             | "flock"
             | "script"
+            | "expect"
     )
 }
 
-/// Base name of the segment's command word: after environment assignments, shell keywords and
+/// Index of the segment's command word: after environment assignments, shell keywords and
 /// wrappers (with their options); `flock` and `chroot` stop the search (their `-c` is the
 /// command string).
-fn command_word(words: &[String]) -> Option<String> {
+fn command_index(words: &[String]) -> Option<usize> {
     let mut i = 0;
     while let Some(w) = words.get(i) {
-        let base = w.rsplit('/').next().unwrap_or(w);
+        let base = base_name(w);
         let is_assign = w.split_once('=').is_some_and(|(n, _)| {
             !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
@@ -1515,7 +1682,7 @@ fn command_word(words: &[String]) -> Option<String> {
             "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!" => i += 1,
             "exec" | "command" | "builtin" | "nohup" | "env" | "sudo" | "doas" | "nice"
             | "time" | "stdbuf" | "xargs" | "watch" | "setsid" | "ionice" | "strace"
-            | "torsocks" | "proxychains" | "proxychains4" => {
+            | "torsocks" | "proxychains" | "proxychains4" | "unbuffer" | "spawn" => {
                 i += 1;
                 while let Some(o) = words.get(i).filter(|x| x.starts_with('-') && x.len() > 1) {
                     i += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
@@ -1532,7 +1699,7 @@ fn command_word(words: &[String]) -> Option<String> {
                 }
                 i += 1;
             }
-            _ => return Some(base.to_owned()),
+            _ => return Some(i),
         }
     }
     None
@@ -1560,7 +1727,8 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
             }
             "exec" | "command" | "builtin" | "nohup" | "env" | "sudo" | "doas" | "nice"
             | "time" | "stdbuf" | "eval" | "xargs" | "watch" | "setsid" | "ionice" | "strace"
-            | "flock" | "chroot" | "torsocks" | "proxychains" | "proxychains4" => {
+            | "flock" | "chroot" | "torsocks" | "proxychains" | "proxychains4" | "unbuffer"
+            | "spawn" => {
                 if base == "eval" {
                     // `eval` parses its arguments as a command line.
                     return scan_string(&words[i + 1..].join(" "), depth + 1);
@@ -1575,10 +1743,11 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
                     if base == "command" && (o.contains('v') || o.contains('V')) {
                         return None;
                     }
+                    // the words are already split: the rest of the segment is the string
                     if base == "env"
                         && o == "-S"
-                        && let Some(s) = words.get(i + 1)
-                        && let Some(p) = scan_string(s, depth + 1)
+                        && let Some(p) =
+                            scan_string(&words[(i + 1).min(words.len())..].join(" "), depth + 1)
                     {
                         return Some(p);
                     }
@@ -1589,7 +1758,7 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
                     "flock" | "chroot" => {
                         i += 1;
                         if words.get(i).is_some_and(|x| x == "-c" || x == "--command") {
-                            return words.get(i + 1).and_then(|s| scan_string(s, depth + 1));
+                            return scan_string(&words[i + 1..].join(" "), depth + 1);
                         }
                     }
                     _ => {}
@@ -1614,6 +1783,12 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
         if base == "rsync" && rsync_over_ssh(&words[i..]) {
             return Some("rsync");
         }
+        // `find ... -exec cmd {} ;`
+        if base == "find"
+            && let Some(e) = find_exec(&words[i..])
+        {
+            return scan_words(&words[i + e..], depth + 1);
+        }
         let hit = REFUSED.iter().copied().find(|p| *p == base);
         // `ssh host su ...` / `ssh host sudo ...`: a hand-built privilege switch over ssh
         if hit == Some("ssh") && ssh_remote_switches_user(&words[i + 1..]) {
@@ -1622,6 +1797,15 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
         return hit;
     }
     None
+}
+
+/// Index of the command behind `-exec`, `-execdir`, `-ok` or `-okdir` in the words of a `find`
+/// call.
+fn find_exec(words: &[String]) -> Option<usize> {
+    words
+        .iter()
+        .position(|w| matches!(w.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"))
+        .map(|p| p + 1)
 }
 
 /// Short options of `ssh` that take the next word as their argument.
@@ -1663,107 +1847,162 @@ fn privilege_word(words: &[String]) -> bool {
 
 /// The privilege switch (`su`, `sudo`, `doas`) a remote command starts with: the first word of
 /// any command segment (after the wrappers `env`, `timeout`, `nice`, `nohup`, `command`,
-/// `exec`, `xargs`, ...), also inside `sh -c '...'`, `script -c '...'` and `flock F -c '...'`
-/// strings, behind `chroot`, and as a quoted command argument of any other program except
-/// data programs like `echo` and `grep`. `ssh_exec` refuses those commands and points at
-/// `ssh_su_exec`. This is a usability rail, not a security boundary: `$S x`,
-/// `| sh`, here-document bodies (their words are scanned like commands, so a here-document
-/// that merely mentions `sudo` at the start of a line is refused too) and the like are out
-/// of scope.
+/// `exec`, `xargs`, `unbuffer`, `sshpass`, `flock`, `chroot`, `find -exec`, ...), also inside
+/// `sh -c '...'`, `script -c '...'`, `flock F -c '...'`, `eval` and `watch` strings, behind
+/// expect's `spawn`, in command substitutions, and as a quoted command argument of any other
+/// program except data programs like `echo` and `grep`. `ssh_exec` refuses those commands and
+/// points at `ssh_su_exec`. This is a usability rail, not a security boundary: `$S x`,
+/// `| sh`, a switch started from another language (`python -c`), here-document bodies (their
+/// words are scanned like commands, so a here-document that merely mentions `sudo` at the
+/// start of a line is refused too) and the like are out of scope.
 #[must_use]
 pub fn remote_privilege_switch(command: &str) -> Option<&'static str> {
-    fn scan(s: &str, depth: u8) -> Option<&'static str> {
-        if depth > 3 {
-            return None;
-        }
-        for words in shell_segments(s) {
-            let mut i = 0;
-            while let Some(w) = words.get(i) {
-                let base = w.rsplit('/').next().unwrap_or(w);
-                let assign = w.split_once('=').is_some_and(|(n, _)| {
-                    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                });
-                match base {
-                    _ if assign => i += 1,
-                    "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!"
-                    | "builtin" => {
-                        i += 1;
-                    }
-                    // wrappers: their options (and a timeout's duration) are skipped
-                    "exec" | "command" | "nohup" | "setsid" | "time" | "env" | "nice"
-                    | "ionice" | "stdbuf" | "xargs" => {
-                        i += 1;
-                        while let Some(o) =
-                            words.get(i).filter(|x| x.starts_with('-') && x.len() > 1)
-                        {
-                            i += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
-                        }
-                    }
-                    "timeout" => {
-                        i += 1;
-                        while let Some(o) = words.get(i).filter(|x| x.starts_with('-')) {
-                            i += if matches!(o.as_str(), "-s" | "-k" | "--signal" | "--kill-after")
-                            {
-                                2
-                            } else {
-                                1
-                            };
-                        }
-                        i += 1;
-                    }
-                    "su" => return Some("su"),
-                    "sudo" => return Some("sudo"),
-                    "doas" => return Some("doas"),
-                    "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" => {
-                        // the script is the word after the option cluster that contains `c`
-                        // (`-c`, `-lc`, `-ec`)
-                        if let Some(c) = words.iter().skip(i + 1).position(|x| {
-                            x.starts_with('-')
-                                && !x.starts_with("--")
-                                && x.len() > 1
-                                && x.contains('c')
-                        }) && let Some(script) = words.get(i + 1 + c + 1)
-                            && let Some(p) = scan(script, depth + 1)
-                        {
-                            return Some(p);
-                        }
-                        break;
-                    }
-                    // `script -qec 'su -c ...'`, `script --command=...`, `flock F -c '...'`:
-                    // a pty wrapper is the usual way to feed su a password by hand
-                    "script" | "flock" => {
-                        if let Some(inner) = dash_c_argument(&words[i + 1..])
-                            && let Some(p) = scan(&inner, depth + 1)
-                        {
-                            return Some(p);
-                        }
-                        break;
-                    }
-                    "chroot" => {
-                        // `chroot [options] NEWROOT cmd ...`
-                        i += 1;
-                        while words.get(i).is_some_and(|x| x.starts_with('-')) {
-                            i += 1;
-                        }
-                        i += 1;
-                    }
-                    // data, not commands: `echo 'sudo is not supported'`
-                    "echo" | "printf" | "grep" | "egrep" | "fgrep" | "logger" | "git" => break,
-                    // any other program: a quoted argument that is itself a command starting
-                    // with a privilege switch (`unbuffer sh -c ...` is covered above,
-                    // `expect -c 'spawn su'`, `runner --exec "sudo id"` are covered here)
-                    _ => {
-                        if let Some(p) = words[i + 1..].iter().find_map(|a| quoted_switch(a)) {
-                            return Some(p);
-                        }
-                        break;
-                    }
-                }
+    switch_in(command, 0)
+}
+
+/// [`remote_privilege_switch`] for a command line at nesting level `depth`; the depth limit
+/// stops recursion.
+fn switch_in(s: &str, depth: u8) -> Option<&'static str> {
+    if depth > 3 {
+        return None;
+    }
+    shell_segments(s).iter().find_map(|words| {
+        let mut i = 0;
+        while i < words.len() {
+            match switch_step(words, i, depth) {
+                Step::Next(n) => i = n,
+                Step::Found(p) => return Some(p),
+                Step::Stop => return None,
             }
         }
         None
+    })
+}
+
+/// What one word of a command segment means for the privilege switch scan.
+enum Step {
+    /// The command continues at this index.
+    Next(usize),
+    /// A privilege switch.
+    Found(&'static str),
+    /// The segment runs something else.
+    Stop,
+}
+
+impl Step {
+    /// The result of scanning a nested command line.
+    fn of(found: Option<&'static str>) -> Self {
+        found.map_or(Self::Stop, Self::Found)
     }
-    scan(command, 0)
+}
+
+/// Looks at `words[i]` as a command word.
+fn switch_step(words: &[String], i: usize, depth: u8) -> Step {
+    let w = &words[i];
+    let base = base_name(w);
+    let assign = w.split_once('=').is_some_and(|(n, _)| {
+        !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    });
+    match base {
+        _ if assign => Step::Next(i + 1),
+        "then" | "do" | "else" | "elif" | "while" | "until" | "if" | "!" | "{" | "builtin" => {
+            Step::Next(i + 1)
+        }
+        "su" => Step::Found("su"),
+        "sudo" => Step::Found("sudo"),
+        "doas" => Step::Found("doas"),
+        // wrappers: their options are skipped; `unbuffer`, `sshpass` and expect's `spawn`
+        // give the switch a terminal, the usual way to feed su a password by hand
+        "exec" | "command" | "nohup" | "setsid" | "time" | "env" | "nice" | "ionice" | "stdbuf"
+        | "xargs" | "strace" | "busybox" | "unbuffer" | "sshpass" | "spawn" | "watch" => {
+            wrapper_step(words, i, depth)
+        }
+        // `eval` parses its arguments as a command line
+        "eval" => Step::of(switch_in(&words[i + 1..].join(" "), depth + 1)),
+        "timeout" => {
+            let mut n = i + 1;
+            while let Some(o) = words.get(n).filter(|x| x.starts_with('-')) {
+                n += if matches!(o.as_str(), "-s" | "-k" | "--signal" | "--kill-after") {
+                    2
+                } else {
+                    1
+                };
+            }
+            // the duration
+            Step::Next(n + 1)
+        }
+        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" => {
+            // the script is the word after the option cluster that contains `c` (`-c`, `-lc`,
+            // `-ec`)
+            let script = words
+                .iter()
+                .skip(i + 1)
+                .position(|x| {
+                    x.starts_with('-') && !x.starts_with("--") && x.len() > 1 && x.contains('c')
+                })
+                .and_then(|c| words.get(i + 1 + c + 1));
+            Step::of(script.and_then(|s| switch_in(s, depth + 1)))
+        }
+        // `script -qec 'su -c ...'`, `script --command=...`: a pty wrapper is the usual way to
+        // feed su a password by hand
+        "script" => {
+            Step::of(dash_c_argument(&words[i + 1..]).and_then(|c| switch_in(&c, depth + 1)))
+        }
+        // `flock [options] FILE cmd ...` and `flock [options] FILE -c 'cmd'`
+        "flock" => {
+            let mut n = i + 1;
+            while let Some(o) = words.get(n).filter(|x| x.starts_with('-') && x.len() > 1) {
+                n += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
+            }
+            // the lock file
+            n += 1;
+            if words.get(n).is_some_and(|x| x == "-c" || x == "--command") {
+                Step::of(words.get(n + 1).and_then(|c| switch_in(c, depth + 1)))
+            } else {
+                Step::Next(n)
+            }
+        }
+        "chroot" => {
+            // `chroot [options] NEWROOT cmd ...`
+            let mut n = i + 1;
+            while words.get(n).is_some_and(|x| x.starts_with('-')) {
+                n += 1;
+            }
+            Step::Next(n + 1)
+        }
+        // `find ... -exec cmd {} ;`
+        "find" => find_exec(&words[i..]).map_or(Step::Stop, |e| Step::Next(i + e)),
+        // data, not commands: `echo 'sudo is not supported'`
+        "echo" | "printf" | "grep" | "egrep" | "fgrep" | "logger" | "git" => Step::Stop,
+        // any other program: a quoted argument that is itself a command starting with a
+        // privilege switch (`expect -c 'spawn su'`, `runner --exec "sudo id"`)
+        _ => Step::of(words[i + 1..].iter().find_map(|a| quoted_switch(a))),
+    }
+}
+
+/// A wrapper at `words[i]`: skips its options and continues with the wrapped command.
+fn wrapper_step(words: &[String], i: usize, depth: u8) -> Step {
+    let base = base_name(&words[i]);
+    let mut n = i + 1;
+    while let Some(o) = words.get(n).filter(|x| x.starts_with('-') && x.len() > 1) {
+        // `command -v` / `-V` only look a name up
+        if base == "command" && (o.contains('v') || o.contains('V')) {
+            return Step::Stop;
+        }
+        // `env -S 'cmd'` splits its argument into a command line
+        if base == "env"
+            && o == "-S"
+            && let Some(p) = words.get(n + 1).and_then(|c| switch_in(c, depth + 1))
+        {
+            return Step::Found(p);
+        }
+        n += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
+    }
+    // `watch 'cmd'` runs its arguments through `sh -c`
+    if base == "watch" {
+        return Step::of(switch_in(&words[n.min(words.len())..].join(" "), depth + 1));
+    }
+    Step::Next(n)
 }
 
 /// Fallback of [`remote_privilege_switch`] for arguments of unknown programs: a multi-word
@@ -1773,9 +2012,16 @@ fn quoted_switch(arg: &str) -> Option<&'static str> {
     if !arg.trim().contains(char::is_whitespace) {
         return None;
     }
-    let first = shell_segments(arg).into_iter().next()?;
+    let segments = shell_segments(arg);
+    // an expect script: `set timeout 5; spawn su -c ...`
+    if segments.iter().skip(1).any(|s| s.first().is_some_and(|w| w == "spawn"))
+        && let Some(p) = remote_privilege_switch(arg)
+    {
+        return Some(p);
+    }
+    let first = segments.into_iter().next()?;
     let w = match first.first().map(String::as_str) {
-        Some("spawn") => first.get(1)?,
+        Some("spawn") => return remote_privilege_switch(arg),
         _ => first.first()?,
     };
     match w.rsplit('/').next().unwrap_or(w) {
@@ -1783,14 +2029,47 @@ fn quoted_switch(arg: &str) -> Option<&'static str> {
         "sudo" => Some("sudo"),
         "doas" => Some("doas"),
         "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "env" | "timeout" | "nice" | "script"
-        | "exec" | "command" | "nohup" | "setsid" | "flock" | "chroot" => {
+        | "exec" | "command" | "nohup" | "setsid" | "flock" | "chroot" | "unbuffer" | "sshpass"
+        | "eval" | "busybox" | "stdbuf" | "ionice" | "time" | "xargs" | "watch" | "strace" => {
             remote_privilege_switch(arg)
         }
         _ => None,
     }
 }
 
-/// The command argument of `script`/`flock` options: `-c CMD`, a short option cluster ending
+/// Index of the `)` that closes a `$(` whose body starts at `start` (nested parentheses are
+/// counted, quoted ones are not); the length of `chars` when it is never closed.
+const fn closing_paren(chars: &[char], start: usize) -> usize {
+    let mut depth = 0_usize;
+    // the quote character an open quote ends with
+    let mut quote: Option<char> = None;
+    let mut i = start;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' {
+                i += 1;
+            }
+        } else if c == '\\' {
+            i += 1;
+        } else if c == '\'' || c == '"' {
+            quote = Some(c);
+        } else if c == '(' {
+            depth += 1;
+        } else if c == ')' {
+            if depth == 0 {
+                return i;
+            }
+            depth -= 1;
+        }
+        i += 1;
+    }
+    chars.len()
+}
+
+/// The command argument of `script` options: `-c CMD`, a short option cluster ending
 /// in `c` followed by CMD (`-qec CMD`), `-cCMD` / `-qcCMD`, `--command CMD`, `--command=CMD`.
 fn dash_c_argument(args: &[String]) -> Option<String> {
     let mut it = args.iter();
@@ -1833,6 +2112,10 @@ fn shell_segments(s: &str) -> Vec<Vec<String>> {
         let c = chars[i];
         match c {
             '\'' => {
+                // `$'su'` is the word `su`
+                if cur.ends_with('$') {
+                    cur.pop();
+                }
                 in_word = true;
                 i += 1;
                 while i < chars.len() && chars[i] != '\'' {
@@ -1841,26 +2124,39 @@ fn shell_segments(s: &str) -> Vec<Vec<String>> {
                 }
             }
             '"' => {
+                if cur.ends_with('$') {
+                    cur.pop();
+                }
                 in_word = true;
                 i += 1;
-                let start = i;
                 while i < chars.len() && chars[i] != '"' {
+                    // `$(...)` and backticks are live inside double quotes (and may hold
+                    // double quotes of their own)
+                    let end = if chars[i] == '$' && chars.get(i + 1) == Some(&'(') {
+                        i += 2;
+                        Some(closing_paren(&chars, i))
+                    } else if chars[i] == '`' {
+                        i += 1;
+                        Some(
+                            chars[i..]
+                                .iter()
+                                .position(|c| *c == '`')
+                                .map_or(chars.len(), |p| i + p),
+                        )
+                    } else {
+                        None
+                    };
+                    if let Some(end) = end {
+                        let inner: String = chars[i.min(end)..end].iter().collect();
+                        segs.extend(shell_segments(&inner));
+                        i = end + 1;
+                        continue;
+                    }
                     if chars[i] == '\\' && i + 1 < chars.len() {
                         i += 1;
                     }
                     cur.push(chars[i]);
                     i += 1;
-                }
-                // `$(...)` and backticks are live inside double quotes
-                let body: String = chars[start..i.min(chars.len())].iter().collect();
-                let mut rest = body.as_str();
-                while let Some(p) =
-                    rest.find("$(").map(|p| (p, 2)).or_else(|| rest.find('`').map(|p| (p, 1)))
-                {
-                    let after = &rest[p.0 + p.1..];
-                    let end = after.find([')', '`']).unwrap_or(after.len());
-                    segs.extend(shell_segments(&after[..end]));
-                    rest = &after[end.min(after.len())..];
                 }
             }
             '\\' => {
@@ -1890,6 +2186,37 @@ fn shell_segments(s: &str) -> Vec<Vec<String>> {
         segs.push(words);
     }
     segs
+}
+
+/// The enable command of a network device (`enable`, `enable 15`, `en`, `super`) as the first
+/// line or `;` part of an `ssh_exec` command: `ssh_exec` has no terminal to answer the enable
+/// password prompt, and such a device usually takes no command on the exec channel at all
+/// (ADR 0045). A rail with a pointer to `ssh_session`, like [`remote_privilege_switch`]; the
+/// shell builtin `enable` with arguments (`enable -n kill`) is not meant.
+#[must_use]
+pub fn device_enable(command: &str) -> Option<&'static str> {
+    let first = command.split(['\n', ';']).next()?.trim();
+    let mut words = first.split_whitespace();
+    let word = match words.next()? {
+        "enable" | "en" => "enable",
+        "super" => "super",
+        _ => return None,
+    };
+    match words.next() {
+        None => Some(word),
+        Some(level) if level.bytes().all(|b| b.is_ascii_digit()) && words.next().is_none() => {
+            Some(word)
+        }
+        Some(_) => None,
+    }
+}
+
+/// Why `ssh_exec` does not start the enable step of a device.
+#[must_use]
+pub fn enable_message(word: &str) -> String {
+    format!(
+        "`{word}` starts the privileged mode of a network device, which asks for a password on a terminal: ssh_exec has none and cannot answer it. Use the ssh_session tool (CLI: `sesa ssh --session <profile> <host> -- <command>...`): it opens the CLI of the device with a profile (cisco-ios, cisco-asa, aruba-os, hp-procurve, huawei-vrp, ...), runs the enable step itself with the enable password from the vault (you never see it) and types your commands one by one. Do not build the session yourself (no `expect`, `script`, `sshpass` or piped passwords)."
+    )
 }
 
 /// Why `ssh_exec` does not run `su`/`sudo` commands.
@@ -2100,7 +2427,7 @@ pub async fn ssh_exec(
     target: SshTarget,
     command: String,
 ) -> Result<ExecResult, ExecError> {
-    ssh_exec_with(client, spec, target, command, SshOptions::default()).await
+    Box::pin(ssh_exec_with(client, spec, target, command, SshOptions::default())).await
 }
 
 /// [`ssh_exec`] with overrides.
@@ -2119,6 +2446,9 @@ pub async fn ssh_exec_with(
     let mut target = normalize_target(&target).map_err(usage)?;
     apply_config_route(&mut target).await.map_err(usage)?;
     validate_command(&command).map_err(usage)?;
+    if let Some(w) = device_enable(&command) {
+        return Err(usage(enable_message(w)));
+    }
     if let Some(w) = remote_privilege_switch(&command) {
         return Err(usage(privilege_message(w)));
     }
@@ -2158,7 +2488,61 @@ pub async fn ssh_su_exec(
     su_user: String,
     command: String,
 ) -> Result<ExecResult, ExecError> {
-    ssh_su_exec_with(client, spec, target, su_user, command, SshOptions::default()).await
+    Box::pin(ssh_su_exec_with(client, spec, target, su_user, command, SshOptions::default())).await
+}
+
+/// [`ssh_su_exec`] through a chain of su steps (`su_users` in order, at most
+/// [`sesa_core::model::SU_CHAIN_MAX`]): `["root", "postgres"]` runs
+/// `su - root -c "su - postgres -c '<command>'"` with the quoting done by sesa. Every step may
+/// have its own password (a vault login for the host with that step's user name); each is
+/// typed only into the prompt of its own step, at most once. Approved as
+/// `ssh-su [user@]host --su root --su postgres <command>`.
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
+pub async fn ssh_su_chain_exec(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    su_users: Vec<String>,
+    command: String,
+) -> Result<ExecResult, ExecError> {
+    Box::pin(ssh_su_chain_exec_with(client, spec, target, su_users, command, SshOptions::default()))
+        .await
+}
+
+/// Why `ssh_su_exec` does not run a command that switches the user itself.
+#[must_use]
+pub fn su_inside_message(word: &str) -> String {
+    format!(
+        "do not put `{word}` into the command of ssh_su_exec: sesa does the user switch. To go through several users, pass them as a list in `su_user` (for example [\"root\", \"postgres\"]; CLI: `sesa ssh --su root --su postgres <host> -- <command>`) and give the plain command that the last user runs; sesa nests the su calls, quotes them and types each password into its own prompt. sudo and doas are not supported."
+    )
+}
+
+/// Checks the users of an su chain; returns them trimmed.
+///
+/// # Errors
+///
+/// Returns a message for an empty or too long chain or an invalid user name.
+pub fn validate_su_chain(su_users: &[String]) -> Result<Vec<String>, String> {
+    let users: Vec<String> = su_users.iter().map(|u| u.trim().to_owned()).collect();
+    if users.is_empty() {
+        return Err("su_user is missing: name the user the command runs as".into());
+    }
+    if users.len() > sesa_core::model::SU_CHAIN_MAX {
+        return Err(format!(
+            "too many su steps: at most {} users in a chain",
+            sesa_core::model::SU_CHAIN_MAX
+        ));
+    }
+    for u in &users {
+        crate::su::validate_su_user(u)?;
+    }
+    if users.windows(2).any(|w| w[0] == w[1]) {
+        return Err("the same user twice in a row in the su chain".into());
+    }
+    Ok(users)
 }
 
 /// [`ssh_su_exec`] with overrides.
@@ -2174,12 +2558,48 @@ pub async fn ssh_su_exec_with(
     command: String,
     opts: SshOptions,
 ) -> Result<ExecResult, ExecError> {
+    Box::pin(ssh_su_chain_exec_with(client, spec, target, vec![su_user], command, opts)).await
+}
+
+/// [`ssh_su_chain_exec`] with test hooks.
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
+pub async fn ssh_su_chain_exec_with(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    su_users: Vec<String>,
+    command: String,
+    opts: SshOptions,
+) -> Result<ExecResult, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&target).map_err(usage)?;
     apply_config_route(&mut target).await.map_err(usage)?;
-    let su_user = su_user.trim().to_owned();
-    crate::su::validate_su_user(&su_user).map_err(usage)?;
+    let su_users = validate_su_chain(&su_users).map_err(usage)?;
     validate_command(&command).map_err(usage)?;
+    // sesa does the switch: a hand-built su/sudo/doas in the command would ask for a password
+    // sesa does not answer, and hides the real user from the approval
+    if let Some(w) = remote_privilege_switch(&command) {
+        return Err(usage(su_inside_message(w)));
+    }
+    // the nested su calls are one argument of the remote shell
+    let users: Vec<&str> = su_users.iter().map(String::as_str).collect();
+    if crate::su::remote_command_chain(&users, &command, &crate::su::new_marker()).len()
+        > crate::su::MAX_REMOTE_COMMAND
+    {
+        return Err(usage(format!(
+            "the command is too long for {} su step(s): put it into a script on the host and run that",
+            su_users.len()
+        )));
+    }
+    // a command that starts with a marker word would make the approval string ambiguous
+    if matches!(command.split_whitespace().next(), Some("--su" | "--su-password")) {
+        return Err(usage(
+            "the command of ssh_su_exec must not start with `--su` or `--su-password`".into(),
+        ));
+    }
     if let Some(s) = target.shell.filter(|s| s.is_windows()) {
         return Err(usage(format!(
             "ssh_su_exec does not support shell \"{}\": there is no su on Windows",
@@ -2203,8 +2623,8 @@ pub async fn ssh_su_exec_with(
             "ssh_su_exec does not support capture or --pty: the pseudo terminal that su needs is also the only input channel of the command".into(),
         ));
     }
-    let approved = approved_su_command(&target, &su_user, &command);
-    run_remote(client, spec, target, approved, Job::SuExec { command, su_user }, opts)
+    let approved = approved_su_command(&target, &su_users, &command);
+    run_remote(client, spec, target, approved, Job::SuExec { command, su_users }, opts)
         .await
         .map(|(r, _)| r)
 }
@@ -2221,8 +2641,18 @@ pub(crate) enum Job {
     SuExec {
         /// Command as given.
         command: String,
-        /// Account `su` switches to.
-        su_user: String,
+        /// Accounts `su` switches to, in chain order (the command runs as the last).
+        su_users: Vec<String>,
+    },
+    /// `ssh-session <host> --profile|--template ... -- <commands>`: an interactive session
+    /// on the CLI of a device (ADR 0045).
+    Session {
+        /// The CLI dialect.
+        profile: sesa_core::device::Profile,
+        /// Canonical JSON of a template the agent wrote; `None` for a built-in profile.
+        template: Option<String>,
+        /// The commands to type.
+        commands: Vec<String>,
     },
     /// `scp -s` of one remote path to or from one local path (absolute, already confined).
     Copy {
@@ -2285,20 +2715,55 @@ async fn require_windows_ssh(copy: bool) -> Result<(), String> {
     }
 }
 
-/// The shared flow of `ssh_exec` and `ssh_copy`: announce the login to the daemon, get the
-/// approved (marker-carrying) string approved, run the plan, report the end for the audit.
+/// How often one call follows the approver's "choose another login" answer (destination key,
+/// password, su or enable password, and one per jump host) before it reports the denial.
+const MAX_REPICK_ROUNDS: usize = 8;
+
+/// The shared flow of `ssh_exec` and `ssh_copy` ([`run_remote_once`]), repeated while the
+/// approver answers the approval with "choose another login" (`decide_repick`): the execution
+/// is announced again, the daemon asks for the pick and for a new approval of the command with
+/// the new login.
+pub(crate) async fn run_remote(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    approved: String,
+    job: Job,
+    opts: SshOptions,
+) -> Result<(ExecResult, Option<u64>), ExecError> {
+    let mut rounds = 0;
+    loop {
+        rounds += 1;
+        let (result, bytes, again) = Box::pin(run_remote_once(
+            client,
+            spec.clone(),
+            target.clone(),
+            approved.clone(),
+            job.clone(),
+            opts.clone(),
+        ))
+        .await?;
+        if !again || rounds >= MAX_REPICK_ROUNDS {
+            return Ok((result, bytes));
+        }
+    }
+}
+
+/// One round of [`run_remote`]: announce the login to the daemon, get the approved
+/// (marker-carrying) string approved, run the plan, report the end for the audit. The flag is
+/// true when the approver denied the approval in order to choose another login.
 #[expect(
     clippy::too_many_lines,
     reason = "linear sequence of one operation; splitting would scatter its state"
 )]
-pub(crate) async fn run_remote(
+async fn run_remote_once(
     client: &Client,
     mut spec: ExecSpec,
     mut target: SshTarget,
     mut approved: String,
     job: Job,
     opts: SshOptions,
-) -> Result<(ExecResult, Option<u64>), ExecError> {
+) -> Result<(ExecResult, Option<u64>, bool), ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     if cfg!(windows) {
         require_windows_ssh(matches!(job, Job::Copy { .. })).await.map_err(usage)?;
@@ -2332,9 +2797,9 @@ pub(crate) async fn run_remote(
         Some(d) => d,
         None => password_delivery().await,
     };
-    if matches!(job, Job::SuExec { .. }) {
-        // fail before the user is asked: the su run takes its programs from root-owned
-        // directories only
+    if matches!(job, Job::SuExec { .. } | Job::Session { .. }) {
+        // fail before the user is asked: the su run (and a device session, which types the
+        // enable password) takes its programs from root-owned directories only
         trusted_program("ssh").map_err(usage)?;
         if delivery == Some(sesa_ipc::proto::PasswordDelivery::Sshpass) {
             trusted_program("sshpass").map_err(usage)?;
@@ -2367,6 +2832,10 @@ pub(crate) async fn run_remote(
         let opened = client
             .ssh_exec_open(crate::SshExecOpenParams {
                 wraps_secrets,
+                session_template: match &job {
+                    Job::Session { template, .. } => template.clone(),
+                    _ => None,
+                },
                 ..sesa_client_open_params(
                     &target,
                     &approved,
@@ -2402,10 +2871,10 @@ pub(crate) async fn run_remote(
         let agent = match opened {
             crate::SshExecOpen::Open(a) => a,
             crate::SshExecOpen::Pending { request_id } => {
-                return Ok((ExecResult::Pending { request_id }, None));
+                return Ok((ExecResult::Pending { request_id }, None, false));
             }
             crate::SshExecOpen::Denied { reason } => {
-                return Ok((ExecResult::Denied { reason }, None));
+                return Ok((ExecResult::Denied { reason }, None, false));
             }
         };
         if !agent.route_hint.is_empty() {
@@ -2425,7 +2894,7 @@ pub(crate) async fn run_remote(
             let _ = client.ssh_exec_close(agent.id.clone()).await;
             match res? {
                 ExecResult::Ran(_) => continue,
-                other => return Ok((other, None)),
+                other => return Ok((other, None, false)),
             }
         }
         break (agent, hops_resolved);
@@ -2501,8 +2970,11 @@ pub(crate) async fn run_remote(
             )
             .await;
     }
+    // a denial may be the approver's "choose another login": then the call starts over
+    let again = matches!(&result, Ok(ExecResult::Denied { .. }))
+        && client.ssh_exec_repick(agent.id.clone()).await.unwrap_or(false);
     let _ = client.ssh_exec_close(agent.id.clone()).await;
-    result.map(|r| (r, bytes))
+    result.map(|r| (r, bytes, again))
 }
 
 /// Builds the parameters that announce the execution.
@@ -2532,6 +3004,7 @@ fn sesa_client_open_params(
         forward_agent: target.forward_agent,
         shell: target.shell,
         wraps_secrets: false,
+        session_template: None,
     }
 }
 
@@ -2717,6 +3190,7 @@ async fn run_discovery(
         sshpass: None,
         copy: None,
         su: None,
+        session: None,
         shell: RemoteShell::Posix,
     });
     let result = run_approved_ssh(client, &mut dspec, &approved).await?;
@@ -2812,6 +3286,18 @@ async fn run_announced(
         forward: None,
     };
     let (prefix, command, copy) = match job {
+        Job::Session { .. } => (
+            {
+                let mut p =
+                    build_prefix_via(&target, &identity, agent.known_hosts.as_deref(), &auth, &via)
+                        .map_err(ExecError::Usage)?;
+                harden_prefix(&mut p, alias.as_deref(), ssh_version, dest.known_hosts_command)
+                    .map_err(ExecError::Usage)?;
+                p
+            },
+            String::new(),
+            None,
+        ),
         Job::Exec { command } | Job::SuExec { command, .. } => (
             {
                 let mut p =
@@ -2867,7 +3353,7 @@ async fn run_announced(
         with_forward_agent(&mut run_prefix, sock).map_err(ExecError::Usage)?;
     }
     let su = match job {
-        Job::SuExec { su_user, .. } => {
+        Job::SuExec { su_users, .. } => {
             match run_prefix.get_mut(1).filter(|w| w.as_str() == "-T") {
                 Some(w) => "-tt".clone_into(w),
                 None => return Err(ExecError::Usage("internal: unexpected ssh prefix".into())),
@@ -2885,15 +3371,56 @@ async fn run_announced(
             Some(SuPlan {
                 ssh_program,
                 sshpass_program,
-                user: su_user.clone(),
+                user: su_users.first().cloned().unwrap_or_default(),
                 marker: crate::su::new_marker(),
                 password_id: agent.su_password_item.as_ref().map(|_| agent.id.clone()),
                 password: None,
+                tail: su_users
+                    .iter()
+                    .skip(1)
+                    .enumerate()
+                    .map(|(i, user)| SuStepPlan {
+                        user: user.clone(),
+                        password_id: agent
+                            .su_tail
+                            .get(i)
+                            .copied()
+                            .unwrap_or(false)
+                            .then(|| agent.id.clone()),
+                        password: None,
+                    })
+                    .collect(),
+            })
+        }
+        _ => None,
+    };
+    let session = match job {
+        Job::Session { profile, commands, .. } => {
+            // a remote pty without a remote command: the CLI of the device
+            match run_prefix.get_mut(1).filter(|w| w.as_str() == "-T") {
+                Some(w) => "-tt".clone_into(w),
+                None => return Err(ExecError::Usage("internal: unexpected ssh prefix".into())),
+            }
+            disable_escape_char(&mut run_prefix);
+            // as for an su run: the enable password is typed into this process
+            run_prefix[0] = trusted_program("ssh").map_err(ExecError::Usage)?;
+            let sshpass_program = if sshpass_id.is_some() {
+                Some(trusted_program("sshpass").map_err(ExecError::Usage)?)
+            } else {
+                None
+            };
+            Some(SessionPlan {
+                profile: profile.clone(),
+                commands: commands.clone(),
+                password_id: agent.su_password_item.as_ref().map(|_| agent.id.clone()),
+                password: None,
+                sshpass_program,
             })
         }
         _ => None,
     };
     spec.ssh = Some(SshPlan {
+        session,
         prefix: run_prefix,
         command,
         env: env.clone(),
@@ -2922,8 +3449,10 @@ async fn run_announced(
     // System facts (X2): collected by sesa itself after the first successful connection, with
     // the same identity and known_hosts; failures are recorded, never fatal. A password handed
     // to `sshpass` is single-use, so no facts for those hosts.
+    // (never on a device session: a network device has no POSIX shell for the probe)
     if agent.facts_wanted
         && copy.is_none()
+        && !matches!(job, Job::Session { .. })
         && sshpass_id.is_none()
         && let Ok(ExecResult::Ran(o)) = &result
         && o.unmasked_exit_code != 255
@@ -3042,6 +3571,26 @@ pub(crate) async fn fetch_su_password(
     {
         let pw = client.ssh_exec_su_password(id).await?;
         su.password = Some(Pw::new(pw.expose().to_owned()));
+    }
+    // the passwords of the later steps of a chain: each released once, by its step number
+    if let Some(su) = plan.su.as_mut() {
+        for (i, t) in su.tail.iter_mut().enumerate() {
+            if t.password.is_none()
+                && let Some(id) = t.password_id.clone()
+            {
+                let step = u8::try_from(i + 1).unwrap_or(u8::MAX);
+                let pw = client.ssh_exec_su_password_step(id, step).await?;
+                t.password = Some(Pw::new(pw.expose().to_owned()));
+            }
+        }
+    }
+    // the enable password of a device session: the same one-time release
+    if let Some(s) = plan.session.as_mut()
+        && s.password.is_none()
+        && let Some(id) = s.password_id.clone()
+    {
+        let pw = client.ssh_exec_su_password(id).await?;
+        s.password = Some(Pw::new(pw.expose().to_owned()));
     }
     Ok(())
 }
@@ -3166,6 +3715,97 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
     Ok(())
 }
 
+/// `ssh_session` (ADR 0045): opens an interactive session on the CLI of a network device
+/// (`ssh -tt`, no remote command) and types `commands` one by one with the profile `source`.
+/// The command string is `ssh-session [-p PORT] [user@]host --profile NAME|--template SHA256
+/// -- CMD1 ; CMD2`. `spec` carries reason, timeout and wait; it takes no secrets or files.
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
+pub async fn ssh_session(
+    client: &Client,
+    spec: ExecSpec,
+    target: SshTarget,
+    source: SessionSource,
+    commands: Vec<String>,
+) -> Result<ExecResult, ExecError> {
+    Box::pin(ssh_session_with(client, spec, target, source, commands, SshOptions::default())).await
+}
+
+/// Longest transcript of a device session.
+pub const SESSION_MAX_OUTPUT: usize = 32 * 1024;
+
+/// Checks the profile or template and the commands of a session; returns the profile, the
+/// canonical template (for an agent's template) and the marker of the command string.
+///
+/// # Errors
+///
+/// Returns a message for an unknown profile, an invalid template or invalid commands.
+pub fn session_profile(
+    source: &SessionSource,
+    commands: &[String],
+) -> Result<(sesa_core::device::Profile, Option<String>, String), String> {
+    use sesa_core::device::{BUILTIN, Profile, builtin, validate_commands};
+    validate_commands(commands)?;
+    match source {
+        SessionSource::Profile(name) => {
+            let name = name.trim();
+            let p = builtin(name).ok_or_else(|| {
+                format!(
+                    "unknown profile `{}`; built-in profiles: {}. For a device without a built-in profile pass a `template` (prompt, enable, setup, pager, exit)",
+                    name.chars().filter(|c| !c.is_control()).take(60).collect::<String>(),
+                    BUILTIN.join(", ")
+                )
+            })?;
+            Ok((p, None, format!("--profile {name}")))
+        }
+        SessionSource::Template(json) => {
+            let p = Profile::from_template(json)?;
+            let marker = format!("--template {}", p.hash());
+            let canonical = p.canonical();
+            Ok((p, Some(canonical), marker))
+        }
+    }
+}
+
+/// [`ssh_session`] with overrides.
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
+pub async fn ssh_session_with(
+    client: &Client,
+    mut spec: ExecSpec,
+    target: SshTarget,
+    source: SessionSource,
+    commands: Vec<String>,
+    opts: SshOptions,
+) -> Result<ExecResult, ExecError> {
+    let usage = |m: String| ExecError::Usage(m);
+    let mut target = normalize_target(&target).map_err(usage)?;
+    apply_config_route(&mut target).await.map_err(usage)?;
+    let (profile, template, marker) = session_profile(&source, &commands).map_err(usage)?;
+    if target.forward_agent || target.shell.is_some() {
+        return Err(usage("ssh_session does not support forward_agent or shell".into()));
+    }
+    if has_secret_inputs(&spec)
+        || !spec.file_targets.is_empty()
+        || !spec.render.is_empty()
+        || !spec.capture_secrets.is_empty()
+        || spec.pty
+    {
+        return Err(usage(
+            "ssh_session takes no secrets, files, capture or --pty: the commands are typed into the CLI of the device as they are; the enable password comes from the vault through the profile".into(),
+        ));
+    }
+    spec.max_output = spec.max_output.min(SESSION_MAX_OUTPUT);
+    let approved = approved_session_command(&target, &marker, &commands);
+    run_remote(client, spec, target, approved, Job::Session { profile, template, commands }, opts)
+        .await
+        .map(|(r, _)| r)
+}
+
 /// Runs an already approved ssh command.
 async fn run_approved_ssh(
     client: &Client,
@@ -3199,6 +3839,93 @@ async fn run_approved_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_enable_step_of_a_device_points_at_ssh_session() {
+        for (c, w) in [
+            ("enable", "enable"),
+            (" enable ", "enable"),
+            ("en", "enable"),
+            ("enable 15", "enable"),
+            ("enable\nshow running-config", "enable"),
+            ("enable ; show running-config", "enable"),
+            ("enable;show version", "enable"),
+            ("super", "super"),
+            ("super 3\ndisplay current-configuration", "super"),
+        ] {
+            assert_eq!(device_enable(c), Some(w), "{c:?}");
+            assert!(enable_message(w).contains("ssh_session"));
+        }
+        for c in [
+            "",
+            "show version",
+            "enable -n kill",
+            "enable -a",
+            "enable 15 x",
+            "systemctl enable nginx",
+            "echo enable",
+            "show run\nenable",
+            "enabled",
+            "supervisorctl status",
+            "super-linter .",
+            "./enable",
+        ] {
+            assert_eq!(device_enable(c), None, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn session_strings_and_profiles() {
+        let t = SshTarget {
+            host: "sw1".into(),
+            user: Some("ops".into()),
+            port: Some(2222),
+            ..Default::default()
+        };
+        let cmds = vec!["show version".to_owned(), "show clock".to_owned()];
+        let (p, template, marker) =
+            session_profile(&SessionSource::Profile("cisco-ios".into()), &cmds).unwrap();
+        assert!(p.enable.is_some() && template.is_none());
+        assert_eq!(
+            approved_session_command(&t, &marker, &cmds),
+            "ssh-session -p 2222 ops@sw1 --profile cisco-ios -- show version ; show clock"
+        );
+        let json = r#"{"prompt":"^sw1>\\s*$","exit":["exit"]}"#;
+        let (p, template, marker) =
+            session_profile(&SessionSource::Template(json.into()), &cmds).unwrap();
+        assert_eq!(template.as_deref(), Some(p.canonical().as_str()));
+        assert_eq!(marker, format!("--template {}", p.hash()));
+        // refused before anything is announced
+        for (src, cmds, why) in [
+            (SessionSource::Profile("cisco".into()), cmds.clone(), "built-in profiles"),
+            (SessionSource::Profile("--template x".into()), cmds.clone(), "unknown profile"),
+            (SessionSource::Template(r#"{"prompt":".*$"}"#.into()), cmds.clone(), "too broad"),
+            (SessionSource::Template("{}".into()), cmds.clone(), "not a profile"),
+            (SessionSource::Profile("cisco-ios".into()), vec![], "must not be empty"),
+            (SessionSource::Profile("cisco-ios".into()), vec!["a\nb".into()], "control characters"),
+            (SessionSource::Profile("cisco-ios".into()), vec!["a ; b".into()], "separate entries"),
+        ] {
+            let got = session_profile(&src, &cmds);
+            assert!(got.as_ref().is_err_and(|m| m.contains(why)), "{src:?}: {got:?}");
+        }
+        let plan = SshPlan {
+            prefix: vec!["ssh".into(), "-tt".into(), "--".into(), "sw1".into()],
+            session: Some(SessionPlan {
+                profile: p,
+                commands: cmds,
+                password_id: None,
+                password: Some(Pw::new("dummy-enable".into())),
+                sshpass_program: None,
+            }),
+            ..Default::default()
+        };
+        // no remote command, and the password is neither in the argv nor in Debug
+        let (argv, payload) = plan.build(&[]).unwrap();
+        assert_eq!(argv, ["ssh", "-tt", "--", "sw1"]);
+        assert!(payload.is_none());
+        assert!(!format!("{plan:?}").contains("dummy-enable"));
+        assert!(plan.build(&[("A".into(), "b".into())]).is_err());
+    }
 
     #[test]
     fn windows_spellings_of_the_refused_programs() {
@@ -3298,6 +4025,178 @@ mod tests {
         let n = normalize_target(&t("root@web1.example.org")).unwrap();
         assert_eq!((n.host.as_str(), n.user.as_deref()), ("web1.example.org", Some("root")));
         assert!(normalize_target(&t("[::1]")).is_ok());
+    }
+
+    /// The host charset: shell, ssh-token and quoting characters are refused in the host, the
+    /// `user@` prefix, the user and every jump host, and the error names the character; names,
+    /// addresses and aliases pass.
+    #[test]
+    fn host_charset_matrix() {
+        let frames: [fn(char) -> String; 6] = [
+            |c| format!("web1{c}"),
+            |c| format!("{c}web1"),
+            |c| format!("web{c}1.example.org"),
+            |c| format!("web1{c}(id)"),
+            |c| format!("192.0.2.1{c}x"),
+            |c| format!("[::1]{c}"),
+        ];
+        let mut cases = 0;
+        for c in sesa_core::model::SSH_TARGET_REFUSED {
+            for f in frames {
+                let v = f(c);
+                let e = normalize_target(&t(&v)).unwrap_err();
+                assert!(
+                    e.contains("invalid host") && e.contains(&format!("the character {c}")),
+                    "{v}: {e}"
+                );
+                let e = normalize_target(&t(&format!("root@{v}"))).unwrap_err();
+                assert!(e.contains(&format!("the character {c}")), "{v}: {e}");
+                let e = normalize_target(&t(&format!("{v}@web1"))).unwrap_err();
+                assert!(
+                    e.contains("invalid user") && e.contains(&format!("the character {c}")),
+                    "{v}: {e}"
+                );
+                let user =
+                    SshTarget { host: "web1".into(), user: Some(v.clone()), ..Default::default() };
+                assert!(
+                    normalize_target(&user).unwrap_err().contains(&format!("the character {c}")),
+                    "{v}"
+                );
+                for jump in [vec![v.clone()], vec!["bastion".to_owned(), format!("ops@{v}:22")]] {
+                    let j = SshTarget { host: "web1".into(), jump, ..Default::default() };
+                    assert!(normalize_target(&j).unwrap_err().contains("invalid jump host"), "{v}");
+                }
+                cases += 6;
+            }
+        }
+        assert_eq!(cases, 360);
+        // typical attempts
+        for v in [
+            "$(id)",
+            "`id`",
+            "web1;id",
+            "web1|sh",
+            "web1&&id",
+            "web1>x",
+            "%h",
+            "web1%eth0",
+            "'web1'",
+            "\"web1\"",
+            "$HOME",
+            "web1 $(reboot)",
+        ] {
+            assert!(normalize_target(&t(v)).is_err(), "{v}");
+        }
+        // names, addresses and aliases stay allowed
+        for (v, host, user) in [
+            ("web1", "web1", None),
+            ("web1.example.org", "web1.example.org", None),
+            ("WEB-1_a.example.org", "WEB-1_a.example.org", None),
+            ("192.0.2.10", "192.0.2.10", None),
+            ("2001:db8::1", "2001:db8::1", None),
+            ("[2001:db8::1]", "[2001:db8::1]", None),
+            ("[::1]", "[::1]", None),
+            ("fe80::1", "fe80::1", None),
+            ("root@web1", "web1", Some("root")),
+            ("deploy-user@web1.example.org", "web1.example.org", Some("deploy-user")),
+            ("svc_backup@192.0.2.10", "192.0.2.10", Some("svc_backup")),
+            ("ops@[2001:db8::1]", "[2001:db8::1]", Some("ops")),
+            ("prod.db-1", "prod.db-1", None),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example", None),
+            (" web1 ", "web1", None),
+        ] {
+            let n = normalize_target(&t(v)).unwrap_or_else(|e| panic!("{v}: {e}"));
+            assert_eq!((n.host.as_str(), n.user.as_deref()), (host, user), "{v}");
+        }
+        let j = SshTarget {
+            host: "web1".into(),
+            jump: vec!["bastion".into(), "ops@[2001:db8::2]:2200".into(), "10.0.0.1:22".into()],
+            ..Default::default()
+        };
+        assert!(normalize_target(&j).is_ok());
+    }
+
+    /// Values ssh could read as an option or that would split the approved string, in every
+    /// place of a target an agent controls: host, `user@` prefix, user and jump hosts.
+    #[test]
+    fn target_validation_matrix() {
+        let hostile = [
+            "",
+            " ",
+            "-",
+            "-oProxyCommand=x",
+            "-J",
+            "-l",
+            "--",
+            "a b",
+            "a\tb",
+            "a\nb",
+            "a\rb",
+            "a\0b",
+            "x\u{7}y",
+            "a\u{a0}b",
+            "a\u{2028}b",
+            "a\u{1b}[0m",
+        ];
+        let mut accepted = Vec::new();
+        for v in hostile {
+            let user =
+                SshTarget { host: "web1".into(), user: Some(v.into()), ..Default::default() };
+            let jump =
+                SshTarget { host: "web1".into(), jump: vec![v.into()], ..Default::default() };
+            let last = SshTarget {
+                host: "web1".into(),
+                jump: vec!["bastion".into(), v.into()],
+                ..Default::default()
+            };
+            for (what, t) in [
+                ("host", t(v)),
+                ("user@host", t(&format!("{v}@web1"))),
+                ("user", user),
+                ("jump", jump),
+                ("second jump", last),
+            ] {
+                if normalize_target(&t).is_ok() {
+                    accepted.push(format!("{what} {v:?}"));
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        for (bad_host, bad_user) in [("a@b@c", "x@y"), ("@web1", "@"), ("root@", "a@b")] {
+            assert!(normalize_target(&t(bad_host)).is_err(), "{bad_host}");
+            let u = SshTarget {
+                host: "web1".into(),
+                user: Some(bad_user.into()),
+                ..Default::default()
+            };
+            assert!(normalize_target(&u).is_err(), "{bad_user}");
+        }
+        let x = SshTarget { host: "web1".into(), port: Some(0), ..Default::default() };
+        assert!(normalize_target(&x).is_err());
+        let four: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        assert!(
+            normalize_target(&SshTarget { host: "web1".into(), jump: four, ..Default::default() })
+                .is_err()
+        );
+        for ok in [
+            "web1",
+            "web1.example.org",
+            "10.0.0.1",
+            "[::1]",
+            "::1",
+            "root@web1",
+            "deploy_user@web-1",
+        ] {
+            assert!(normalize_target(&t(ok)).is_ok(), "{ok}");
+        }
+        let ok = SshTarget {
+            host: " web1 ".into(),
+            user: Some("deploy".into()),
+            port: Some(2222),
+            jump: vec!["u@bastion:22".into(), "[::1]:2200".into()],
+            ..Default::default()
+        };
+        assert_eq!(normalize_target(&ok).unwrap().host, "web1");
     }
 
     #[test]
@@ -3940,6 +4839,491 @@ mod tests {
             "awk '{print $1}' /etc/passwd",
         ] {
             assert_eq!(remote_privilege_switch(c), None, "refused by mistake: {c}");
+        }
+    }
+
+    /// Ways a shell reaches a command: alone, after an assignment, behind every separator, in
+    /// substitutions, compound commands and here-documents.
+    const FRAMES: &[&str] = &[
+        "{c}",
+        "A=1 {c}",
+        "true && {c}",
+        "true || {c}",
+        "true; {c}",
+        "true\n{c}",
+        "true & {c}",
+        "echo x | {c}",
+        "( {c} )",
+        "({c})",
+        "{ {c}; }",
+        "echo $({c})",
+        "echo \"$({c})\"",
+        "echo `{c}`",
+        "if true; then {c}; fi",
+        "for x in 1; do {c}; done",
+        "while true; do {c}; done",
+        "! {c}",
+        "sh <<EOF\n{c}\nEOF",
+        "bash -s <<'EOF'\nset -e\n{c}\nEOF",
+    ];
+
+    /// Programs that run another command, in the spellings an agent would use.
+    const WRAPPERS: &[&str] = &[
+        "{c}",
+        "env {c}",
+        "env -i PATH=/bin {c}",
+        "env -u HOME A=b {c}",
+        "timeout 30 {c}",
+        "timeout -k 5 30 {c}",
+        "timeout --signal=KILL 30s {c}",
+        "nice {c}",
+        "nice -n 5 {c}",
+        "ionice -c3 {c}",
+        "nohup {c}",
+        "setsid {c}",
+        "setsid -w {c}",
+        "stdbuf -oL {c}",
+        "stdbuf -o L {c}",
+        "command {c}",
+        "exec {c}",
+        "time {c}",
+        "xargs {c}",
+        "xargs -n1 {c}",
+        "chroot / {c}",
+        "chroot --userspec=x / {c}",
+        "flock /tmp/l {c}",
+        "flock -n /tmp/l {c}",
+        "flock /tmp/l -c '{c}'",
+        "flock -w 5 /tmp/l -c '{c}'",
+        "script -qec '{c}' /dev/null",
+        "script -c '{c}' /dev/null",
+        "script -q -c '{c}'",
+        "script --command '{c}' /dev/null",
+        "script --command='{c}' /dev/null",
+        "script -qc'{c}' /dev/null",
+        "unbuffer {c}",
+        "unbuffer -p {c}",
+        "unbuffer sh -c '{c}'",
+        "expect -c 'spawn {c}'",
+        "expect -c 'set timeout 5; spawn {c}'",
+        "eval {c}",
+        "eval '{c}'",
+        "sh -c '{c}'",
+        "sh -c \"{c}\"",
+        "bash -lc '{c}'",
+        "bash -l -c '{c}'",
+        "sh -ec 'cd /; {c}'",
+        "/bin/sh -c '{c}'",
+        "/usr/bin/env bash -c '{c}'",
+        "sh -c 'exec {c}'",
+        "sh -c \"sh -c '{c}'\"",
+        "nohup setsid env A=1 timeout 5 {c}",
+        "bash -ec '{c}'",
+        "sh -xc '{c}'",
+        "bash -o pipefail -c '{c}'",
+        "busybox sh -c '{c}'",
+        "ionice -c 3 sh -c '{c}'",
+        "env -S '{c}'",
+        "watch {c}",
+        "watch -n 1 '{c}'",
+        "strace -f -o /tmp/t {c}",
+        "time -p {c}",
+        "command -p {c}",
+        "exec -a x {c}",
+        "expect -c 'spawn -noecho {c}'",
+        "expect <<EOF\nspawn {c}\nexpect eof\nEOF",
+    ];
+
+    /// Wrappers only the privilege switch scan knows: they hand a password to the switch.
+    const SWITCH_WRAPPERS: &[&str] = &[
+        "sshpass -p x {c}",
+        "sshpass -e {c}",
+        "sshpass -f /tmp/p {c}",
+        "SSHPASS=x sshpass -e {c}",
+        "printf '%s\\n' \"$PW\" | {c}",
+        "printf '%s\\n' \"$PW\" | script -qec \"{c}\" /dev/null",
+        "runner --exec '{c}'",
+        "sh -c \"script -qec '{c}' /dev/null\"",
+    ];
+
+    /// Wrappers only the `run_with_secrets` scan knows: local privilege and network wrappers.
+    const RUN_WRAPPERS: &[&str] = &[
+        "sudo {c}",
+        "sudo -u root {c}",
+        "sudo -E env A=b nice -n 3 {c}",
+        "doas {c}",
+        "su -c '{c}' root",
+        "su root -c '{c}'",
+        "su - root --command='{c}'",
+        "runuser -u bob -- bash -c '{c}'",
+        "torsocks {c}",
+        "proxychains {c}",
+        "proxychains4 -f /etc/p.conf {c}",
+        ">/tmp/o {c}",
+        "2>&1 {c}",
+        "> /tmp/o {c}",
+    ];
+
+    /// Spellings a shell resolves to the program `p`.
+    fn spellings(p: &str) -> Vec<String> {
+        let (a, b) = p.split_at(1);
+        vec![
+            p.to_owned(),
+            format!("/usr/bin/{p}"),
+            format!("/bin/{p}"),
+            format!("\\{p}"),
+            format!("'{p}'"),
+            format!("\"{p}\""),
+            format!("{a}''{b}"),
+            format!("{a}\"\"{b}"),
+            format!("{a}\\{b}"),
+            format!("{a}'{b}'"),
+            format!("\"{a}\"{b}"),
+            format!("$'{p}'"),
+            format!("$\"{p}\""),
+        ]
+    }
+
+    /// Every frame around every wrapper around `command`; a wrapper whose quotes clash with
+    /// the frame's is left out (the shell would not parse that either).
+    fn evasions(command: &str, extra: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for f in FRAMES {
+            for w in WRAPPERS.iter().chain(extra) {
+                if f.contains('"') && w.contains('"') {
+                    continue;
+                }
+                out.push(f.replace("{c}", &w.replace("{c}", command)));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn privilege_switch_evasion_matrix() {
+        let mut missed = Vec::new();
+        let mut n = 0;
+        for s in ["su", "sudo", "doas"] {
+            let mut cases = evasions(&format!("{s} id"), SWITCH_WRAPPERS);
+            cases.extend(evasions(&format!("{s} -c id root"), SWITCH_WRAPPERS));
+            cases.extend(evasions(&format!("/usr/bin/{s} - root"), SWITCH_WRAPPERS));
+            for sp in spellings(s) {
+                cases.extend(FRAMES.iter().map(|f| f.replace("{c}", &format!("{sp} id"))));
+            }
+            // quotes inside a substitution inside quotes, and `find -exec`
+            for f in [
+                "echo \"$(sh -c \"{s} id\")\"",
+                "echo \"a $(echo \"b\") `{s} id`\"",
+                "X=\"$(printf '%s' \"$PW\" | {s} -S id)\"",
+                "find /srv -name '*.sh' -exec {s} chmod +x {} \\;",
+                "find . -type f -execdir {s} rm {} +",
+            ] {
+                cases.push(f.replace("{s}", s));
+            }
+            for c in cases {
+                n += 1;
+                if remote_privilege_switch(&c) != Some(s) {
+                    missed.push(c);
+                }
+            }
+        }
+        eprintln!("CASES {n}");
+        assert!(
+            missed.is_empty(),
+            "{} of {n} not refused:\n{}",
+            missed.len(),
+            missed.join("\n---\n")
+        );
+    }
+
+    #[test]
+    fn refused_program_evasion_matrix() {
+        let mut missed = Vec::new();
+        let mut n = 0;
+        for p in ["ssh", "scp", "sftp", "sshpass"] {
+            let mut cases = evasions(&format!("{p} web1"), RUN_WRAPPERS);
+            cases.extend(evasions(&format!("/usr/bin/{p} -p 22 u@web1 uptime"), RUN_WRAPPERS));
+            for sp in spellings(p) {
+                cases.extend(FRAMES.iter().map(|f| f.replace("{c}", &format!("{sp} web1"))));
+            }
+            cases.push(format!("find . -name '*.log' -exec {p} {{}} web1:/tmp/ \\;"));
+            cases.push(format!("find . -type f -execdir {p} {{}} web1: +"));
+            for c in cases {
+                n += 1;
+                if refused(&c) != Some(p) {
+                    missed.push(format!("{c} => {:?}", refused(&c)));
+                }
+            }
+        }
+        eprintln!("CASES {n}");
+        assert!(
+            missed.is_empty(),
+            "{} of {n} not refused:\n{}",
+            missed.len(),
+            missed.join("\n---\n")
+        );
+    }
+
+    /// Legitimate remote commands that mention a switch or use the same wrappers; none may be
+    /// refused, in any frame.
+    #[test]
+    fn privilege_switch_matrix_keeps_legitimate_commands() {
+        let allowed = [
+            "ls -la",
+            "systemctl restart sudo",
+            "systemctl status sudo",
+            "apt-get install -y sudo",
+            "cat /etc/sudoers",
+            "ls -l /usr/bin/su /usr/bin/sudo",
+            "command -v sudo",
+            "command -V su",
+            "which doas",
+            "type sudo",
+            "man su",
+            "dpkg -l sudo",
+            "getent group sudo",
+            "usermod -aG sudo bob",
+            "grep -c sudo /var/log/auth.log",
+            "grep 'sudo -i' /var/log/auth.log",
+            "ps aux | grep su",
+            "tail -n 5 /var/log/sudo.log",
+            "test -x /usr/bin/sudo && echo yes",
+            "[ -x /usr/bin/su ]",
+            "xargs -n1 echo sudo",
+            "env | grep SUDO",
+            "env -i PATH=/bin ls",
+            "timeout 5 cat /etc/sudoers",
+            "nice -n 5 ionice -c3 tar czf su.tgz su",
+            "sed -n '/sudo/p' /etc/group",
+            "sed -E 's/(sudo|su) //' notes.txt",
+            "awk '/su/ {print $1}' /etc/passwd",
+            "find / -name 'su*'",
+            "watch -n 1 'ps aux | grep su'",
+            "eval 'echo sudo'",
+            "flock /tmp/l echo sudo",
+            "flock /tmp/l -c 'echo sudo'",
+            "script -qc 'ls -la' /dev/null",
+            "script typescript",
+            "unbuffer ls su",
+            "sshpass -V",
+            "busybox ls su",
+            "strace -e trace=file ls sudo",
+            "expect -c 'spawn ls; expect eof'",
+            "chroot /mnt /bin/sh -c 'ls'",
+            "sh -c 'echo sudo'",
+            "bash -lc 'grep su /etc/passwd'",
+            "echo 'sudo is not supported'",
+            "echo \"a; sudo b\"",
+            "printf '%s\\n' 'su - root'",
+            "git commit -m 'sudo: fix docs; su too'",
+            "logger 'su session opened'",
+            "journalctl -u ssh --grep 'su ' -n 5",
+            "python3 -c 'print(1)'",
+            "psql -c 'select 1; select 2'",
+            "docker exec web id",
+            "su=1",
+            "cd /home/su && ls",
+            "ls 2>&1 | wc -l",
+            "exec 2>&1",
+        ];
+        let mut refused_by_mistake = Vec::new();
+        for c in allowed {
+            for f in FRAMES {
+                // a here-document body is scanned like commands; quotes pair up across frames
+                if f.contains('"') && c.contains('"') {
+                    continue;
+                }
+                let line = f.replace("{c}", c);
+                if let Some(w) = remote_privilege_switch(&line) {
+                    refused_by_mistake.push(format!("{line} => {w}"));
+                }
+            }
+        }
+        assert!(refused_by_mistake.is_empty(), "{}", refused_by_mistake.join("\n---\n"));
+    }
+
+    /// Legitimate local commands that mention the ssh family or use the same wrappers.
+    #[test]
+    fn refused_program_matrix_keeps_legitimate_commands() {
+        let allowed = [
+            "ls -la",
+            "command -v ssh",
+            "command -V scp",
+            "systemctl restart ssh",
+            "sudo systemctl restart ssh",
+            "sudo journalctl -u ssh",
+            "sudo apt install sshpass",
+            "apt-get install -y openssh-client",
+            "cat ~/.ssh/config",
+            "ls -l /usr/bin/scp",
+            "ssh-keygen -t ed25519 -f k",
+            "ssh-add -l",
+            "ssh-keyscan web1",
+            "git clone https://example.invalid/x.git",
+            "git -c core.editor=true commit",
+            "grep -c ssh /var/log/auth.log",
+            "sudo grep -c ssh /var/log/auth.log",
+            "tail -c 100 ssh.log",
+            "ps aux | grep sshd",
+            "echo ssh",
+            "echo ssh > /tmp/o",
+            "rsync -a src/ dst/",
+            "rsync --exclude=a:b -a x y",
+            "docker run -p 22:22 img",
+            "sesa ssh web1 -- uptime",
+            "sesa scp ./a web1:/tmp/a",
+            "tar cf ssh.tar ssh",
+            "ionice -c 3 make",
+            "ionice -c 3 sh -c 'make'",
+            "bash -c 'grep -c ssh f'",
+            "bash -ec 'make && make test'",
+            "sh build.sh -c release",
+            "script -qc 'ls -la' /dev/null",
+            "script -qec 'make' /dev/null",
+            "expect -c 'spawn ls'",
+            "unbuffer ls ssh",
+            "flock /tmp/l curl -c jar https://example.invalid",
+            "su -c 'systemctl restart ssh' root",
+            "timeout 5 nc -z web1 22",
+            "xargs grep ssh",
+            "time grep ssh f",
+            "nice -n 5 grep ssh f",
+            "env A=b grep ssh f",
+            "strace -e trace=network ls ssh",
+            "watch ls ssh",
+            "sudo ls",
+            "sudo ufw allow ssh",
+        ];
+        let mut refused_by_mistake = Vec::new();
+        for c in allowed {
+            for f in FRAMES {
+                let line = f.replace("{c}", c);
+                if let Some(w) = refused(&line) {
+                    refused_by_mistake.push(format!("{line} => {w}"));
+                }
+            }
+        }
+        assert!(refused_by_mistake.is_empty(), "{}", refused_by_mistake.join("\n---\n"));
+    }
+
+    /// `ssh host su|sudo|doas ...` built by hand gets the pointer to `ssh_su_exec`, behind
+    /// every wrapper and in every frame.
+    #[test]
+    fn hand_built_su_over_ssh_matrix() {
+        let forms = [
+            "ssh web1 {s} id",
+            "ssh web1 {s} -c id root",
+            "ssh -p 2222 root@web1 {s} - postgres",
+            "ssh -tt -l deploy web1 {s} -i",
+            "ssh -o StrictHostKeyChecking=no web1 {s} ls",
+            "ssh -B eth0 web1 {s} id",
+            "ssh web1 FOO=1 {s} ls",
+            "ssh web1 /usr/bin/{s} ls",
+            "ssh -- web1 {s} ls",
+            "/usr/bin/ssh web1 {s} ls",
+        ];
+        let mut missed = Vec::new();
+        let mut n = 0;
+        for s in ["su", "sudo", "doas"] {
+            for form in forms {
+                for c in evasions(&form.replace("{s}", s), RUN_WRAPPERS) {
+                    n += 1;
+                    if refused(&c) != Some("ssh-su") {
+                        missed.push(format!("{c} => {:?}", refused(&c)));
+                    }
+                }
+            }
+        }
+        assert!(n > 10_000, "the matrix shrank to {n} cases");
+        assert!(missed.is_empty(), "{} of {n}:\n{}", missed.len(), missed.join("\n---\n"));
+    }
+
+    /// The Windows spellings and shells, crossed with every refused program; the POSIX forms
+    /// are refused on Windows too.
+    #[test]
+    fn refused_program_windows_matrix() {
+        let hit = |s: &str| refused_program_for(&ExecCommand::Shell(s.to_owned()), true);
+        let forms = [
+            "{p}.exe h",
+            "{P}.EXE h",
+            r"C:\Windows\System32\OpenSSH\{p}.exe h",
+            "C:/Windows/System32/OpenSSH/{p}.exe h",
+            r#""C:\Program Files\OpenSSH\{p}.exe" h"#,
+            r#"& "C:\Program Files\OpenSSH\{p}.exe" h"#,
+            r"'c:\windows\system32\openssh\{P}.EXE' h",
+            "cmd /c {p} h",
+            r#"cmd.exe /C "{p}.exe h""#,
+            "cmd /d/c {p} h",
+            "cmd /s/d/c\"{p} h\"",
+            "cmd /c{p} h",
+            "cmd/c {p} h",
+            "cmd /c start {p} h",
+            r#"cmd /c start "a title" {p} h"#,
+            r#"powershell -NoProfile -Command "{p} h""#,
+            r#"pwsh -c "{p}.exe h""#,
+            r#"powershell -Command "cmd /c {p} h""#,
+            "start {p} h",
+            r#"start "" /b {p}.exe h"#,
+            "Start-Process {p} -ArgumentList h",
+            "saps -FilePath {p}.exe",
+            "call {p} h",
+            "@{p} h",
+            "wsl {p} h",
+            "wsl.exe -d Debian -u root -- {p} h",
+            "wsl -e {p} h",
+            r#"iex "{p} h""#,
+            "Invoke-Expression '{p} h'",
+            r"cd C:\tmp && {p}.exe h",
+            "echo x; {P}.exe h",
+            "echo x | {p}.exe h",
+            "echo x && call {p}.exe h",
+        ];
+        let mut missed = Vec::new();
+        let mut n = 0;
+        for p in ["ssh", "scp", "sftp", "sshpass"] {
+            let upper = p.to_ascii_uppercase();
+            let mut cases: Vec<String> =
+                forms.iter().map(|f| f.replace("{p}", p).replace("{P}", &upper)).collect();
+            cases.extend(evasions(&format!("{p} h"), RUN_WRAPPERS));
+            cases.extend(evasions(&format!("{p}.exe h"), RUN_WRAPPERS));
+            for c in cases {
+                n += 1;
+                if hit(&c) != Some(p) {
+                    missed.push(format!("{c} => {:?}", hit(&c)));
+                }
+            }
+        }
+        for c in [
+            "powershell -e SQBFAFgA",
+            "pwsh -NoProfile -enc SQBFAFgA",
+            "pwsh.exe -EC SQBFAFgA",
+            "powershell /EncodedCommand SQBFAFgA",
+            "cmd /c powershell -encodedc SQBFAFgA",
+            "echo x; powershell -enc SQBFAFgA",
+            "start powershell -e SQBFAFgA",
+        ] {
+            n += 1;
+            if hit(c) != Some(ENCODED_COMMAND) {
+                missed.push(format!("{c} => {:?}", hit(c)));
+            }
+        }
+        assert!(n > 5_000, "the matrix shrank to {n} cases");
+        assert!(missed.is_empty(), "{} of {n}:\n{}", missed.len(), missed.join("\n---\n"));
+        for ok in [
+            "ssh-keygen.exe -l -f x",
+            r"type C:\Windows\System32\OpenSSH\notes.txt",
+            "cmd /c echo ssh",
+            "cmd /d /c echo ssh",
+            "systemctl start ssh",
+            "docker start web",
+            "start notepad readme.txt",
+            "wsl -d Debian grep ssh /etc/services",
+            "powershell -ExecutionPolicy Bypass -File x.ps1",
+            "powershell -ep bypass -c echo",
+            "git -c core.editor=true commit",
+            "Get-Content C:\\Users\\u\\.ssh\\config",
+        ] {
+            assert_eq!(hit(ok), None, "{ok}");
         }
     }
 

@@ -391,27 +391,39 @@ impl ExecError {
 #[must_use]
 pub fn sshpass_password_argument(command: &ExecCommand) -> bool {
     fn words_of(s: &str) -> Vec<String> {
-        s.split(|c: char| c.is_whitespace() || ";|&()".contains(c))
-            .map(|w| w.trim_matches(['\'', '"']).to_owned())
+        s.split(|c: char| c.is_whitespace() || ";|&()`".contains(c))
+            .map(clean)
             .filter(|w| !w.is_empty())
+            .collect()
+    }
+    /// Quotes and backslashes do not change which program a word names (`\sshpass`,
+    /// `s''shpass`, `$'sshpass'`).
+    fn clean(w: &str) -> String {
+        w.replace("$'", "'")
+            .replace("$\"", "\"")
+            .chars()
+            .filter(|c| !matches!(c, '\\' | '\'' | '"'))
             .collect()
     }
     fn scan(words: &[String]) -> bool {
         for (i, w) in words.iter().enumerate() {
-            let base = w.rsplit('/').next().unwrap_or(w);
+            let w = clean(w);
+            let base = w.rsplit('/').next().unwrap_or(&w);
             if base != "sshpass" {
                 continue;
             }
             let mut j = i + 1;
-            while let Some(o) = words.get(j) {
-                if !o.starts_with('-') {
+            while let Some(o) = words.get(j).map(|o| clean(o)) {
+                let Some(cluster) = o.strip_prefix('-').filter(|c| !c.starts_with('-')) else {
                     break;
-                }
-                if o == "-p" || (o.starts_with("-p") && !o.starts_with("--")) {
+                };
+                // a cluster of short options: `-p` anywhere before an option with an argument
+                // (`-vp x`); `-f`, `-d` and `-P` take the rest of the word or the next word
+                let arg = cluster.find(['p', 'f', 'd', 'P']);
+                if arg.is_some_and(|a| cluster[a..].starts_with('p')) {
                     return true;
                 }
-                // Options with a separate argument.
-                j += if matches!(o.as_str(), "-f" | "-d" | "-P") { 2 } else { 1 };
+                j += if arg.is_some_and(|a| a + 1 == cluster.len()) { 2 } else { 1 };
             }
         }
         false
@@ -736,7 +748,8 @@ async fn execute_su_staged(
     let Some(plan) = spec.ssh.clone() else {
         return (Err(ExecError::Usage("internal: no ssh plan".into())), None);
     };
-    let Some(su_user) = plan.su.as_ref().map(|s| s.user.clone()) else {
+    // secrets are staged for the user the command runs as (the last of a chain)
+    let Some(su_user) = plan.su.as_ref().map(|s| s.runs_as().to_owned()) else {
         return (Err(ExecError::Usage("internal: no su plan".into())), None);
     };
     if let Some(n) = sigs.pending() {
@@ -812,8 +825,12 @@ impl Injection {
         if let Some(pw) = spec.ssh.as_ref().and_then(|p| p.sshpass.as_ref()) {
             extra_mask.push(pw.expose().to_owned());
         }
+        // every su password of the run (a chain has one per step that asks)
+        for pw in spec.ssh.as_ref().and_then(|p| p.su.as_ref()).iter().flat_map(|s| s.passwords()) {
+            extra_mask.extend(pw.map(|p| p.expose().to_owned()));
+        }
         if let Some(pw) =
-            spec.ssh.as_ref().and_then(|p| p.su.as_ref()).and_then(|s| s.password.as_ref())
+            spec.ssh.as_ref().and_then(|p| p.session.as_ref()).and_then(|s| s.password.as_ref())
         {
             extra_mask.push(pw.expose().to_owned());
         }
@@ -970,7 +987,9 @@ pub(crate) async fn run_approved(client: &Client, spec: ExecSpec) -> Result<Exec
     let nil = GrantId::from_uuid(uuid::Uuid::nil());
     let inj = Injection::prepare(&spec, Vec::new(), &[])?;
     let mut sigs = Signals::install(spec.capture)?;
-    let res = if spec.ssh.as_ref().is_some_and(|p| p.su.is_some()) {
+    let res = if spec.ssh.as_ref().is_some_and(|p| p.session.is_some()) {
+        execute_session(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await
+    } else if spec.ssh.as_ref().is_some_and(|p| p.su.is_some()) {
         execute_su(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await
     } else {
         execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await
@@ -1192,20 +1211,15 @@ async fn execute_su(
     };
     let (filtered_w, filtered_r) = tokio::io::duplex(PUMP_BUF);
     let marker = su.marker.clone();
-    let password = su.password.clone();
+    let passwords = su.passwords();
     let driver = tokio::spawn(async move {
-        crate::su::drive(
-            out,
-            stdin,
-            filtered_w,
-            &marker,
-            password.as_ref().map(crate::ssh_exec::Pw::expose),
-            || {
-                if let Some(p) = pid {
-                    let _ = crate::sys::signal_group(p, 9);
-                }
-            },
-        )
+        let passwords: Vec<Option<&str>> =
+            passwords.iter().map(|p| p.as_ref().map(crate::ssh_exec::Pw::expose)).collect();
+        crate::su::drive_chain(out, stdin, filtered_w, &marker, &passwords, || {
+            if let Some(p) = pid {
+                let _ = crate::sys::signal_group(p, 9);
+            }
+        })
         .await
     });
     let pumps = [
@@ -1228,7 +1242,8 @@ async fn execute_su(
         }
     }
     if let Some(f) = driven.failure {
-        return Err(ExecError::Usage(f.message(&su.user)));
+        let users = su.users();
+        return Err(ExecError::Usage(f.message(users.get(driven.step).copied().unwrap_or("?"))));
     }
     let text = |i: usize| bufs.get(i).map_or_default(|b| String::from_utf8_lossy(b).into_owned());
     let raw = exit_code(status);
@@ -1237,6 +1252,125 @@ async fn execute_su(
         grants: Vec::new(),
         item_name: None,
         warnings: Vec::new(),
+        exit_code: if mode == OutputMode::None { i32::from(raw != 0) } else { raw },
+        unmasked_exit_code: raw,
+        stdout: text(0),
+        stderr: text(1),
+        truncated,
+        timed_out,
+        output_mode: mode,
+        unmasked_short,
+        captured: Vec::new(),
+        capture_error: None,
+        su_staged: false,
+    })
+}
+
+/// Exit status and warnings of a device session: how the engine ended, whether the run timed
+/// out, and the status of ssh.
+fn session_exit(
+    end: Option<crate::session::End>,
+    timed_out: bool,
+    ssh_code: i32,
+) -> (i32, Vec<String>) {
+    use crate::session::{EXIT_FAILED, EXIT_OK, EXIT_TIMEOUT, End};
+    let failed = if ssh_code == 0 { 1 } else { ssh_code };
+    match end {
+        Some(End::Done) if !timed_out => (EXIT_OK, Vec::new()),
+        Some(End::Failed(why)) => (EXIT_FAILED, vec![format!("ssh_session: {why}")]),
+        Some(End::Open(waiting)) if timed_out => (
+            EXIT_TIMEOUT,
+            vec![format!(
+                "ssh_session: timed out while waiting for {waiting}. If the device shows another prompt than the profile expects, use the matching profile or pass a template"
+            )],
+        ),
+        Some(End::Open(waiting)) => (
+            failed,
+            vec![format!("ssh_session: the connection ended while sesa waited for {waiting}")],
+        ),
+        _ if timed_out => (EXIT_TIMEOUT, Vec::new()),
+        _ => (failed, Vec::new()),
+    }
+}
+
+/// `ssh_session` (ADR 0045): ssh with a remote pty and no remote command; the
+/// [`crate::session::Engine`] types the commands of the profile and of the caller into the CLI
+/// of the device and the enable password into the enable prompt, once. stdout is the transcript
+/// after the setup commands; ssh's own messages arrive on stderr. Exit status: 0 when every
+/// command returned to the prompt, 2 when the enable step failed, 124 on timeout, otherwise
+/// the status of ssh (or 1).
+async fn execute_session(
+    spec: &ExecSpec,
+    grant_id: GrantId,
+    inj: &Injection,
+    mode: OutputMode,
+    sigs: &mut Signals,
+) -> Result<ExecOutcome, ExecError> {
+    use crate::session::Engine;
+    let Some(session) = spec.ssh.as_ref().and_then(|p| p.session.as_ref()) else {
+        return Err(ExecError::Usage("internal: no session plan".into()));
+    };
+    let make_masker = || {
+        if spec.mask { Masker::new(inj.mask_values()) } else { Masker::new(std::iter::empty()) }
+    };
+    let unmasked_short = if spec.mask { make_masker().skipped_short() } else { 0 };
+    if let Some(n) = sigs.pending() {
+        return Ok(interrupted_outcome(grant_id, mode, n));
+    }
+    let engine = Engine::new(
+        &session.profile,
+        session.commands.clone(),
+        session.password.as_ref().map(|p| zeroize::Zeroizing::new(p.expose().to_owned())),
+    )
+    .map_err(ExecError::Usage)?;
+    let (mut cmd, name) = make_command(spec)?;
+    cmd.kill_on_drop(true);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
+        .map_err(|source| ExecError::Spawn { program: name, source })?;
+    let pid = child.id();
+    let show = mode == OutputMode::Masked;
+    let cap = if spec.capture && show { spec.max_output } else { 0 };
+    let (Some(stdin), Some(out), Some(err)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(ExecError::Usage("internal: ssh pipes missing".into()));
+    };
+    let (transcript_w, transcript_r) = tokio::io::duplex(PUMP_BUF);
+    let task = tokio::spawn(async move {
+        crate::session::drive(out, stdin, transcript_w, engine, || {
+            if let Some(p) = pid {
+                let _ = crate::sys::signal_group(p, 9);
+            }
+        })
+        .await
+    });
+    let pumps = [
+        tokio::spawn(pump(transcript_r, sink(spec, show, false), make_masker(), cap)),
+        tokio::spawn(pump(err, sink(spec, show, true), make_masker(), cap)),
+    ];
+    let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
+    let ended = match tokio::time::timeout(Duration::from_secs(2), task).await {
+        Ok(Ok(Ok(d))) => Some(d.end),
+        _ => None,
+    };
+    let mut bufs = Vec::new();
+    let mut truncated = false;
+    for p in pumps {
+        if let Ok(Ok(Ok((b, t)))) = tokio::time::timeout(Duration::from_secs(2), p).await {
+            truncated |= t;
+            bufs.push(b);
+        } else {
+            bufs.push(Vec::new());
+        }
+    }
+    let text = |i: usize| bufs.get(i).map_or_default(|b| String::from_utf8_lossy(b).into_owned());
+    let (raw, warnings) = session_exit(ended, timed_out, exit_code(status));
+    Ok(ExecOutcome {
+        grant_id,
+        grants: Vec::new(),
+        item_name: None,
+        warnings,
         exit_code: if mode == OutputMode::None { i32::from(raw != 0) } else { raw },
         unmasked_exit_code: raw,
         stdout: text(0),
@@ -1758,7 +1892,7 @@ async fn wait_child(
     let tty_stdin = cfg!(unix) && std::io::stdin().is_terminal();
     // `ssh_su_exec` runs ssh in its own process group: a terminal's Ctrl-C never reaches it,
     // so INT/TERM/HUP are always forwarded to that group (the cleanup still runs afterwards).
-    let own_group = spec.ssh.as_ref().is_some_and(|p| p.su.is_some());
+    let own_group = spec.ssh.as_ref().is_some_and(|p| p.su.is_some() || p.session.is_some());
     let mut grace: Option<tokio::time::Instant> = None;
     loop {
         let kill_due = async {
@@ -2106,6 +2240,83 @@ mod argv_tests {
         assert!(!sshpass_password_argument(&ExecCommand::Shell("sshpass -e ssh -p 22 h".into())));
     }
 
+    /// `sshpass -p` in every spelling, behind every separator and wrapper; the forms that keep
+    /// the password out of the argument list stay allowed.
+    #[test]
+    fn sshpass_p_matrix() {
+        let calls = [
+            "{p} -p x ssh h",
+            "{p} -px ssh h",
+            "{p} -v -p x ssh h",
+            "{p} -vp x ssh h",
+            "{p} -P assphrase -p x ssh h",
+            "{p} -p \"$PW\" ssh -p 22 h",
+        ];
+        let spellings = [
+            "sshpass",
+            "/usr/bin/sshpass",
+            "\\sshpass",
+            "'sshpass'",
+            "\"sshpass\"",
+            "s''shpass",
+            "s\\shpass",
+            "$'sshpass'",
+        ];
+        let frames = [
+            "{c}",
+            "A=1 {c}",
+            "true && {c}",
+            "true; {c}",
+            "true\n{c}",
+            "echo x | {c}",
+            "echo $({c})",
+            "echo `{c}`",
+            "( {c} )",
+            "env {c}",
+            "timeout 30 {c}",
+            "nohup setsid {c}",
+            "sh -c '{c}'",
+            "if true; then {c}; fi",
+            "sh <<EOF\n{c}\nEOF",
+        ];
+        let mut missed = Vec::new();
+        let mut n = 0;
+        for call in calls {
+            for sp in spellings {
+                for f in frames {
+                    let c = f.replace("{c}", &call.replace("{p}", sp));
+                    n += 1;
+                    if !sshpass_password_argument(&ExecCommand::Shell(c.clone())) {
+                        missed.push(c.clone());
+                    }
+                    // the same line as the argument of a shell given as argv
+                    if !sshpass_password_argument(&argv(&["sh", "-c", &c])) {
+                        missed.push(format!("argv sh -c {c}"));
+                    }
+                }
+            }
+        }
+        assert!(n > 500, "the matrix shrank to {n} cases");
+        assert!(missed.is_empty(), "{} of {n}:\n{}", missed.len(), missed.join("\n---\n"));
+        for ok in [
+            "sshpass -e ssh -p 22 h",
+            "sshpass -f /run/pw ssh -p 22 h",
+            "sshpass -f/run/pw ssh -p 22 h",
+            "sshpass -d 3 ssh -p 2222 h",
+            "sshpass -v -e ssh -p 22 h",
+            "sshpass -P assphrase -e ssh -p 22 h",
+            "ssh -p 22 h",
+            "scp -P 22 -p a h:b",
+            "cp -p a b",
+            "apt-get install -y sshpass",
+        ] {
+            for f in frames {
+                let c = f.replace("{c}", ok);
+                assert!(!sshpass_password_argument(&ExecCommand::Shell(c.clone())), "{c}");
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn only_sesa_run_and_mcp_count_as_nesting() {
@@ -2270,12 +2481,14 @@ mod signal_tests {
             sshpass_id: None,
             sshpass: None,
             copy: None,
+            session: None,
             shell: crate::ssh_exec::RemoteShell::default(),
             su: Some(crate::ssh_exec::SuPlan {
                 user: "root".into(),
                 marker: "SESA-SU-READY-t".into(),
                 password_id: None,
                 password: None,
+                tail: Vec::new(),
                 ssh_program: prefix[0].to_owned(),
                 sshpass_program: None,
             }),

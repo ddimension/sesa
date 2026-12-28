@@ -849,6 +849,16 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
 /// `sesa approve <request-id> [--item REF --map M ...]`: headless approval.
 pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
     let id = a.request_id.ok_or_else(|| CliError::err("a request id is needed"))?;
+    if let Some(what) = &a.repick {
+        let repick = super::approve::parse_repick(what, a.hop).map_err(|m| CliError::new(2, m))?;
+        let request_id: RequestId = id.parse()?;
+        ctx.approver().await?.decide_repick(request_id, repick).await?;
+        println!(
+            "withdrawn: {}; the request is asked again after the choice",
+            super::approve::repick_label(repick)
+        );
+        return Ok(EXIT_OK);
+    }
     decide(
         ctx,
         DecideArgs {

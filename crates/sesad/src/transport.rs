@@ -986,6 +986,7 @@ const fn allowed(role: &Role, req: &Request) -> bool {
                 | Request::SshExecLearn { .. }
                 | Request::SshExecDone { .. }
                 | Request::SshExecPassword { .. }
+                | Request::SshExecRepick { .. }
                 | Request::HostFacts { .. }
                 | Request::ListHosts { .. }
                 | Request::ShareViaSend { .. }

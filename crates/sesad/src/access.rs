@@ -691,7 +691,7 @@ impl Inner {
             Some(Ok(q)) => match self.resolve_uri(agent_id, caller, &q).await {
                 Err(r) if is_item_not_found(&r) => {
                     return self
-                        .access_not_found_pick(agent_id, caller, a, &term, Some(q), r)
+                        .access_not_found_pick(agent_id, caller, a, &term, Some(q), Vec::new(), r)
                         .await;
                 }
                 Err(r) => return r,
@@ -711,8 +711,18 @@ impl Inner {
             Err(r) => {
                 if is_item_not_found(&r) {
                     return self
-                        .access_not_found_pick(agent_id, caller, backup, &term, None, r)
+                        .access_not_found_pick(agent_id, caller, backup, &term, None, Vec::new(), r)
                         .await;
+                }
+                // several items have the name: the approver picks among them instead of
+                // the agent getting an error it can only answer by guessing an id
+                if matches!(&r, Response::Error { code: ErrorCode::Ambiguous, .. }) {
+                    let same = self.same_name_items(&term).await;
+                    if same.len() > 1 {
+                        return self
+                            .access_not_found_pick(agent_id, caller, backup, &term, None, same, r)
+                            .await;
+                    }
                 }
                 if let Response::AccessDenied { reason } = &r {
                     self.audit_denied(agent_id, caller, None, reason);
@@ -1152,7 +1162,9 @@ impl Inner {
     /// The item the agent named does not exist (name, `uri:` without a match, stale
     /// `secret_id`): instead of `not_found` the approver gets the picker, prefilled with the
     /// agent's term (ADR 0019). Answers `original` when no picker can be built (the mapping is
-    /// a wildcard or unparsable) or the request is not allowed at all.
+    /// a wildcard or unparsable) or the request is not allowed at all. With `same_name` (the
+    /// name fits several items) the picker is restricted to those items.
+    #[expect(clippy::too_many_arguments, reason = "the request and what was found for it")]
     async fn access_not_found_pick(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -1160,6 +1172,7 @@ impl Inner {
         a: AccessArgs,
         term: &str,
         uri: Option<UriQuery>,
+        same_name: Vec<(AccountId, uuid::Uuid)>,
         original: Response,
     ) -> Response {
         // Credential helpers and other machine callers cannot wait for a human to pick.
@@ -1204,7 +1217,15 @@ impl Inner {
             targets,
             hint,
             uri: uri.as_ref().map(|q| clean(q.as_str(), 300)),
-            candidates: Vec::new(),
+            context: (!same_name.is_empty()).then(|| {
+                format!(
+                    "{} items have the name the agent gave; pick the one to use",
+                    same_name.len()
+                )
+            }),
+            // an ambiguous name is not "not found": a denial stays a denial
+            not_found: same_name.is_empty().then(|| clean(term, 300)),
+            candidates: same_name,
             reason: a.reason,
             mode: a.mode,
             caller: caller.clone(),
@@ -1213,10 +1234,8 @@ impl Inner {
             created_at: self.clock.now(),
             renders: a.renders,
             helper: a.helper,
-            not_found: Some(clean(term, 300)),
             stale_id,
             login: None,
-            context: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1224,6 +1243,31 @@ impl Inner {
         } else {
             Response::AccessPending { request_id: id }
         }
+    }
+
+    /// The items of the named (or default) account whose name is exactly the name of the
+    /// reference `term`; empty for a reference by id or an unreadable account.
+    async fn same_name_items(&self, term: &str) -> Vec<(AccountId, uuid::Uuid)> {
+        let Ok(input) = term.parse::<ItemRefInput>() else {
+            return Vec::new();
+        };
+        let ItemKey::Name(name) = &input.item else {
+            return Vec::new();
+        };
+        let account = match &input.account {
+            Some(a) => a.clone(),
+            None => match self.accounts.default_account(&self.cfg()) {
+                Ok(a) => a,
+                Err(_) => return Vec::new(),
+            },
+        };
+        let Some(entry) = self.accounts.get(&account) else {
+            return Vec::new();
+        };
+        let Ok(items) = entry.backend.list_items().await else {
+            return Vec::new();
+        };
+        items.iter().filter(|i| &i.name == name).map(|i| (account.clone(), i.id)).collect()
     }
 
     /// A `uri:` request with several matches: the approver picks one of them

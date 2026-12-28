@@ -5,7 +5,8 @@ export type PatternChoice = 'any' | 'exact' | 'host' | 'first' | 'custom' | 'kee
 /**
  * "This host" pattern of an ssh/scp approval command (mirror of `ssh_host_pattern` in
  * sesa-core): everything up to and including the host token (markers `-A`, `--shell`, `-i`, `--password`, `-J`, `-p`
- * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`), then ` *` (ssh, ssh-su) or
+ * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`, for `ssh-session` also
+ * `--profile NAME | --template HASH [--enable-password ID] --`), then ` *` (ssh, ssh-su, ssh-session) or
  * `*` after `host:` (scp-up / scp-down). `undefined` for other commands, malformed strings or
  * glob characters in the kept part.
  */
@@ -14,7 +15,7 @@ export function sshHostPattern(command: string | null | undefined): string | und
   const sp = c.indexOf(' ');
   if (sp < 0) return undefined;
   const verb = c.slice(0, sp);
-  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
+  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'ssh-session' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
   const scp = verb === 'scp-up' || verb === 'scp-down';
   const toks = c.slice(sp + 1).split(' ');
   const kept = [verb];
@@ -23,7 +24,7 @@ export function sshHostPattern(command: string | null | undefined): string | und
   for (;;) {
     const t = toks[i++];
     if (t === undefined) return undefined;
-    if (t === '-A' && !scp) {
+    if (t === '-A' && !scp && verb !== 'ssh-session') {
       kept.push(t);
       continue;
     }
@@ -42,17 +43,38 @@ export function sshHostPattern(command: string | null | undefined): string | und
       kept.push(`${target}:`);
     } else {
       if (verb === 'ssh-su') {
-        // the su user binds too: `--su USER [--su-password ID]`
-        if (toks[i++] !== '--su') return undefined;
-        const u = toks[i++];
-        if (u === undefined) return undefined;
-        suTail.push('--su', u);
-        if (toks[i] === '--su-password') {
+        // the su chain binds too: `--su USER [--su-password ID]` per step
+        let steps = 0;
+        while (toks[i] === '--su' && steps < SU_CHAIN_MAX) {
+          i++;
+          steps++;
+          const u = toks[i++];
+          if (u === undefined) return undefined;
+          suTail.push('--su', u);
+          if (toks[i] === '--su-password') {
+            i++;
+            const id = toks[i++];
+            if (id === undefined) return undefined;
+            suTail.push('--su-password', id);
+          }
+        }
+        if (steps === 0) return undefined;
+      }
+      if (verb === 'ssh-session') {
+        // profile or template and the enable password item bind too (ADR 0045)
+        const m = toks[i++];
+        if (m !== '--profile' && m !== '--template') return undefined;
+        const v = toks[i++];
+        if (v === undefined) return undefined;
+        suTail.push(m, v);
+        if (toks[i] === '--enable-password') {
           i++;
           const id = toks[i++];
           if (id === undefined) return undefined;
-          suTail.push('--su-password', id);
+          suTail.push('--enable-password', id);
         }
+        if (toks[i++] !== '--') return undefined;
+        suTail.push('--');
       }
       if (i >= toks.length) return undefined; // a command must follow the host
       target = t;
@@ -102,7 +124,7 @@ export function patternSuggestions(
   if (host) out.host = host;
   const i = c.indexOf(' ');
   // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command
-  if (i > 0 && !/^(ssh|ssh-su|scp-up|scp-down) /.test(c)) out.first = `${c.slice(0, i)} *`;
+  if (i > 0 && !isSshCommandString(c)) out.first = `${c.slice(0, i)} *`;
   return out;
 }
 
@@ -171,10 +193,10 @@ export function globMatch(pattern: string, text: string): boolean {
   return re.test(text);
 }
 
-/** True for ssh/scp approval strings (`ssh `, `ssh-su `, `scp-up `, `scp-down `); mirror of `is_ssh_command_string`. */
+/** True for ssh/scp approval strings (`ssh `, `ssh-su `, `ssh-session `, `scp-up `, `scp-down `); mirror of `is_ssh_command_string`. */
 export function isSshCommandString(command: string | null | undefined): boolean {
   const c = command ?? '';
-  return c.startsWith('ssh ') || c.startsWith('ssh-su ') || c.startsWith('scp-up ') || c.startsWith('scp-down ');
+  return ['ssh ', 'ssh-su ', 'ssh-session ', 'scp-up ', 'scp-down '].some((v) => c.startsWith(v));
 }
 
 /** Text of a host key discovery's approval string in place of a remote command (J1); mirror of `DISCOVER_COMMAND` in sesa-core. */
@@ -216,7 +238,7 @@ function parseSshParts(s: string): SshParts | undefined {
   if (!vr) return undefined;
   const verb = vr[0];
   let rest = vr[1];
-  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
+  if (verb !== 'ssh' && verb !== 'ssh-su' && verb !== 'ssh-session' && verb !== 'scp-up' && verb !== 'scp-down') return undefined;
   const scp = verb === 'scp-up' || verb === 'scp-down';
   const markers: [string, string][] = [];
   for (;;) {
@@ -224,7 +246,7 @@ function parseSshParts(s: string): SshParts | undefined {
     const tok = tr ? tr[0] : rest;
     const after = tr ? tr[1] : '';
     // `-A`: agent forwarding (F1), a marker without a value
-    if (tok === '-A' && !scp) {
+    if (tok === '-A' && !scp && verb !== 'ssh-session') {
       markers.push([tok, '']);
       rest = after;
       continue;
@@ -245,15 +267,35 @@ function parseSshParts(s: string): SshParts | undefined {
     const su: [string, string][] = [];
     let tail = after;
     if (verb === 'ssh-su') {
+      // `--su USER [--su-password ID]` once per step of the chain (mirrors `parse_ssh_parts`)
+      let steps = 0;
+      for (;;) {
+        const m = takeMarker(tail);
+        if (!m || m[0] !== '--su' || steps === SU_CHAIN_MAX) break;
+        steps++;
+        su.push([m[0], m[1]]);
+        tail = m[2];
+        const m2 = takeMarker(tail);
+        if (m2 && m2[0] === '--su-password') {
+          su.push([m2[0], m2[1]]);
+          tail = m2[2];
+        }
+      }
+      if (steps === 0) return undefined;
+    }
+    if (verb === 'ssh-session') {
+      // `--profile NAME | --template HASH [--enable-password ID] -- <commands>`
       const m = takeMarker(tail);
-      if (!m || m[0] !== '--su') return undefined;
+      if (!m || (m[0] !== '--profile' && m[0] !== '--template')) return undefined;
       su.push([m[0], m[1]]);
       tail = m[2];
       const m2 = takeMarker(tail);
-      if (m2 && m2[0] === '--su-password') {
+      if (m2 && m2[0] === '--enable-password') {
         su.push([m2[0], m2[1]]);
         tail = m2[2];
       }
+      if (!tail.startsWith('-- ')) return undefined;
+      tail = tail.slice(3);
     }
     return { verb, markers, dest: tok, rest: tail, scp, su };
   }
@@ -281,22 +323,87 @@ export function sshForwardsAgent(command: string | null | undefined): boolean {
   return !!p && !p.scp && p.markers.some(([m]) => m === '-A');
 }
 
-/** What an `ssh-su` approval string asks for (display only); `undefined` for other strings. */
-export function sshSuInfo(
-  command: string | null | undefined,
-): { sshUser: string | null; host: string; suUser: string; suPassword: boolean; command: string } | undefined {
+/** Most `su` steps of one `ssh-su` string (mirrors `SU_CHAIN_MAX` of sesa-core). */
+export const SU_CHAIN_MAX = 4;
+
+/**
+ * What an `ssh-su` approval string asks for (display only); `undefined` for other strings.
+ * `suUser` is the user the command runs as (the last step); `chain` has every step in order.
+ */
+export function sshSuInfo(command: string | null | undefined):
+  | {
+      sshUser: string | null;
+      host: string;
+      suUser: string;
+      suPassword: boolean;
+      chain: { user: string; password: boolean }[];
+      command: string;
+    }
+  | undefined {
   const c = (command ?? '').trim();
   if (!c.startsWith('ssh-su ')) return undefined;
+  const p = parseSshParts(c);
+  if (!p || p.su.length === 0) return undefined;
+  const chain: { user: string; password: boolean }[] = [];
+  for (const [m, v] of p.su) {
+    if (m === '--su') chain.push({ user: v, password: false });
+    else if (chain.length > 0) chain[chain.length - 1].password = true;
+  }
+  if (chain.length === 0) return undefined;
+  const at = p.dest.lastIndexOf('@');
+  return {
+    sshUser: at < 0 ? null : p.dest.slice(0, at),
+    host: p.dest.slice(at + 1),
+    suUser: chain[chain.length - 1].user,
+    suPassword: chain.some((s) => s.password),
+    chain,
+    command: p.rest,
+  };
+}
+
+/** The steps of an su chain for the approval ("technik → root (su password from the vault) → postgres (no password) → command"); empty for a single step. */
+export function suChainText(info: { sshUser: string | null; chain: { user: string; password: boolean }[] }): string {
+  if (info.chain.length < 2) return '';
+  const steps = info.chain.map((s) => `${s.user} (${s.password ? 'su password from the vault' : 'no password'})`);
+  return [info.sshUser ?? 'ssh user', ...steps, 'command'].join(' → ');
+}
+
+/** What an `ssh-session` approval string asks for (display only, ADR 0045); `undefined` for other strings. */
+export function sshSessionInfo(command: string | null | undefined):
+  | {
+      sshUser: string | null;
+      host: string;
+      profile: string | null;
+      template: string | null;
+      enablePassword: boolean;
+      commands: string[];
+    }
+  | undefined {
+  const c = (command ?? '').trim();
+  if (!c.startsWith('ssh-session ')) return undefined;
   const p = parseSshParts(c);
   if (!p || p.su.length === 0) return undefined;
   const at = p.dest.lastIndexOf('@');
   return {
     sshUser: at < 0 ? null : p.dest.slice(0, at),
     host: p.dest.slice(at + 1),
-    suUser: p.su[0][1],
-    suPassword: p.su.length > 1,
-    command: p.rest,
+    profile: p.su[0][0] === '--profile' ? p.su[0][1] : null,
+    template: p.su[0][0] === '--template' ? p.su[0][1] : null,
+    enablePassword: p.su.length > 1,
+    // mirror of `split_commands` in sesa-core
+    commands: p.rest.split(' ; '),
   };
+}
+
+/**
+ * The lines of an agent-written session template in the daemon's context text (`template: ...`
+ * lines, joined with ` | `; a template text can never hold that separator). Display only.
+ */
+export function sessionTemplateLines(context: string | null | undefined): string[] {
+  return (context ?? '')
+    .split(' | ')
+    .filter((l) => l.startsWith('template: '))
+    .map((l) => l.slice('template: '.length));
 }
 
 function destinationMatch(pattern: string, dest: string): boolean {
@@ -358,7 +465,9 @@ export function commandPatternMatch(pattern: string, command: string): boolean {
   if (cp.dest === '' || !destinationMatch(pp.dest, cp.dest)) return false;
   if (pp.su.length !== cp.su.length) return false;
   for (let i = 0; i < pp.su.length; i++) {
-    if (pp.su[i][0] !== cp.su[i][0] || !globMatch(pp.su[i][1], cp.su[i][1])) return false;
+    // the template of a device session is bound by its hash: never a glob
+    const same = pp.su[i][0] === '--template' ? pp.su[i][1] === cp.su[i][1] : globMatch(pp.su[i][1], cp.su[i][1]);
+    if (pp.su[i][0] !== cp.su[i][0] || !same) return false;
   }
   if (pp.rest === '') return cp.rest === '';
   return globMatch(pp.rest, cp.rest);

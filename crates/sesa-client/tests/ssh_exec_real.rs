@@ -27,7 +27,6 @@
     clippy::many_single_char_names,
     clippy::similar_names,
     clippy::too_many_lines,
-    clippy::large_futures,
     reason = "end-to-end scenarios read as one script with short fixture names"
 )]
 

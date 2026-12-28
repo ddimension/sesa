@@ -8,7 +8,7 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 ## Status
 
-Daemon with real Vaultwarden backend (SDK, SSO and password login), CLI, MCP server and the desktop GUI (`docs/gui.md`: tray, approvals, grants, agents, item picker, servers/accounts with login dialog, settings, hubs). Grants are stored signed in the daemon's local database ([ADR 0039](docs/adr/0039-signed-local-grant-store.md)); agents can run commands, ssh commands (`ssh_exec`, `ssh_su_exec`, key or password logins), file transfers (`ssh_copy`). Current state and open work: [docs/roadmap.md](docs/roadmap.md); concept and architecture: `docs/concept.md`, `docs/architecture.md`.
+Daemon with real Vaultwarden backend (SDK, SSO and password login), CLI, MCP server and the desktop GUI (`docs/gui.md`: tray, approvals, grants, agents, item picker, servers/accounts with login dialog, settings, hubs). Grants are stored signed in the daemon's local database ([ADR 0039](docs/adr/0039-signed-local-grant-store.md)); agents can run commands, ssh commands (`ssh_exec`, `ssh_su_exec`, key or password logins), sessions on the CLI of routers, switches and firewalls with an enable password from the vault (`ssh_session`), file transfers (`ssh_copy`). Current state and open work: [docs/roadmap.md](docs/roadmap.md); concept and architecture: `docs/concept.md`, `docs/architecture.md`.
 
 Agents can create secrets without seeing them (generated or captured values, `sesa secret new`, MCP `create_secret`); entries wait in an inbox folder of Vaultwarden until an approver places them (`sesa inbox`), see [ADR 0009](docs/adr/0009-agent-created-secrets-and-inbox.md). The creating agent's automatic grant is bound to its caller and can be kept, limited or revoked when placing (`[inbox] auto_grant`, [ADR 0032](docs/adr/0032-adjustable-inbox-auto-grant.md)).
 
@@ -108,7 +108,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesad` | Daemon (binary `sesad`) |
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
-| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, ssh_exec, ssh_su_exec, ssh_copy, list_hosts |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, ssh_exec, ssh_su_exec, ssh_session, ssh_copy, list_hosts |
 | `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh`, `check-windows.sh`, `build-msi.ps1`, `smoke-msi.ps1` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |

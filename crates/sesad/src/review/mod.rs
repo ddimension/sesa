@@ -40,6 +40,8 @@ pub struct ReviewInput<'a> {
     /// Command patterns of the live `ssh` / `ssh-su` grants of the requesting agent (S1b): an
     /// `ssh-su` request from an agent that can log in to the same account itself is a finding.
     pub agent_ssh_patterns: &'a [String],
+    /// `ssh-session` with a template the agent wrote (ADR 0045): its canonical JSON.
+    pub session_template: Option<&'a str>,
 }
 
 /// Runs the rules; the result is ordered by severity (high first) and has at most one finding

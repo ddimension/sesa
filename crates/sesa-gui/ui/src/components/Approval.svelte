@@ -20,10 +20,12 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, commandLogin, type SshLimit } from '../lib/ssh';
-  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSuInfo } from '../lib/pattern';
+  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
+  import { repickChoices, repickHint, repickLabel } from '../lib/repick';
+  import type { Repick } from '../lib/types';
   import ClampText from './ClampText.svelte';
   import { OUTPUT_MODES, anchorLabel, clean, ts, whyText } from '../lib/format';
   import type { OutputMode } from '../lib/types';
@@ -288,6 +290,9 @@
   const sshString = $derived(isSshCommandString(cmdText));
   // `ssh-su` strings (ADR 0038, S1): the command runs as another user through su
   const suInfo = $derived(sshSuInfo(cmdText));
+  // `ssh-session` strings (ADR 0045): commands typed into the CLI of a network device
+  const sessionInfo = $derived(sshSessionInfo(cmdText));
+  const templateLines = $derived(sessionInfo?.template ? sessionTemplateLines(capture?.context) : []);
   // jump hosts (ADR 0038, J1): the route is part of the approved string
   const route = $derived(sshRoute(cmdText));
   // agent forwarding (ADR 0038, F1): the `-A` marker of the approved string
@@ -704,6 +709,25 @@
     }
   }
 
+  // Manual choice of the ssh login (`decide_repick`): the request is withdrawn and comes back
+  // with the new login after the pick; nothing runs in between.
+  const repicks = $derived(repickChoices(current?.repick));
+  async function repick(r: Repick) {
+    if (!current || busy) return;
+    const key = keyOf(current);
+    const sa = sapi;
+    const id = current.id;
+    busy = true;
+    error = null;
+    try {
+      await sa.decideRepick(id, r);
+    } catch (e) {
+      if (stillCurrent(key)) error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   function guarded(e: MouseEvent, action: () => unknown, decision: Decision = 'deny') {
     if (guard.clickBlocked(e, decision)) {
       e.preventDefault();
@@ -938,7 +962,7 @@
             {/if}
             {#if suInfo}
               <dt>Runs as</dt>
-              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via {suInfo.chain.length > 1 ? `a chain of ${suInfo.chain.length} su steps` : 'su'}</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.chain.length > 1 ? `: ${clean(suChainText(suInfo))}` : suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
             {/if}
             {#if access.context}
               <dt>Key</dt>
@@ -965,7 +989,7 @@
             {/if}
             {#if suInfo}
               <dt>Runs as</dt>
-              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via {suInfo.chain.length > 1 ? `a chain of ${suInfo.chain.length} su steps` : 'su'}</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.chain.length > 1 ? `: ${clean(suChainText(suInfo))}` : suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
             {/if}
             {#if multi?.context}
               <dt>Key</dt>
@@ -998,7 +1022,32 @@
             {/if}
             {#if suInfo}
               <dt>Runs as</dt>
-              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via su</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+              <dd class="box" role="alert"><strong>{clean(suInfo.suUser)} via {suInfo.chain.length > 1 ? `a chain of ${suInfo.chain.length} su steps` : 'su'}</strong> on {clean(suInfo.host)}{suInfo.sshUser ? `, logged in over ssh as ${clean(suInfo.sshUser)}` : ''}{suInfo.chain.length > 1 ? `: ${clean(suChainText(suInfo))}` : suInfo.suPassword ? ' (su password from the vault)' : ' (no su password in the vault)'}</dd>
+            {/if}
+            {#if sessionInfo}
+              <dt>Device session</dt>
+              <dd class="box" role="alert">
+                {#if sessionInfo.profile}
+                  <strong>Built-in profile {clean(sessionInfo.profile)}</strong> on {clean(sessionInfo.host)}{sessionInfo.sshUser ? `, logged in over ssh as ${clean(sessionInfo.sshUser)}` : ''}
+                {:else}
+                  <strong>TEMPLATE written by the agent</strong> on {clean(sessionInfo.host)}{sessionInfo.sshUser ? `, logged in over ssh as ${clean(sessionInfo.sshUser)}` : ''}: it decides what sesa types and where the enable password goes. Check every line.
+                  <ul class="session-list mono">
+                    {#each templateLines as line}
+                      <li>{clean(line)}</li>
+                    {/each}
+                  </ul>
+                  <span class="mono small">sha256 {clean(sessionInfo.template ?? '')}</span>
+                {/if}
+                <div>{sessionInfo.enablePassword ? 'Enable password from the vault: typed once, only into the enable password prompt.' : 'No enable password from the vault.'}</div>
+              </dd>
+              <dt>Commands</dt>
+              <dd class="box">
+                <ol class="session-list mono">
+                  {#each sessionInfo.commands as c}
+                    <li>{clean(c)}</li>
+                  {/each}
+                </ol>
+              </dd>
             {/if}
             {#if capture.context}
               <dt>Key</dt>
@@ -1345,6 +1394,14 @@
         </p>
       {/if}
       {#if hint}<p class="hint" role="status">{hint}</p>{/if}
+      {#if repicks.length > 0}
+        <div class="repick" role="group" aria-label="Choose another login">
+          <span class="repick-label">Not the right login?</span>
+          {#each repicks as r}
+            <button type="button" class="small" disabled={busy} title={repickHint(r)} onclick={(e) => guarded(e, () => repick(r), 'deny')}>{repickLabel(r)}</button>
+          {/each}
+        </div>
+      {/if}
       <div class="btns">
         <button type="button" class={['danger', { arming: denyWait > 0 }]} onclick={(e) => guarded(e, deny, 'deny')} disabled={busy} title={denyWait > 0 ? 'Ready in a moment' : undefined}>
           Deny (Esc)
@@ -1447,4 +1504,19 @@
   .extend select { width: 100%; min-width: 0; padding: .25rem .4rem; }
   .radio { display: flex; gap: .5rem; align-items: center; }
   dl.ext { grid-template-columns: 5rem minmax(0, 1fr); font-size: .9rem; }
+  .session-list {
+    margin: 0.3rem 0;
+    padding-left: 1.6rem;
+    overflow-wrap: anywhere;
+  }
+  .repick {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin: 0.4rem 0;
+  }
+  .repick-label {
+    opacity: 0.8;
+  }
 </style>

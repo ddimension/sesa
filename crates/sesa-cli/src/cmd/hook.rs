@@ -172,6 +172,64 @@ mod tests {
         }
     }
 
+    /// The hook sees the whole Bash command line: every program of the ssh family behind the
+    /// usual wrappers, shells, separators and spellings is denied with a pointer to the right
+    /// sesa tool. (The full matrix lives next to `refused_program` in sesa-client.)
+    #[test]
+    fn deny_matrix() {
+        let forms = [
+            "{p} web1",
+            "/usr/bin/{p} web1",
+            "\\{p} web1",
+            "'{p}' web1",
+            "$'{p}' web1",
+            "cd /tmp && {p} web1",
+            "true; {p} web1",
+            "true\n{p} web1",
+            "echo x | {p} web1",
+            "echo $({p} web1)",
+            "echo `{p} web1`",
+            "( {p} web1 )",
+            "{ {p} web1; }",
+            "env -i PATH=/bin {p} web1",
+            "timeout -k 5 30 {p} web1",
+            "nice -n 5 nohup setsid {p} web1",
+            "stdbuf -oL {p} web1",
+            "xargs -n1 {p}",
+            "sudo -u root {p} web1",
+            "sh -c '{p} web1'",
+            "bash -lc \"{p} web1\"",
+            "bash -ec '{p} web1'",
+            "ionice -c 3 sh -c '{p} web1'",
+            "script -qec '{p} web1' /dev/null",
+            "flock /tmp/l -c '{p} web1'",
+            "chroot / {p} web1",
+            "unbuffer {p} web1",
+            "expect -c 'set timeout 5; spawn {p} web1'",
+            "eval '{p} web1'",
+            "find . -name x -exec {p} {} web1: \\;",
+            "for h in a b; do {p} $h; done",
+            "sh <<EOF\n{p} web1\nEOF",
+            "sesa hosts; {p} web1",
+        ];
+        let mut wrong = Vec::new();
+        for (p, tool) in [
+            ("ssh", "ssh_exec"),
+            ("scp", "ssh_copy"),
+            ("sftp", "ssh_copy"),
+            ("sshpass", "ssh_exec"),
+        ] {
+            for f in forms {
+                let c = f.replace("{p}", p);
+                match decide(&bash(&c)) {
+                    Ok(Decision::Deny(r)) if r.contains(tool) && r.contains(&format!("`{p}`")) => {}
+                    other => wrong.push(format!("{c} => {other:?}")),
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     #[test]
     fn allows_the_rest() {
         for c in [

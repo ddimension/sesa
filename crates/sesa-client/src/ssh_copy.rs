@@ -466,7 +466,7 @@ pub async fn ssh_copy(
     scope: &LocalScope,
     req: CopyRequest,
 ) -> Result<CopyOutcome, ExecError> {
-    ssh_copy_with(client, spec, scope, req, SshOptions::default()).await
+    Box::pin(ssh_copy_with(client, spec, scope, req, SshOptions::default())).await
 }
 
 /// [`ssh_copy`] with overrides.
@@ -559,6 +559,120 @@ mod tests {
             "/a/b?", "/a/[x]", "/a/{x,y}", "/a b", "/a\nb", "/a\0b", "/a\tb",
         ] {
             assert!(validate_remote_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    /// Every character with a glob, shell or terminal meaning, at every position of a remote
+    /// path, and every way to climb out of a directory.
+    #[test]
+    fn remote_path_matrix() {
+        let mut accepted = Vec::new();
+        for c in " \t\n\r\0*?[]{}\\\u{7}\u{1b}\u{a0}\u{2028}".chars() {
+            for p in
+                [format!("{c}/var/a"), format!("/var/a{c}b"), format!("/var/{c}"), format!("{c}")]
+            {
+                if validate_remote_path(&p).is_ok() {
+                    accepted.push(p);
+                }
+            }
+        }
+        for p in [
+            "-",
+            "--",
+            "-r",
+            "-oProxyCommand=x",
+            "-S/bin/sh",
+            "~",
+            "~/x",
+            "~root/.ssh/id",
+            "..",
+            "../x",
+            "a/..",
+            "a/../b",
+            "/a/../../etc/shadow",
+            "/..",
+            "",
+        ] {
+            if validate_remote_path(p).is_ok() {
+                accepted.push(p.to_owned());
+            }
+        }
+        assert!(validate_remote_path(&"a".repeat(MAX_PATH + 1)).is_err());
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        // literal for the sftp server: no shell sees these
+        for ok in [
+            "/tmp/a$b", "/a'b", "/a\"b", "/a;b", "/a|b", "/a&b", "/a`b", "/a(b)", "a..b", "/a/...",
+            "/a/~b", "/a/-b",
+        ] {
+            validate_remote_path(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+        }
+    }
+
+    /// Local paths that leave the project, for both directions, with and without `recursive`.
+    #[cfg(unix)]
+    #[test]
+    fn local_confinement_matrix() {
+        let (_d, s) = scope();
+        let out = tempfile::tempdir().unwrap();
+        let outside = sesa_platform::fs::canonicalize(out.path()).unwrap();
+        std::fs::write(outside.join("secret"), "outside-content").unwrap();
+        symlink(outside.join("secret"), s.root.join("link")).unwrap();
+        symlink(&outside, s.root.join("dirlink")).unwrap();
+        symlink(outside.join("new"), s.root.join("dangling")).unwrap();
+        let abs_file = outside.join("secret");
+        let abs_new = outside.join("new2");
+        let escapes = [
+            "..",
+            "../x",
+            "sub/../../x",
+            "./../x",
+            "sub/..",
+            "/etc/passwd",
+            "/etc",
+            "//etc/passwd",
+            "/proc/self/environ",
+            abs_file.to_str().unwrap(),
+            abs_new.to_str().unwrap(),
+            outside.to_str().unwrap(),
+            "link",
+            "./link",
+            "dirlink",
+            "dirlink/secret",
+            "dirlink/new",
+            "dangling",
+            "",
+            "a b",
+            "a\nb",
+            "a\0b",
+            "~/.ssh/id_ed25519",
+        ];
+        let mut accepted = Vec::new();
+        for p in escapes {
+            for d in [Direction::Upload, Direction::Download] {
+                for recursive in [false, true] {
+                    if let Ok(l) = confine_local(&s, p, d, recursive, "/x/secret") {
+                        accepted.push(format!(
+                            "{p:?} {d:?} recursive={recursive} => {}",
+                            l.pass.display()
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "accepted:\n{}", accepted.join("\n"));
+        // nothing was written through a link
+        assert_eq!(std::fs::read_to_string(outside.join("secret")).unwrap(), "outside-content");
+        assert!(!outside.join("new").exists() && !outside.join("new2").exists());
+        // inside the project
+        for (p, d, r) in [
+            ("a.txt", Direction::Upload, false),
+            ("./sub/b.txt", Direction::Upload, false),
+            ("sub", Direction::Upload, true),
+            ("sub/new.txt", Direction::Download, false),
+            ("sub", Direction::Download, false),
+            ("a.txt", Direction::Download, false),
+        ] {
+            assert!(confine_local(&s, p, d, r, "/x/f").is_ok(), "{p} {d:?}");
         }
     }
 

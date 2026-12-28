@@ -85,6 +85,10 @@ fn ordered_tokens(m: &ArgMatches) -> Vec<Tok> {
         ("secret", Tok::Secret),
         ("file", Tok::File),
     ] {
+        // `sesa ssh` has no `--file`: asking clap for an unknown id panics in debug builds
+        if m.try_contains_id(id).is_err() {
+            continue;
+        }
         if let (Some(idx), Some(vals)) = (m.indices_of(id), m.get_many::<String>(id)) {
             v.extend(idx.zip(vals).map(|(i, val)| (i, mk(val.clone()))));
         }
@@ -1040,6 +1044,21 @@ pub struct ApproveArgs {
     /// Approve this request without prompts (needed when there is no terminal); without it
     /// `sesa approve` runs the interactive approver
     pub request_id: Option<String>,
+    /// Instead of approving: choose another login for an ssh request (key = pick an SSH key,
+    /// password = pick a login item, agent = the caller's own ssh-agent, su-password or
+    /// enable-password = pick the item of that password). The request is withdrawn and asked
+    /// again with the new login; `sesa pending --json` shows what a request offers (`repick`)
+    #[arg(
+        long,
+        value_name = "key|password|agent|su-password|enable-password",
+        requires = "request_id",
+        conflicts_with_all = ["item", "group", "map", "duration", "command_pattern", "extend"]
+    )]
+    pub repick: Option<String>,
+    /// With --repick key|password|agent: the jump host whose login is meant (1 = the first hop)
+    /// instead of the destination
+    #[arg(long, value_name = "N", requires = "repick")]
+    pub hop: Option<u8>,
     /// Item for an item-less request (name, UUID or vw:// reference)
     #[arg(long, value_name = "REF", requires = "request_id")]
     pub item: Option<String>,
@@ -2355,8 +2374,29 @@ pub struct SshArgs {
     /// (--item/--map/--grant/...) and --render work as without --su: sesa writes them into a
     /// private remote directory readable only by the ssh user and USER (POSIX ACL, needs
     /// `setfacl` on the host unless USER is root) and removes it afterwards
+    /// --su may be repeated for a chain: `--su root --su postgres` goes to root first and from
+    /// there to postgres (at most 4 steps); sesa nests and quotes the su calls and types each
+    /// password into the prompt of its own step
     #[arg(long, value_name = "USER")]
-    pub su: Option<String>,
+    pub su: Vec<String>,
+    /// Run the commands in the interactive CLI of a network device (router, switch, firewall)
+    /// with the built-in profile PROFILE: cisco-ios (also IOS-XE), cisco-asa, cisco-nxos,
+    /// aruba-os, hp-procurve, huawei-vrp, juniper-junos, mikrotik-routeros, fortios. Every
+    /// argument after `--` is ONE command; sesa types them one by one, each after the prompt
+    /// came back, and runs the enable step of the profile itself with the enable password from
+    /// the vault (custom field `enable_password` of the device's login item, or a login item
+    /// with the user name `enable`). The approval is for
+    /// `ssh-session HOST --profile PROFILE -- CMD1 ; CMD2`. Exit status: 0 when every command
+    /// returned to the prompt, 2 when the enable step failed, 124 on timeout. No secrets,
+    /// --render, --su, --shell or --forward-agent
+    #[arg(long, value_name = "PROFILE", conflicts_with = "su")]
+    pub session: Option<String>,
+    /// Like --session, with your own profile from the JSON file FILE instead of a built-in one
+    /// ({"prompt": "...", "enable": {"command", "password_prompt", "prompt", "failures"},
+    /// "setup": [...], "pager": "...", "exit": [...]}; patterns are matched against the last
+    /// output line). sesa checks it and the approver sees it in full
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["su", "session"])]
+    pub session_template: Option<std::path::PathBuf>,
     /// Render a config file from a template (`{{ NAME }}`, filters `| json|yaml|shell|url`) and
     /// upload it to a private remote directory over the same connection (no second approval);
     /// `{{file:NAME}}` in the command becomes its remote path. Repeatable; needs secrets
@@ -2886,7 +2926,7 @@ mod tests {
         assert_eq!(r.key.as_deref(), Some("deploy key"));
         assert_eq!(r.access.item, ["db"]);
         assert_eq!(r.command, ["systemctl", "status", "nginx"]);
-        assert_eq!(r.su, None);
+        assert_eq!(r.su, Vec::<String>::new());
         // the command is required
         assert!(Cli::try_parse_from(["sesa", "ssh", "web1"]).is_err());
         let c = Cli::try_parse_from([
@@ -2894,8 +2934,31 @@ mod tests {
         ])
         .unwrap();
         let Command::Ssh(r) = c.command else { panic!() };
-        assert_eq!(r.su.as_deref(), Some("root"));
+        assert_eq!(r.su, ["root"]);
         assert_eq!(r.user.as_deref(), Some("deploy"));
+        // a chain: --su repeated, in order; an `--su` after `--` belongs to the command
+        let c = Cli::try_parse_from([
+            "sesa", "ssh", "--su", "root", "--su", "postgres", "db1", "--", "psql", "--su", "x",
+        ])
+        .unwrap();
+        let Command::Ssh(r) = c.command else { panic!() };
+        assert_eq!(r.su, ["root", "postgres"]);
+        assert_eq!(r.command, ["psql", "--su", "x"]);
+        // a device session takes no su
+        assert!(
+            Cli::try_parse_from([
+                "sesa",
+                "ssh",
+                "--session",
+                "cisco-ios",
+                "--su",
+                "root",
+                "sw1",
+                "--",
+                "show version",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

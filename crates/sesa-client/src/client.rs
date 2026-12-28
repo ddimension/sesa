@@ -151,6 +151,8 @@ pub struct SshExecAgent {
     pub su_user: Option<String>,
     /// `ssh-su`: name of the vault login whose password goes into su's prompt.
     pub su_password_item: Option<String>,
+    /// `ssh-su` with a chain: whether sesa has a password for each step after the first.
+    pub su_tail: Vec<bool>,
     /// The jump hosts of the route with their own login (J1), outermost first.
     pub hops: Vec<sesa_ipc::proto::SshExecHop>,
     /// A host key discovery instead of the announced command (J1).
@@ -217,6 +219,8 @@ pub struct SshExecOpenParams {
     pub shell: Option<sesa_ipc::proto::RemoteShell>,
     /// The run hands secrets or files to the remote command.
     pub wraps_secrets: bool,
+    /// `ssh-session` with a template (ADR 0045): the canonical JSON of the profile.
+    pub session_template: Option<String>,
 }
 
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
@@ -1398,6 +1402,7 @@ impl Client {
                 forward_agent: p.forward_agent,
                 shell: p.shell,
                 wraps_secrets: p.wraps_secrets,
+                session_template: p.session_template,
             })
             .await?;
         Ok(match r {
@@ -1413,7 +1418,7 @@ impl Client {
     ///
     /// Fails if the daemon is unreachable or refuses the request.
     pub async fn ssh_exec_password(&self, id: String) -> Result<SecretValue> {
-        match check(self.call(Request::SshExecPassword { id, su: false }).await?)? {
+        match check(self.call(Request::SshExecPassword { id, su: false, step: 0 }).await?)? {
             Response::SshExecPassword { password } => Ok(password),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1426,9 +1431,31 @@ impl Client {
     ///
     /// Fails if the daemon is unreachable or refuses the request.
     pub async fn ssh_exec_su_password(&self, id: String) -> Result<SecretValue> {
-        match check(self.call(Request::SshExecPassword { id, su: true }).await?)? {
+        self.ssh_exec_su_password_step(id, 0).await
+    }
+
+    /// [`Client::ssh_exec_su_password`] for step `step` of a chain of su steps (0 = the first).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is unreachable or refuses the request.
+    pub async fn ssh_exec_su_password_step(&self, id: String, step: u8) -> Result<SecretValue> {
+        match check(self.call(Request::SshExecPassword { id, su: true, step }).await?)? {
             Response::SshExecPassword { password } => Ok(password),
             r => Err(Error::Unexpected(r.type_name())),
+        }
+    }
+
+    /// Whether the approver answered the approval of the announced execution `id` with
+    /// "choose another login" (`decide_repick`); false from daemons that do not know it.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is unreachable.
+    pub async fn ssh_exec_repick(&self, id: String) -> Result<bool> {
+        match self.call(Request::SshExecRepick { id }).await? {
+            Response::SshExecRepick { asked } => Ok(asked),
+            _ => Ok(false),
         }
     }
 
@@ -1452,6 +1479,7 @@ impl Client {
                 askpass_socket,
                 su_user,
                 su_password_item,
+                su_tail,
                 hops,
                 discover,
                 route_hint,
@@ -1474,6 +1502,7 @@ impl Client {
                 askpass_socket,
                 su_user,
                 su_password_item,
+                su_tail,
                 hops,
                 discover,
                 route_hint,
@@ -2246,6 +2275,20 @@ impl Client {
             remote_trust: d.remote_trust,
         })
         .await
+    }
+
+    /// Answers the approval of an ssh execution with "choose another login" (one of the
+    /// request's `repick` entries): the request is withdrawn and asked again after the pick.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is unreachable or the request does not offer the choice.
+    pub async fn decide_repick(
+        &self,
+        request_id: RequestId,
+        repick: sesa_ipc::proto::Repick,
+    ) -> Result<()> {
+        self.call_ok(Request::DecideRepick { request_id, repick }).await
     }
 
     /// Approves a send request with the chosen limits; returns the URL and password for the

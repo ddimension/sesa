@@ -1501,6 +1501,24 @@ fn pick_output() -> Res<OutputMode> {
 /// The "Runs as" line of an `ssh-su` approval string (ADR 0038, S1): empty for other strings.
 fn su_line(command: &str) -> String {
     match sesa_core::model::ssh_su_info(command) {
+        Some(i) if i.chain.len() > 1 => {
+            // a chain: every step with its password source
+            let mut steps = vec![i.ssh_user.as_deref().map_or("ssh user".to_owned(), clean)];
+            steps.extend(i.chain.iter().map(|(u, pw)| {
+                format!(
+                    "{} ({})",
+                    clean(u),
+                    if *pw { "su password from the vault" } else { "no password" }
+                )
+            }));
+            format!(
+                "Runs as:  {} via a chain of {} su steps on {}\nSu chain: {} -> command\n",
+                clean(&i.su_user),
+                i.chain.len(),
+                clean(&i.host),
+                steps.join(" -> ")
+            )
+        }
         Some(i) => format!(
             "Runs as:  {} via su on {}{}; {}\n",
             clean(&i.su_user),
@@ -1514,8 +1532,113 @@ fn su_line(command: &str) -> String {
                 "no su password in the vault"
             }
         ),
-        None => String::new(),
+        // a device session (ADR 0045) has its own lines
+        None => session_lines(command),
     }
+}
+
+/// What a manual choice of an ssh login does, for menus and messages.
+pub fn repick_label(r: sesa_client::proto::Repick) -> String {
+    use sesa_client::proto::RepickWhat as W;
+    let host = r.hop.map_or_else(
+        || "the destination".to_owned(),
+        |h| format!("jump host {}", u16::from(h) + 1),
+    );
+    match r.what {
+        W::Key => format!("pick another SSH key for {host}"),
+        W::Password => format!("pick another password login for {host}"),
+        W::LocalAgent => format!("use the caller's own ssh-agent for {host}"),
+        W::SuPassword => "pick the item with the su password".to_owned(),
+        W::EnablePassword => "pick the item with the enable password".to_owned(),
+    }
+}
+
+/// Parses `--repick WHAT [--hop N]` (`N` counts from 1).
+pub fn parse_repick(what: &str, hop: Option<u8>) -> Result<sesa_client::proto::Repick, String> {
+    use sesa_client::proto::RepickWhat as W;
+    let what = match what {
+        "key" => W::Key,
+        "password" => W::Password,
+        "agent" | "local-agent" | "local_agent" => W::LocalAgent,
+        "su-password" | "su_password" | "su" => W::SuPassword,
+        "enable-password" | "enable_password" | "enable" => W::EnablePassword,
+        other => {
+            return Err(format!(
+                "unknown --repick `{other}`: use key, password, agent, su-password or enable-password"
+            ));
+        }
+    };
+    let hop = match hop {
+        None => None,
+        Some(0) => return Err("--hop counts from 1 (the first jump host)".to_owned()),
+        Some(_) if matches!(what, W::SuPassword | W::EnablePassword) => {
+            return Err("--hop is for key, password and agent".to_owned());
+        }
+        Some(n) => Some(n - 1),
+    };
+    Ok(sesa_client::proto::Repick { what, hop })
+}
+
+/// The line that offers the manual choice of the login in the interactive approver; empty when
+/// the request offers none.
+fn repick_line(p: &PendingApproval) -> String {
+    if p.repick.is_empty() {
+        String::new()
+    } else {
+        "[l] choose another login (SSH key, password login, ssh-agent, su or enable password): the request is asked again with it\n".to_owned()
+    }
+}
+
+/// Asks which login to choose again and withdraws the request for it. False when nothing was
+/// chosen.
+async fn choose_repick(client: &Client, pending: &PendingApproval) -> Res<bool> {
+    let mut labels: Vec<String> = pending.repick.iter().map(|r| repick_label(*r)).collect();
+    labels.push("(back)".to_owned());
+    let chosen = Select::new().with_prompt("Choose again").items(&labels).default(0).interact()?;
+    let Some(repick) = pending.repick.get(chosen) else {
+        return Ok(false);
+    };
+    match client.decide_repick(pending.id, *repick).await {
+        Ok(()) => {
+            println!("-> withdrawn: {}; the request comes back after the choice", labels[chosen]);
+            Ok(true)
+        }
+        Err(err) => {
+            println!("-> not applied: {err}");
+            Ok(false)
+        }
+    }
+}
+
+/// The lines of an `ssh-session` approval string (ADR 0045): profile or template, where the
+/// enable password comes from, and every command on its own numbered line. Empty for other
+/// strings.
+fn session_lines(command: &str) -> String {
+    let Some(i) = sesa_core::model::ssh_session_info(command) else {
+        return String::new();
+    };
+    let mut out = format!(
+        "Session:  CLI of the device {}{} with {}; {}\n",
+        clean(&i.host),
+        i.ssh_user.as_deref().map_or_else(String::new, |u| format!(" (ssh login as {})", clean(u))),
+        match (&i.profile, &i.template) {
+            (Some(p), _) => format!("the built-in profile {}", clean(p)),
+            (None, Some(h)) => format!(
+                "a TEMPLATE written by the agent (sha256 {}; its content is in the context below)",
+                clean(h)
+            ),
+            (None, None) => "an unknown profile".to_owned(),
+        },
+        if i.enable_password {
+            "enable password from the vault"
+        } else {
+            "no enable password from the vault"
+        }
+    );
+    for (n, c) in i.commands.iter().enumerate() {
+        let _ = writeln!(out, "  {:>3}. {}", n + 1, clean(c));
+    }
+    out
 }
 
 /// Suggested patterns for a command line: exact, "this host" (ssh/scp only), or its first word
@@ -1530,7 +1653,7 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     // ssh / scp approvals: everything on this host (ADR 0038)
     v.extend(sesa_core::model::ssh_host_pattern(c));
     // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command.
-    let ssh_like = ["ssh ", "ssh-su ", "scp-up ", "scp-down "].iter().any(|v| c.starts_with(v));
+    let ssh_like = sesa_core::model::is_ssh_command_string(c);
     if let Some((first, _)) = c.split_once(' ')
         && !ssh_like
     {
@@ -1723,7 +1846,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     }
     eprint!("\x07");
     loop {
-        print!("{}", render_request(&p, &st, item.as_ref()));
+        print!("{}{}", render_request(&p, &st, item.as_ref()), repick_line(&p));
         let shown = Instant::now();
         let Some(key) = read_key_debounced(shown) else {
             return Ok(Flow::Quit);
@@ -1782,6 +1905,11 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
                 send(c, DecideParams::deny(p.id)).await;
                 return Ok(Flow::Next);
+            }
+            Key::Char('l' | 'L') if !p.repick.is_empty() => {
+                if choose_repick(c, &p).await? {
+                    return Ok(Flow::Next);
+                }
             }
             Key::Char('v' | 'V')
                 if p.deep_available && p.deep_state != sesa_client::proto::ReviewState::Running =>
@@ -2339,6 +2467,7 @@ mod tests {
             deep_available: false,
             deep_state: sesa_client::proto::ReviewState::default(),
             deep: None,
+            repick: Vec::new(),
         }
     }
 
@@ -3083,6 +3212,69 @@ mod tests {
             pattern_suggestions("ssh-su deploy@web1 --su root systemctl restart x"),
             ["ssh-su deploy@web1 --su root systemctl restart x", "ssh-su deploy@web1 --su root *"]
         );
+    }
+
+    #[test]
+    fn su_line_shows_every_step_of_a_chain() {
+        let id = "0b0e7c64-0000-4000-8000-000000000001";
+        let l = su_line(&format!(
+            "ssh-su technik@db1 --su root --su-password {id} --su postgres psql -l"
+        ));
+        assert_eq!(
+            l,
+            "Runs as:  postgres via a chain of 2 su steps on db1\nSu chain: technik -> root (su password from the vault) -> postgres (no password) -> command\n"
+        );
+        let l = su_line("ssh-su db1 --su root --su postgres psql -l");
+        assert!(l.contains("Su chain: ssh user -> root (no password) -> postgres (no password)"));
+        assert!(!l.contains(id));
+    }
+
+    #[test]
+    fn repick_choices_are_parsed_and_labelled() {
+        use sesa_client::proto::{Repick, RepickWhat as W};
+        for (what, hop, want) in [
+            ("key", None, Repick { what: W::Key, hop: None }),
+            ("password", Some(1), Repick { what: W::Password, hop: Some(0) }),
+            ("agent", Some(3), Repick { what: W::LocalAgent, hop: Some(2) }),
+            ("su-password", None, Repick { what: W::SuPassword, hop: None }),
+            ("enable-password", None, Repick { what: W::EnablePassword, hop: None }),
+        ] {
+            assert_eq!(parse_repick(what, hop), Ok(want), "{what}");
+        }
+        for (what, hop) in [("sudo", None), ("key", Some(0)), ("su-password", Some(1)), ("", None)]
+        {
+            assert!(parse_repick(what, hop).is_err(), "{what} {hop:?}");
+        }
+        assert_eq!(
+            repick_label(Repick { what: W::Password, hop: None }),
+            "pick another password login for the destination"
+        );
+        assert_eq!(
+            repick_label(Repick { what: W::Key, hop: Some(0) }),
+            "pick another SSH key for jump host 1"
+        );
+        let mut p = pending("x");
+        assert_eq!(repick_line(&p), "");
+        p.repick = vec![Repick { what: W::Key, hop: None }];
+        assert!(repick_line(&p).starts_with("[l] choose another login"));
+    }
+
+    #[test]
+    fn session_lines_name_profile_enable_password_and_every_command() {
+        let h = "a".repeat(64);
+        assert_eq!(
+            session_lines(
+                "ssh-session ops@sw1 --profile cisco-ios --enable-password 0b0e7c64-0000-4000-8000-000000000001 -- show version ; show clock"
+            ),
+            "Session:  CLI of the device sw1 (ssh login as ops) with the built-in profile cisco-ios; enable password from the vault\n    1. show version\n    2. show clock\n"
+        );
+        let t = session_lines(&format!("ssh-session sw1 --template {h} -- show version"));
+        assert!(t.contains("TEMPLATE written by the agent") && t.contains(&h), "{t}");
+        assert!(t.contains("no enable password from the vault"), "{t}");
+        assert_eq!(session_lines("ssh sw1 show version"), "");
+        // exact and "this host", never a first-word pattern
+        let c = "ssh-session sw1 --profile cisco-ios -- show version";
+        assert_eq!(pattern_suggestions(c), [c, "ssh-session sw1 --profile cisco-ios -- *"]);
     }
 
     #[test]

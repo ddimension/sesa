@@ -275,6 +275,12 @@ pub(crate) async fn run_as(
                     Request::DecideSend { request_id, .. } => {
                         format!("request=decide_send id={request_id}")
                     }
+                    Request::DecideRepick { request_id, repick } => {
+                        format!(
+                            "request=decide_repick id={request_id} what={}",
+                            repick.what.as_str()
+                        )
+                    }
                     other => format!("request={}", other.type_name()),
                 });
                 inner.audit.record(ev);
@@ -286,6 +292,9 @@ pub(crate) async fn run_as(
                 )),
                 Request::DecideSend { request_id, .. } => {
                     Some((*request_id, ApprovalOutcome::Approved))
+                }
+                Request::DecideRepick { request_id, .. } => {
+                    Some((*request_id, ApprovalOutcome::Denied))
                 }
                 _ => None,
             };

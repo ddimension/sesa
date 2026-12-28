@@ -729,11 +729,18 @@ pub fn ssh_command_forwards_agent(command: &str) -> bool {
             .is_some_and(|p| p.markers.iter().any(|(m, _)| *m == "-A"))
 }
 
-/// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `scp-up `,
-/// `scp-down `).
+/// Characters the host and the user of an ssh target must not contain: a host name, address
+/// or alias never needs them, and a shell, ssh (`%` tokens) or a reader of the approval text
+/// could give them a meaning.
+pub const SSH_TARGET_REFUSED: [char; 10] = ['$', '`', ';', '%', '\'', '"', '|', '&', '<', '>'];
+
+/// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `ssh-session `,
+/// `scp-up `, `scp-down `).
 #[must_use]
 pub fn is_ssh_command_string(command: &str) -> bool {
-    ["ssh ", "ssh-su ", "scp-up ", "scp-down "].iter().any(|v| command.starts_with(v))
+    ["ssh ", "ssh-su ", "ssh-session ", "scp-up ", "scp-down "]
+        .iter()
+        .any(|v| command.starts_with(v))
 }
 
 /// A parsed ssh/scp approval string: verb, login markers, destination token and the rest
@@ -750,7 +757,9 @@ struct SshParts<'a> {
     /// A transfer string (`scp-up` / `scp-down`).
     scp: bool,
     /// `ssh-su` strings: the markers after the destination (`--su USER`, then optionally
-    /// `--su-password ID`); empty for the other verbs.
+    /// `--su-password ID`). `ssh-session` strings: `--profile NAME` or `--template HASH`, then
+    /// optionally `--enable-password ID` (the `--` that follows is not part of `rest`). Empty
+    /// for the other verbs.
     su: Vec<(&'a str, &'a str)>,
 }
 
@@ -758,7 +767,7 @@ struct SshParts<'a> {
 fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
     let (verb, mut rest) = s.split_once(' ')?;
     let scp = match verb {
-        "ssh" | "ssh-su" => false,
+        "ssh" | "ssh-su" | "ssh-session" => false,
         "scp-up" | "scp-down" => true,
         _ => return None,
     };
@@ -766,7 +775,7 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
     loop {
         let (tok, after) = rest.split_once(' ').unwrap_or((rest, ""));
         // `-A`: agent forwarding (F1), a marker without a value
-        if tok == "-A" && !scp {
+        if tok == "-A" && !scp && verb != "ssh-session" {
             markers.push((tok, ""));
             rest = after;
             continue;
@@ -787,19 +796,43 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
         let mut su = Vec::new();
         let mut rest = after;
         if verb == "ssh-su" {
-            // `--su USER [--su-password ID] <command>`: the su user is part of the string.
+            // `--su USER [--su-password ID]` once per step of the chain, then the command:
+            // the su users are part of the string. A command never starts with `--su` or
+            // `--su-password` (the client and the daemon refuse it), so this is unambiguous.
+            let mut steps = 0;
+            while let Some((m, v, r)) = take_marker(rest) {
+                if m != "--su" || steps == SU_CHAIN_MAX {
+                    break;
+                }
+                steps += 1;
+                su.push((m, v));
+                rest = r;
+                if let Some((m, v, r)) = take_marker(rest)
+                    && m == "--su-password"
+                {
+                    su.push((m, v));
+                    rest = r;
+                }
+            }
+            if steps == 0 {
+                return None;
+            }
+        }
+        if verb == "ssh-session" {
+            // `--profile NAME | --template HASH [--enable-password ID] -- <commands>`
             let (m, v, r) = take_marker(rest)?;
-            if m != "--su" {
+            if m != "--profile" && m != "--template" {
                 return None;
             }
             su.push((m, v));
             rest = r;
             if let Some((m, v, r)) = take_marker(rest)
-                && m == "--su-password"
+                && m == "--enable-password"
             {
                 su.push((m, v));
                 rest = r;
             }
+            rest = rest.strip_prefix("-- ")?;
         }
         return Some(SshParts { verb, markers, dest: tok, rest, scp, su });
     }
@@ -862,7 +895,9 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
         return false;
     }
     for ((pm, pv), (cm, cv)) in pp.su.iter().zip(&cp.su) {
-        if pm != cm || !glob_match(pv, cv) {
+        // the template of a device session is bound by its hash: never a glob
+        let same = if *pm == "--template" { pv == cv } else { glob_match(pv, cv) };
+        if pm != cm || !same {
             return false;
         }
     }
@@ -900,6 +935,49 @@ fn jump_match(pattern: &str, value: &str) -> bool {
     })
 }
 
+/// What an `ssh-session` approval string asks for (for approval displays, ADR 0045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshSessionInfo {
+    /// The ssh login user when the string names one.
+    pub ssh_user: Option<String>,
+    /// Destination host.
+    pub host: String,
+    /// Built-in profile name.
+    pub profile: Option<String>,
+    /// SHA-256 of a template the agent wrote.
+    pub template: Option<String>,
+    /// The string names a vault item for the enable password (`--enable-password`).
+    pub enable_password: bool,
+    /// The commands typed into the session, in order.
+    pub commands: Vec<String>,
+}
+
+/// Takes an `ssh-session` approval string apart; `None` for every other string.
+#[must_use]
+pub fn ssh_session_info(command: &str) -> Option<SshSessionInfo> {
+    let command = command.trim();
+    if !command.starts_with("ssh-session ") {
+        return None;
+    }
+    let p = parse_ssh_parts(command)?;
+    let first = p.su.first()?;
+    let (ssh_user, host) = match p.dest.rsplit_once('@') {
+        Some((u, h)) => (Some(u.to_owned()), h),
+        None => (None, p.dest),
+    };
+    Some(SshSessionInfo {
+        ssh_user,
+        host: host.to_owned(),
+        profile: (first.0 == "--profile").then(|| first.1.to_owned()),
+        template: (first.0 == "--template").then(|| first.1.to_owned()),
+        enable_password: p.su.len() > 1,
+        commands: crate::device::split_commands(p.rest),
+    })
+}
+
+/// Most `su` steps of one `ssh-su` execution (`--su root --su postgres ...`).
+pub const SU_CHAIN_MAX: usize = 4;
+
 /// What an `ssh-su` approval string asks for (for approval displays).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshSuInfo {
@@ -907,10 +985,13 @@ pub struct SshSuInfo {
     pub ssh_user: Option<String>,
     /// Destination host.
     pub host: String,
-    /// Target user of `su`.
+    /// The user the command runs as: the target of the last `su` step.
     pub su_user: String,
-    /// The string names a vault login for the su password (`--su-password`).
+    /// The string names a vault login for the su password of any step (`--su-password`).
     pub su_password: bool,
+    /// Every `su` step in order: its target user and whether the string names a vault login
+    /// for its password.
+    pub chain: Vec<(String, bool)>,
     /// Command to run.
     pub command: String,
 }
@@ -923,7 +1004,14 @@ pub fn ssh_su_info(command: &str) -> Option<SshSuInfo> {
         return None;
     }
     let p = parse_ssh_parts(command)?;
-    let su = p.su.first()?;
+    let mut chain: Vec<(String, bool)> = Vec::new();
+    for (m, v) in &p.su {
+        if *m == "--su" {
+            chain.push(((*v).to_owned(), false));
+        } else if let Some(last) = chain.last_mut() {
+            last.1 = true;
+        }
+    }
     let (ssh_user, host) = match p.dest.rsplit_once('@') {
         Some((u, h)) => (Some(u.to_owned()), h),
         None => (None, p.dest),
@@ -931,8 +1019,9 @@ pub fn ssh_su_info(command: &str) -> Option<SshSuInfo> {
     Some(SshSuInfo {
         ssh_user,
         host: host.to_owned(),
-        su_user: su.1.to_owned(),
-        su_password: p.su.len() > 1,
+        su_user: chain.last()?.0.clone(),
+        su_password: chain.iter().any(|(_, pw)| *pw),
+        chain,
         command: p.rest.to_owned(),
     })
 }
@@ -1005,7 +1094,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
     let command = command.trim();
     let (verb, rest) = command.split_once(' ')?;
     let scp = match verb {
-        "ssh" | "ssh-su" => false,
+        "ssh" | "ssh-su" | "ssh-session" => false,
         "scp-up" | "scp-down" => true,
         _ => return None,
     };
@@ -1015,7 +1104,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
     loop {
         let t = toks.next()?;
         match t {
-            "-A" if !scp => kept.push(t.to_owned()),
+            "-A" if !scp && verb != "ssh-session" => kept.push(t.to_owned()),
             "--shell" | "-i" | "--password" | "-J" | "-p" => {
                 kept.push(t.to_owned());
                 kept.push(toks.next()?.to_owned());
@@ -1029,17 +1118,40 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
                     h
                 } else {
                     if verb == "ssh-su" {
-                        // the su user binds too: `--su USER [--su-password ID]`
-                        if toks.next()? != "--su" {
+                        // the su chain binds too: `--su USER [--su-password ID]` per step
+                        let mut steps = 0;
+                        while toks.clone().next() == Some("--su") && steps < SU_CHAIN_MAX {
+                            toks.next();
+                            steps += 1;
+                            su_tail.push("--su".to_owned());
+                            su_tail.push(toks.next()?.to_owned());
+                            if toks.clone().next() == Some("--su-password") {
+                                toks.next();
+                                su_tail.push("--su-password".to_owned());
+                                su_tail.push(toks.next()?.to_owned());
+                            }
+                        }
+                        if steps == 0 {
                             return None;
                         }
-                        su_tail.push("--su".to_owned());
+                    }
+                    if verb == "ssh-session" {
+                        // profile or template and the enable password item bind too
+                        let m = toks.next()?;
+                        if m != "--profile" && m != "--template" {
+                            return None;
+                        }
+                        su_tail.push(m.to_owned());
                         su_tail.push(toks.next()?.to_owned());
-                        if toks.clone().next() == Some("--su-password") {
+                        if toks.clone().next() == Some("--enable-password") {
                             toks.next();
-                            su_tail.push("--su-password".to_owned());
+                            su_tail.push("--enable-password".to_owned());
                             su_tail.push(toks.next()?.to_owned());
                         }
+                        if toks.next()? != "--" {
+                            return None;
+                        }
+                        su_tail.push("--".to_owned());
                     }
                     // a command must follow the host
                     toks.next()?;
@@ -1275,6 +1387,10 @@ pub enum AuditKind {
     /// An `ssh_su_exec` / `sesa ssh --su` run ended (ADR 0038, S1; detail like `ssh_exec` plus
     /// `su_user=<name>` and `su_password=served|none`; never output or values).
     SshSuExec,
+    /// An `ssh_session` / `sesa ssh --session` run ended, or its enable password was released
+    /// (ADR 0045; detail like `ssh_exec` plus `profile=<name>` or `template=<sha256>` and
+    /// `enable_password=served|none`; never output or values).
+    SshSession,
     /// An `ssh_copy` / `sesa scp` transfer ended (ADR 0038, X4; detail: command string with
     /// direction, host, remote and local path, resolved hostname/port/user, key fingerprint or
     /// `local-agent`/`password`, bytes, exit code, duration; never file contents).
@@ -1662,6 +1778,145 @@ mod tests {
     }
 
     #[test]
+    fn ssh_session_strings_bind_profile_template_and_enable_password() {
+        let m = command_pattern_match;
+        let id = "0b0e7c64-0000-4000-8000-000000000001";
+        let h = "a".repeat(64);
+        let c = format!(
+            "ssh-session -i SHA256:A -p 2222 ops@sw1 --profile cisco-ios --enable-password {id} -- show version ; show clock"
+        );
+        assert!(is_ssh_command_string(&c));
+        assert_eq!(
+            ssh_session_info(&c),
+            Some(SshSessionInfo {
+                ssh_user: Some("ops".to_owned()),
+                host: "sw1".to_owned(),
+                profile: Some("cisco-ios".to_owned()),
+                template: None,
+                enable_password: true,
+                commands: vec!["show version".to_owned(), "show clock".to_owned()],
+            })
+        );
+        let t = format!("ssh-session sw1 --template {h} -- show version");
+        let info = ssh_session_info(&t).unwrap();
+        assert_eq!(
+            (info.profile, info.template, info.enable_password),
+            (None, Some(h.clone()), false)
+        );
+        assert_eq!(ssh_session_info("ssh sw1 show version"), None);
+        assert_eq!(ssh_session_info("ssh-session sw1 show version"), None);
+        assert_eq!(ssh_session_info("ssh-session sw1 --profile cisco-ios show version"), None);
+        // exact string
+        assert!(m(&c, &c));
+        // "this host": everything up to `--` binds, the commands are free
+        let pat = ssh_host_pattern(&c).unwrap();
+        assert_eq!(
+            pat,
+            format!(
+                "ssh-session -i SHA256:A -p 2222 ops@sw1 --profile cisco-ios --enable-password {id} -- *"
+            )
+        );
+        let with =
+            |head: &str, tail: &str| format!("ssh-session -i SHA256:A -p 2222 {head} -- {tail}");
+        assert!(m(
+            &pat,
+            &with(&format!("ops@sw1 --profile cisco-ios --enable-password {id}"), "show clock")
+        ));
+        for other in [
+            format!("ops@sw10 --profile cisco-ios --enable-password {id}"),
+            format!("root@sw1 --profile cisco-ios --enable-password {id}"),
+            format!("sw1 --profile cisco-ios --enable-password {id}"),
+            format!("ops@sw1 --profile cisco-asa --enable-password {id}"),
+            format!("ops@sw1 --template {h} --enable-password {id}"),
+            "ops@sw1 --profile cisco-ios".to_owned(),
+            "ops@sw1 --profile cisco-ios --enable-password 0b0e7c64-0000-4000-8000-000000000002"
+                .to_owned(),
+        ] {
+            assert!(!m(&pat, &with(&other, "show clock")), "{other}");
+        }
+        // a template is bound by its hash, never by a glob
+        let tp = ssh_host_pattern(&t).unwrap();
+        assert_eq!(tp, format!("ssh-session sw1 --template {h} -- *"));
+        assert!(m(&tp, &format!("ssh-session sw1 --template {h} -- show clock")));
+        assert!(!m(&tp, &format!("ssh-session sw1 --template {} -- show clock", "b".repeat(64))));
+        assert!(!m("ssh-session sw1 --template * -- *", &t));
+        assert!(m(
+            "ssh-session sw1 --profile cisco-* -- show *",
+            "ssh-session sw1 --profile cisco-ios -- show clock"
+        ));
+        // no blanket pattern, and the other verbs never cover a session
+        for p in ["ssh-session *", "ssh *", "ssh-su *", "ssh sw1 *", "ssh-session sw1 *", "*"] {
+            assert!(!m(p, &c), "{p}");
+            assert!(!m(p, &t), "{p}");
+        }
+        assert!(!m(&pat, "ssh -i SHA256:A -p 2222 ops@sw1 show clock"));
+        assert!(!ssh_command_forwards_agent("ssh-session -A sw1 --profile cisco-ios -- x"));
+        assert!(ssh_host_pattern("ssh-session sw1 --profile cisco-ios --").is_none());
+        assert!(ssh_host_pattern("ssh-session sw1 -- show clock").is_none());
+        assert!(ssh_host_pattern("ssh-session sw* --profile cisco-ios -- show clock").is_none());
+        assert_eq!(ssh_destination(&c), Some(("ops@sw1", Some("2222"))));
+    }
+
+    /// `ssh-su` strings with a chain of su steps: every step and its password marker binds.
+    fn su_chain_strings() {
+        let m = command_pattern_match;
+        let id = "0b0e7c64-0000-4000-8000-000000000001";
+        let chain = "ssh-su technik@db1 --su root --su postgres psql -c 'select 1'";
+        let with_pw = format!(
+            "ssh-su technik@db1 --su root --su-password {id} --su postgres psql -c 'select 1'"
+        );
+        let i = ssh_su_info(&with_pw).unwrap();
+        assert_eq!(i.su_user, "postgres");
+        assert_eq!(i.chain, vec![("root".to_owned(), true), ("postgres".to_owned(), false)]);
+        assert_eq!(i.command, "psql -c 'select 1'");
+        assert_eq!(i.ssh_user.as_deref(), Some("technik"));
+        assert_eq!(ssh_su_info(chain).unwrap().chain.len(), 2);
+        assert!(!ssh_su_info(chain).unwrap().su_password);
+        // the host pattern keeps the whole chain
+        assert_eq!(
+            ssh_host_pattern(&with_pw).unwrap(),
+            format!("ssh-su technik@db1 --su root --su-password {id} --su postgres *")
+        );
+        assert!(m(&ssh_host_pattern(&with_pw).unwrap(), &with_pw));
+        assert!(m(chain, chain));
+        for (pattern, command) in [
+            // a grant for one step never covers a chain, and the other way round
+            ("ssh-su technik@db1 --su root *", chain),
+            ("ssh-su technik@db1 --su postgres *", chain),
+            ("ssh-su technik@db1 --su root --su postgres *", "ssh-su technik@db1 --su root id"),
+            ("ssh-su technik@db1 --su root --su postgres *", "ssh-su technik@db1 --su postgres id"),
+            // order, another user, one step more
+            ("ssh-su technik@db1 --su postgres --su root *", chain),
+            ("ssh-su technik@db1 --su root --su mysql *", chain),
+            (
+                "ssh-su technik@db1 --su root --su postgres *",
+                "ssh-su technik@db1 --su root --su postgres --su admin id",
+            ),
+            // the password marker of a step binds: none, another step, another item
+            ("ssh-su technik@db1 --su root --su postgres *", with_pw.as_str()),
+            (
+                "ssh-su technik@db1 --su root --su postgres --su-password 0b0e7c64-0000-4000-8000-000000000001 *",
+                with_pw.as_str(),
+            ),
+            (
+                "ssh-su technik@db1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000002 --su postgres *",
+                with_pw.as_str(),
+            ),
+            // `*` for a user never takes two steps
+            ("ssh-su technik@db1 --su * psql *", chain),
+        ] {
+            assert!(!m(pattern, command), "{pattern} must not cover {command}");
+        }
+        assert!(m("ssh-su technik@db1 --su root --su postgres *", chain));
+        assert!(m("ssh-su technik@db1 --su root --su * psql *", chain));
+        // at most SU_CHAIN_MAX steps are markers; a fifth `--su` is the command of the fourth
+        let five = "ssh-su h --su a --su b --su c --su d --su e id";
+        let i = ssh_su_info(five).unwrap();
+        assert_eq!(i.chain.len(), SU_CHAIN_MAX);
+        assert_eq!(i.command, "--su e id");
+    }
+
+    #[test]
     fn ssh_su_strings_are_token_aware_and_separate_from_ssh() {
         let m = command_pattern_match;
         assert!(is_ssh_command_string("ssh-su web1 --su root id"));
@@ -1710,10 +1965,12 @@ mod tests {
                 host: "web1".into(),
                 su_user: "root".into(),
                 su_password: true,
+                chain: vec![("root".into(), true)],
                 command: "ls -l".into()
             })
         );
         assert_eq!(ssh_su_info("ssh web1 --su root id"), None);
+        su_chain_strings();
         assert_eq!(ssh_su_info("ssh-su web1 id"), None);
         assert!(!m("ssh web1 --su root *", "ssh-su web1 --su root id"));
         // `ssh-su *` covers all ssh-su strings

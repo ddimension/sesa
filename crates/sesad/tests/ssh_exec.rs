@@ -142,6 +142,7 @@ async fn open(agent: &mut Client, key: Option<&str>, command: &str) -> Response 
             forward_agent: false,
             shell: None,
             wraps_secrets: false,
+            session_template: None,
         })
         .await
 }
@@ -372,6 +373,7 @@ async fn bad_requests_are_refused() {
                 forward_agent: false,
                 shell: None,
                 wraps_secrets: false,
+                session_template: None,
             })
             .await;
         assert!(matches!(r, Response::Error { .. }), "{bad_name:?}: {r:?}");
@@ -393,6 +395,7 @@ async fn bad_requests_are_refused() {
             forward_agent: false,
             shell: None,
             wraps_secrets: false,
+            session_template: None,
         })
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
@@ -417,6 +420,7 @@ async fn open_fwd(agent: &mut Client, key: Option<&str>, command: &str, forward:
             forward_agent: forward,
             shell: None,
             wraps_secrets: false,
+            session_template: None,
         })
         .await
 }
@@ -649,6 +653,7 @@ async fn forwarding_is_refused_outside_the_allowlist_and_cannot_be_claimed() {
             forward_agent: true,
             shell: None,
             wraps_secrets: false,
+            session_template: None,
         })
         .await;
     let Response::Error { code, message } = &r else { panic!("{r:?}") };

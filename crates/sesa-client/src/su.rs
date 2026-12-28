@@ -15,6 +15,12 @@
 //! - **masking.** The password is part of the masker (the remote tty does not echo it, but
 //!   nothing relies on that); `\r\n` of the pseudo terminal becomes `\n`.
 //!
+//! - **chains.** `--su root --su postgres` nests the su calls ([`remote_command_chain`]). The
+//!   shell of every step but the last prints its own marker line ([`step_marker`]) before it
+//!   starts the next `su`, so sesa knows whose prompt it sees: a prompt is answered with the
+//!   password of the step it belongs to, in chain order, at most once per step; a second
+//!   prompt of the same step stops the run. All marker lines are removed.
+//!
 //! The password never appears in argv, environment, files or logs. This module is pure apart
 //! from [`drive`], which moves bytes between ssh's pipes.
 
@@ -68,6 +74,13 @@ pub fn validate_su_user(u: &str) -> Result<(), String> {
     }
 }
 
+/// The line the shell of step `step` (0 = the first su user) prints before it starts the next
+/// `su` of a chain; `marker` is the line of the last step.
+#[must_use]
+pub fn step_marker(marker: &str, step: usize) -> String {
+    format!("{marker}-STEP-{step}")
+}
+
 /// Absolute paths tried for `su` on the remote host (never a `PATH` lookup, so a function,
 /// alias or wrapper `su` of the ssh account is not run).
 pub const SU_PATHS: &[&str] = &["/bin/su", "/usr/bin/su"];
@@ -89,9 +102,78 @@ pub fn remote_command_with(
     command: &str,
     marker: &str,
 ) -> String {
-    let inner =
-        format!("printf '%s\\n' {}; exec sh -c {}", shell_quote(marker), shell_quote(command));
-    let arg = format!("sh -c {}", shell_quote(&inner));
+    remote_command_chain_with(su_paths, &[su_user], command, marker)
+}
+
+/// The remote command line of a chain of su steps (`users` in order, the command runs as the
+/// last one): every step is the launcher of [`remote_command`], nested. The shell of step `k`
+/// prints [`step_marker`]`(marker, k)` and then starts the launcher of step `k + 1`; the last
+/// one prints `marker` and runs the command. One user gives exactly [`remote_command`].
+///
+/// Quoting a launcher inside a launcher would multiply every quote by 16 per step (a four
+/// step chain would not fit into a command line), so in a chain the next thing a shell runs
+/// (the command, or the launcher of the next step) travels as the format string of `printf`
+/// with octal escapes ([`printf_encode`]): it has no quote characters, and every step adds
+/// only a few bytes per special character. The marker of a chain is printed with `echo`, so
+/// it must be a plain word (as [`new_marker`] makes it).
+#[must_use]
+pub fn remote_command_chain(users: &[&str], command: &str, marker: &str) -> String {
+    remote_command_chain_with(SU_PATHS, users, command, marker)
+}
+
+/// [`remote_command_chain`] with other `su` candidates (tests).
+#[must_use]
+pub fn remote_command_chain_with(
+    su_paths: &[&str],
+    users: &[&str],
+    command: &str,
+    marker: &str,
+) -> String {
+    if let [user] = users {
+        // a single su: marker, then the command
+        let inner =
+            format!("printf '%s\\n' {}; exec sh -c {}", shell_quote(marker), shell_quote(command));
+        return launcher(su_paths, user, &inner);
+    }
+    // A chain, built from the last step outwards. What the shell of every user runs is its
+    // marker line and then the next thing, carried as a printf format: this text has no
+    // single quote, so the two layers of quoting around it add nothing.
+    let mut next = format!("sh -c {}", shell_quote(command));
+    for (k, user) in users.iter().enumerate().rev() {
+        let line = if k + 1 == users.len() { marker.to_owned() } else { step_marker(marker, k) };
+        let inner = format!(
+            "echo {line}; eval \"$(printf \"{}\")\"",
+            printf_encode(&format!("exec {next}"))
+        );
+        next = launcher(su_paths, user, &inner);
+    }
+    next
+}
+
+/// Longest remote command line of an su run in bytes: one argument of a process holds at most
+/// 128 KiB on Linux, and the line is one argument of the remote login shell.
+pub const MAX_REMOTE_COMMAND: usize = 96 * 1024;
+
+/// `text` as a `printf` format string inside double quotes: letters, digits, spaces and a few
+/// plain punctuation characters stay, every other byte becomes a three-digit octal escape. The
+/// result has no quote, `$`, backquote or `%`, and its only backslashes start an escape.
+fn printf_encode(text: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(text.len() * 2);
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b' ' | b'/' | b'_' | b'.' | b'-' | b'=' | b':')
+        {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "\\{b:03o}");
+        }
+    }
+    out
+}
+
+/// `/bin/sh -c '<find su>' sesa-su USER 'sh -c <inner>'`: one su step.
+fn launcher(su_paths: &[&str], su_user: &str, inner: &str) -> String {
+    let arg = format!("sh -c {}", shell_quote(inner));
     let script = format!(
         "for s in {}; do [ -x \"$s\" ] || continue; \
 if [ -x /usr/bin/env ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin \"$s\" - \"$1\" -c \"$2\"; fi; \
@@ -152,6 +234,8 @@ pub struct Step {
     pub emit: Vec<u8>,
     /// Write the password and a newline to ssh's stdin now.
     pub send_password: bool,
+    /// The su step (0 = the first) that `send_password` or `fail` is about.
+    pub step: usize,
     /// Stop the run.
     pub fail: Option<Failure>,
 }
@@ -161,6 +245,13 @@ pub struct Step {
 pub struct Filter {
     /// Line that ends the password phase.
     marker: Vec<u8>,
+    /// The line that ends the password phase of every step before the last, in order
+    /// ([`step_marker`]); empty for a single su.
+    steps: Vec<Vec<u8>>,
+    /// Whether a password is available for each step after the first.
+    tail_answers: Vec<bool>,
+    /// The su step whose prompt can come now (0 = the first).
+    cur: usize,
     /// The marker was seen.
     ready: bool,
     /// The password is typed only once.
@@ -175,8 +266,19 @@ impl Filter {
     /// Filter waiting for `marker`.
     #[must_use]
     pub fn new(marker: &str) -> Self {
+        Self::chain(marker, &[])
+    }
+
+    /// Filter for a chain of su steps: `tail_answers` says for every step after the first
+    /// whether a password is available for it (the first step's answer comes with
+    /// [`Filter::feed`]).
+    #[must_use]
+    pub fn chain(marker: &str, tail_answers: &[bool]) -> Self {
         Self {
             marker: marker.as_bytes().to_vec(),
+            steps: (0..tail_answers.len()).map(|k| step_marker(marker, k).into_bytes()).collect(),
+            tail_answers: tail_answers.to_vec(),
+            cur: 0,
             ready: false,
             password_sent: false,
             cr: false,
@@ -209,7 +311,8 @@ impl Filter {
         out
     }
 
-    /// Takes the next chunk of the merged remote output. `can_answer`: a password is available.
+    /// Takes the next chunk of the merged remote output. `can_answer`: a password is available
+    /// for the first su step.
     pub fn feed(&mut self, data: &[u8], can_answer: bool) -> Step {
         let norm = self.normalize(data);
         let mut step = Step::default();
@@ -233,6 +336,19 @@ impl Filter {
                 step.emit.append(&mut self.line);
                 return step;
             }
+            // a chain: the shell of this step is up and starts the next su
+            if let Some(m) = self.steps.get(self.cur)
+                && text.ends_with(m.as_slice())
+            {
+                let before = &text[..text.len() - m.len()];
+                if !before.iter().all(u8::is_ascii_whitespace) {
+                    step.emit.extend_from_slice(before);
+                    step.emit.push(b'\n');
+                }
+                self.cur += 1;
+                self.password_sent = false;
+                continue;
+            }
             // the empty line su leaves after a hidden password is not output
             if self.password_sent && text.is_empty() {
                 continue;
@@ -241,6 +357,11 @@ impl Filter {
         }
         if is_password_prompt(&self.line) {
             self.line.clear();
+            step.step = self.cur;
+            let can_answer = match self.cur {
+                0 => can_answer,
+                k => self.tail_answers.get(k - 1).copied().unwrap_or(false),
+            };
             if self.password_sent {
                 step.fail = Some(Failure::Rejected);
             } else if can_answer {
@@ -272,8 +393,10 @@ impl Filter {
 pub struct Driven {
     /// Why the run was stopped.
     pub failure: Option<Failure>,
-    /// The password was written (once).
+    /// A password was written (each at most once).
     pub password_sent: bool,
+    /// The su step (0 = the first) that `failure` is about.
+    pub step: usize,
 }
 
 /// Moves the merged output of ssh through the [`Filter`] into `sink`, answers the password
@@ -284,11 +407,10 @@ pub struct Driven {
 /// # Errors
 ///
 /// Fails if reading the output or writing to the sink fails.
-#[expect(clippy::similar_names, reason = "names follow the domain terms")]
 pub async fn drive<R, W, I>(
-    mut out: R,
-    mut stdin: I,
-    mut sink: W,
+    out: R,
+    stdin: I,
+    sink: W,
     marker: &str,
     password: Option<&str>,
     stop: impl Fn(),
@@ -298,7 +420,33 @@ where
     W: AsyncWrite + Unpin,
     I: AsyncWrite + Unpin,
 {
-    let mut filter = Filter::new(marker);
+    drive_chain(out, stdin, sink, marker, &[password], stop).await
+}
+
+/// [`drive`] for a chain of su steps: `passwords` has one entry per step, in chain order
+/// (`None`: that step must not ask). Each password is typed only into the prompt of its own
+/// step, at most once.
+///
+/// # Errors
+///
+/// Fails if reading the output or writing to the sink fails.
+#[expect(clippy::similar_names, reason = "names follow the domain terms")]
+pub async fn drive_chain<R, W, I>(
+    mut out: R,
+    mut stdin: I,
+    mut sink: W,
+    marker: &str,
+    passwords: &[Option<&str>],
+    stop: impl Fn(),
+) -> std::io::Result<Driven>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    I: AsyncWrite + Unpin,
+{
+    let tail: Vec<bool> = passwords.iter().skip(1).map(Option::is_some).collect();
+    let first = passwords.first().copied().flatten();
+    let mut filter = Filter::chain(marker, &tail);
     let mut buf = vec![0u8; 16 * 1024];
     let mut driven = Driven::default();
     let mut eot_sent = false;
@@ -307,7 +455,7 @@ where
         if n == 0 {
             break;
         }
-        let step = filter.feed(&buf[..n], password.is_some());
+        let step = filter.feed(&buf[..n], first.is_some());
         if filter.ready() && !eot_sent {
             // The pty is the command's stdin and nothing is ever typed into it: one ^D (EOT)
             // gives a command that reads stdin an end of file instead of a hang.
@@ -319,7 +467,7 @@ where
             sink.write_all(&step.emit).await?;
         }
         if step.send_password
-            && let Some(pw) = password
+            && let Some(pw) = passwords.get(step.step).copied().flatten()
         {
             let mut line = Zeroizing::new(Vec::with_capacity(pw.len() + 1));
             line.extend_from_slice(pw.as_bytes());
@@ -331,6 +479,7 @@ where
         }
         if let Some(f) = step.fail {
             driven.failure = Some(f);
+            driven.step = step.step;
             stop();
             break;
         }
@@ -497,6 +646,163 @@ mod tests {
         assert!(out.status.success());
     }
 
+    /// A chain through a real `sh` with a fake `su` that records its target user and
+    /// evaluates its `-c` argument: every layer of quoting survives, the step markers come in
+    /// chain order and the command runs last.
+    #[test]
+    fn a_chain_nests_the_su_calls_and_quotes_every_layer() {
+        let dir = std::env::temp_dir().join(format!("sesa-su-chain-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let su = dir.join("su");
+        std::fs::write(&su, "#!/bin/sh\necho \"su:$2\"\nshift 3\nexec sh -c \"$1\"\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&su, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let fake = su.display().to_string();
+        let command = "echo 'a b'; echo \"it's $((1+2))\" 'x  y' \\$HOME \"\\\"q\\\"\" 'ü %s'";
+        let run = |users: &[&str]| {
+            let c = remote_command_chain_with(&[&fake], users, command, "SESA-SU-READY-x");
+            assert!(c.starts_with("/bin/sh -c "), "{c}");
+            let out = std::process::Command::new("sh").arg("-c").arg(&c).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let tail = "SESA-SU-READY-x\na b\nit's 3 x  y $HOME \"q\" ü %s\n";
+        assert_eq!(run(&["root"]), format!("su:root\n{tail}"));
+        assert_eq!(
+            run(&["root", "postgres"]),
+            format!("su:root\nSESA-SU-READY-x-STEP-0\nsu:postgres\n{tail}")
+        );
+        assert_eq!(
+            run(&["a", "b", "c", "d"]),
+            format!(
+                "su:a\nSESA-SU-READY-x-STEP-0\nsu:b\nSESA-SU-READY-x-STEP-1\nsu:c\nSESA-SU-READY-x-STEP-2\nsu:d\n{tail}"
+            )
+        );
+        // the line grows by a small factor per step, not by 16 per quote
+        let one = remote_command_chain_with(&[&fake], &["a"], command, "M").len();
+        let four = remote_command_chain_with(&[&fake], &["a", "b", "c", "d"], command, "M").len();
+        assert!(four < one * 40 && four < 64 * 1024, "{one} -> {four}");
+        let long = "x'y ".repeat(1000);
+        let four = remote_command_chain(&["a", "b", "c", "d"], &long, "M").len();
+        assert!(four < MAX_REMOTE_COMMAND, "{four}");
+        // the encoding leaves nothing a shell or printf would interpret
+        let e = printf_encode("a'b\"c$d`e%f\\g\nh ü/_.-=:");
+        assert_eq!(e, "a\\047b\\042c\\044d\\140e\\045f\\134g\\012h \\303\\274/_.-=:");
+        let _ = std::fs::remove_dir_all(&dir);
+        // one user is exactly the single form
+        assert_eq!(remote_command_chain(&["root"], "id", "M"), remote_command("root", "id", "M"));
+    }
+
+    /// Feeds `chunks` to a chain filter; returns the output, the steps whose password was
+    /// asked for (in order) and the failure with its step.
+    fn chain(
+        chunks: &[&[u8]],
+        first: bool,
+        tail: &[bool],
+    ) -> (String, Vec<usize>, Option<(Failure, usize)>) {
+        let mut f = Filter::chain(M, tail);
+        let (mut out, mut sent, mut fail) = (Vec::new(), Vec::new(), None);
+        for c in chunks {
+            let s = f.feed(c, first);
+            out.extend(s.emit);
+            if s.send_password {
+                sent.push(s.step);
+            }
+            if let Some(x) = s.fail {
+                fail = fail.or(Some((x, s.step)));
+                break;
+            }
+        }
+        out.extend(f.finish());
+        (String::from_utf8_lossy(&out).into_owned(), sent, fail)
+    }
+
+    #[test]
+    fn a_chain_answers_each_prompt_with_the_password_of_its_own_step() {
+        let s0: &[u8] = b"SESA-SU-READY-0123-STEP-0\r\n";
+        let ready: &[u8] = b"SESA-SU-READY-0123\r\nout\r\n";
+        // root needs a password, postgres (from root) none
+        let (out, sent, fail) = chain(&[b"Password: ", b"\r\n", s0, ready], true, &[false]);
+        assert_eq!((out.as_str(), sent, fail), ("out\n", vec![0], None));
+        // both steps ask: each is answered once, in order
+        let (out, sent, fail) =
+            chain(&[b"Password: ", b"\r\n", s0, b"Password: ", b"\r\n", ready], true, &[true]);
+        assert_eq!((out.as_str(), sent, fail), ("out\n", vec![0, 1], None));
+        // only the second step asks (the first user needs none)
+        let (_, sent, fail) = chain(&[s0, b"Password: ", b"\r\n", ready], false, &[true]);
+        assert_eq!((sent, fail), (vec![1], None));
+        // the marker and the next prompt in one chunk
+        let (_, sent, fail) = chain(
+            &[b"Password: ", b"\r\nSESA-SU-READY-0123-STEP-0\r\nPassword: ", b"\r\n", ready],
+            true,
+            &[true],
+        );
+        assert_eq!((sent, fail), (vec![0, 1], None));
+    }
+
+    #[test]
+    fn a_chain_stops_at_an_unexpected_prompt() {
+        let s0: &[u8] = b"SESA-SU-READY-0123-STEP-0\r\n";
+        // a second prompt of the first step: its password was wrong; the password of the
+        // second step is never typed into it
+        let (_, sent, fail) = chain(&[b"Password: ", b"\r\nPassword: "], true, &[true]);
+        assert_eq!((sent, fail), (vec![0], Some((Failure::Rejected, 0))));
+        // the second step asks and has no password
+        let (_, sent, fail) = chain(&[b"Password: ", b"\r\n", s0, b"Password: "], true, &[false]);
+        assert_eq!((sent, fail), (vec![0], Some((Failure::NoPassword, 1))));
+        // the second step rejects its password
+        let (_, sent, fail) = chain(&[s0, b"Password: ", b"\r\nPassword: "], false, &[true]);
+        assert_eq!((sent, fail), (vec![1], Some((Failure::Rejected, 1))));
+        // a step marker out of order is output, not a step: the password of step 2 is not
+        // typed while step 1 has not started
+        let (out, sent, fail) =
+            chain(&[b"SESA-SU-READY-0123-STEP-1\r\n", b"Password: "], false, &[false, true]);
+        assert!(out.contains("STEP-1"), "{out}");
+        assert_eq!((sent, fail), (vec![], Some((Failure::NoPassword, 0))));
+        // after the last marker nothing is answered
+        let (out, sent, fail) =
+            chain(&[s0, b"SESA-SU-READY-0123\r\n", b"Password: "], true, &[true]);
+        assert_eq!((out.as_str(), sent, fail), ("Password: ", vec![], None));
+    }
+
+    #[tokio::test]
+    async fn drive_chain_types_each_password_into_its_own_prompt() {
+        let (mut ssh_out_w, ssh_out_r) = tokio::io::duplex(1024);
+        let (stdin_w, mut stdin_r) = tokio::io::duplex(1024);
+        let (sink_w, mut sink_r) = tokio::io::duplex(1024);
+        let h = tokio::spawn(async move {
+            drive_chain(
+                ssh_out_r,
+                stdin_w,
+                sink_w,
+                M,
+                &[Some("dummy-root-pw"), None, Some("dummy-db-pw")],
+                || {},
+            )
+            .await
+        });
+        ssh_out_w.write_all(b"Password: ").await.unwrap();
+        let mut got = vec![0u8; 14];
+        stdin_r.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, b"dummy-root-pw\n");
+        ssh_out_w
+            .write_all(b"\r\nSESA-SU-READY-0123-STEP-0\r\nSESA-SU-READY-0123-STEP-1\r\nPasswort: ")
+            .await
+            .unwrap();
+        let mut got = vec![0u8; 12];
+        stdin_r.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, b"dummy-db-pw\n");
+        ssh_out_w.write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n").await.unwrap();
+        drop(ssh_out_w);
+        let d = h.await.unwrap().unwrap();
+        assert_eq!(d, Driven { failure: None, password_sent: true, step: 0 });
+        let mut out = String::new();
+        sink_r.read_to_string(&mut out).await.unwrap();
+        assert_eq!(out, "ok\n");
+    }
+
     #[test]
     fn su_user_validation() {
         for ok in ["root", "www-data", "a.b_c", "svc+x"] {
@@ -504,6 +810,20 @@ mod tests {
         }
         for bad in ["", "-x", "a b", "a;b", "a'b", "a@b", "$(x)", "a\nb", &"a".repeat(65)] {
             assert!(validate_su_user(bad).is_err(), "{bad:?}");
+        }
+        // the name ends up in `su - <name> -c ...` on a remote shell: every character with a
+        // meaning for a shell, for su's option parser or for a terminal, at every position
+        let mut accepted = Vec::new();
+        for c in " \t\n\r\0;|&$`'\"\\<>(){}[]*?!#~=%:,/@^\u{7}\u{1b}\u{a0}\u{e4}\u{2028}".chars() {
+            for name in [format!("{c}root"), format!("ro{c}ot"), format!("root{c}")] {
+                if validate_su_user(&name).is_ok() {
+                    accepted.push(name);
+                }
+            }
+        }
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        for option in ["-", "--", "-c", "-l", "--login", "-s/bin/sh", "--shell=/bin/sh", "-root"] {
+            assert!(validate_su_user(option).is_err(), "{option}");
         }
     }
 
@@ -521,7 +841,7 @@ mod tests {
         ssh_out_w.write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n").await.unwrap();
         drop(ssh_out_w);
         let d = h.await.unwrap().unwrap();
-        assert_eq!(d, Driven { failure: None, password_sent: true });
+        assert_eq!(d, Driven { failure: None, password_sent: true, step: 0 });
         let mut out = String::new();
         sink_r.read_to_string(&mut out).await.unwrap();
         assert_eq!(out, "ok\n");

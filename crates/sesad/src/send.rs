@@ -382,6 +382,7 @@ impl Inner {
             deep_available: false,
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: Vec::new(),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);

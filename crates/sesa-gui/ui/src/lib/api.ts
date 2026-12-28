@@ -62,6 +62,7 @@ import type {
   HubTargets,
   HubAttachPlan,
   HubAttachResult,
+  Repick,
 } from './types';
 
 export type Unsubscribe = () => void;
@@ -99,6 +100,8 @@ export interface Api {
   decide(input: DecideInput, confirmReveal?: boolean): Promise<void>;
   /** Starts the deep model review of an open request; the result arrives with the request update (R3). */
   reviewDeep(requestId: string): Promise<void>;
+  /** Answers the approval of an ssh execution with "choose another login" (one of its `repick` entries): it is withdrawn and comes back after the choice. */
+  decideRepick(requestId: string, repick: Repick): Promise<void>;
   /** Approves a send request with the chosen limits and creates the Send (P2.12); the result holds URL and password. */
   decideSend(requestId: string, input: SendDecisionInput): Promise<SendResult>;
   /** Sends created through sesa (metadata only), newest first. */

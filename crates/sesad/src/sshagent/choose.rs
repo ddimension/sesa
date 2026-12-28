@@ -33,6 +33,9 @@ pub(super) struct Choice {
     /// Why nothing matched although the typed label would have (ssh-config alias): shown to the
     /// approver.
     pub hint: Option<String>,
+    /// The approver chose this login by hand (`decide_repick`): it is used alone and replaces
+    /// the remembered login of the host once it works.
+    pub manual: bool,
 }
 
 /// A choice the approver has to make.
@@ -43,6 +46,25 @@ pub(super) struct PickRequest {
     pub candidates: Vec<(AccountId, Uuid)>,
     /// Why the daemon cannot decide (shown to the approver).
     pub why: String,
+    /// The approver asked for this pick (`decide_repick`): the picked item is used alone.
+    pub manual: bool,
+}
+
+/// Result of the su password choice of an `ssh-su` execution.
+pub(super) enum SuChoice {
+    /// Decided: the login item, or `None` for a run without su user.
+    Login(Option<Arc<PwLogin>>),
+    /// The approver has to pick.
+    Pick(PickRequest),
+}
+
+/// Result of the enable password choice of an `ssh-session` execution (ADR 0045).
+pub(super) enum EnableChoice {
+    /// Decided: the login item and the field that holds the enable password, or `None` when
+    /// the vault has no login for the host.
+    Login(Option<(Arc<PwLogin>, FieldSelector)>),
+    /// The approver has to pick.
+    Pick(PickRequest),
 }
 
 /// Result of the choice.
@@ -95,10 +117,16 @@ impl Inner {
                 .map(|i| Arc::new(VaultKey::of(i)))
         };
 
+        // ---- the approver's own choice (`decide_repick`) comes before everything sesa
+        // remembers or finds, and is used alone
+        if let Some(c) = self.manual_choice(agent_id, d, &vault_key).await? {
+            return Ok(c);
+        }
+
         // ---- key
         let mut key: Option<Arc<VaultKey>> = None;
         let mut local = false;
-        if let Some((a, i)) = self.ssh.take_pick(agent_id, d.hostname, d.port, LoginKind::Key) {
+        if let Some((a, i, _)) = self.ssh.take_pick(agent_id, d.hostname, d.port, LoginKind::Key) {
             key = vault_key(&a, i);
         }
         if key.is_none()
@@ -138,6 +166,7 @@ impl Inner {
                 1 => key = vault_key(&matches[0].0, matches[0].1),
                 n => {
                     return Ok(Chosen::Pick(PickRequest {
+                        manual: false,
                         kind: LoginKind::Key,
                         candidates: matches,
                         why: format!(
@@ -151,7 +180,7 @@ impl Inner {
         // ---- password
         let mut password: Option<Arc<PwLogin>> = None;
         if d.delivery.is_some() {
-            if let Some((a, i)) =
+            if let Some((a, i, _)) =
                 self.ssh.take_pick(agent_id, d.hostname, d.port, LoginKind::Password)
             {
                 password = self.pw_login(&a, i).await;
@@ -162,9 +191,15 @@ impl Inner {
                 && let Ok((account, _, summary, _)) = self.resolve_item(want).await
                 && summary.kind == ItemKind::Login
             {
-                // a remembered login does not override the user the agent asked for
+                // a remembered login does not override the user the agent asked for, unless it
+                // is the login that worked for exactly this ssh user before (the approver
+                // chose an item of another user for it, `decide_repick`)
+                let worked_for = d.record.as_ref().and_then(|r| r.user.as_deref());
                 password = self.pw_login(&account, summary.id).await.filter(|p| {
-                    d.announced.user.as_deref().is_none_or(|u| p.username.as_deref() == Some(u))
+                    d.announced
+                        .user
+                        .as_deref()
+                        .is_none_or(|u| p.username.as_deref() == Some(u) || worked_for == Some(u))
                 });
             }
             if password.is_none() {
@@ -174,6 +209,7 @@ impl Inner {
                     1 => password = self.pw_login(&hits[0].0, hits[0].1).await,
                     n => {
                         return Ok(Chosen::Pick(PickRequest {
+                            manual: false,
                             kind: LoginKind::Password,
                             candidates: hits,
                             why: format!(
@@ -208,6 +244,7 @@ impl Inner {
                 local = true;
             } else if !key_ids.is_empty() {
                 return Ok(Chosen::Pick(PickRequest {
+                    manual: false,
                     kind: LoginKind::Key,
                     candidates: key_ids,
                     why: {
@@ -250,7 +287,87 @@ impl Inner {
         } else {
             None
         };
-        Ok(Chosen::Done(Choice { key, password, local_agent: local, hint }))
+        Ok(Chosen::Done(Choice { key, password, local_agent: local, hint, manual: false }))
+    }
+
+    /// The login the approver chose by hand for this agent and destination (`decide_repick`):
+    /// a pick to ask for, the picked key or password login, or the caller's ssh-agent. `None`
+    /// when nothing was asked for. A manual choice is used alone: nothing sesa remembers or
+    /// finds is added to it.
+    async fn manual_choice(
+        &self,
+        agent_id: AgentId,
+        d: &Dest<'_>,
+        vault_key: &impl Fn(&AccountId, Uuid) -> Option<Arc<VaultKey>>,
+    ) -> Result<Option<Chosen>, Response> {
+        use sesa_ipc::proto::RepickWhat;
+        let done = |key, password, local_agent| {
+            Some(Chosen::Done(Choice { key, password, local_agent, hint: None, manual: true }))
+        };
+        let forced = self.ssh.take_force(
+            agent_id,
+            d.hostname,
+            d.port,
+            &[RepickWhat::Key, RepickWhat::Password, RepickWhat::LocalAgent],
+        );
+        match forced {
+            Some(RepickWhat::LocalAgent) if d.local_ok => return Ok(done(None, None, true)),
+            Some(RepickWhat::LocalAgent) => {
+                return Err(err(
+                    ErrorCode::Unavailable,
+                    "the approver chose the caller's ssh-agent, but none is available (no SSH_AUTH_SOCK, or `[ssh_exec] local_agent` is off)",
+                ));
+            }
+            Some(RepickWhat::Password) if d.delivery.is_none() => {
+                return Err(err(
+                    ErrorCode::Unavailable,
+                    "the approver chose a password login, but this client cannot hand a password to ssh",
+                ));
+            }
+            Some(what @ (RepickWhat::Key | RepickWhat::Password)) => {
+                let key = what == RepickWhat::Key;
+                let named = d.announced.user.as_deref().map_or_else(String::new, |u| {
+                    format!(
+                        " The agent named the ssh user `{u}`: it stays the ssh user, the picked item only supplies the {}.",
+                        if key { "key" } else { "password" }
+                    )
+                });
+                return Ok(Some(Chosen::Pick(PickRequest {
+                    manual: true,
+                    kind: if key { LoginKind::Key } else { LoginKind::Password },
+                    // no restriction: any item of the vault can be picked
+                    candidates: Vec::new(),
+                    why: format!(
+                        "you asked to choose the {} for this host yourself; pick any item, it is used instead of what sesa chose.{named}",
+                        if key { "SSH key" } else { "password login" }
+                    ),
+                })));
+            }
+            _ => {}
+        }
+        if let Some((a, i)) =
+            self.ssh.take_manual_pick(agent_id, d.hostname, d.port, LoginKind::Key)
+        {
+            let Some(k) = vault_key(&a, i) else {
+                return Err(err(
+                    ErrorCode::NotFound,
+                    "the picked item is not an SSH key of an unlocked account; choose again",
+                ));
+            };
+            return Ok(done(Some(k), None, false));
+        }
+        if let Some((a, i)) =
+            self.ssh.take_manual_pick(agent_id, d.hostname, d.port, LoginKind::Password)
+        {
+            let Some(p) = self.pw_login(&a, i).await else {
+                return Err(err(
+                    ErrorCode::NotFound,
+                    "the picked item is not a login item with a password; choose again",
+                ));
+            };
+            return Ok(done(None, Some(p), false));
+        }
+        Ok(None)
     }
 
     /// A hint when no login matched the resolved destination but a key (`ssh_hosts`) or a login
@@ -260,7 +377,7 @@ impl Inner {
         // a login item of another user than the one asked for (its name is not disclosed)
         if d.delivery.is_some()
             && d.announced.user.is_some()
-            && !self.login_candidates_for(&d.names, d.port, None, None).await.is_empty()
+            && !self.login_candidates_for(&d.names, d.port, None, &[]).await.is_empty()
             && self.login_candidates(d).await.is_empty()
         {
             return Some(
@@ -306,56 +423,236 @@ impl Inner {
         })
     }
 
-    /// The login item of the su user of an `ssh-su` execution: a login with an `ssh://host`
-    /// URI for the resolved destination whose user name is the su user. No match: `None` (su
-    /// then works only without a password); several: an error (nothing to pick from yet).
+    /// The login item of the su user of an `ssh-su` execution: the approver's pick of this
+    /// agent and destination, else the one login with an `ssh://host` URI for the resolved
+    /// destination whose user name is the su user. Several, or none while other logins for this
+    /// host exist: the approver picks the item. No login for the host at all: `None` (su then
+    /// works only when it asks for no password).
     pub(super) async fn su_login(
         &self,
+        agent_id: AgentId,
         ann: &Announced,
         hostname: Option<&str>,
         port: u16,
-    ) -> Result<Option<Arc<PwLogin>>, Response> {
+    ) -> Result<SuChoice, Response> {
         let Some(su) = ann.su_user.as_deref() else {
-            return Ok(None);
+            return Ok(SuChoice::Login(None));
         };
         let Some(h) = hostname else {
             return Err(crate::bad("the resolved host name is missing"));
         };
-        let hits =
-            self.login_candidates_for(&login::dest_names(h, port), port, Some(su), None).await;
-        match hits.len() {
-            0 => Ok(None),
-            1 => Ok(self.pw_login(&hits[0].0, hits[0].1).await),
-            n => Err(err(
-                ErrorCode::Conflict,
-                format!(
-                    "{n} login items with an ssh:// URI for this host have the user name `{su}`; keep one so that sesa knows which password su needs"
+        if self
+            .ssh
+            .take_force(agent_id, h, port, &[sesa_ipc::proto::RepickWhat::SuPassword])
+            .is_some()
+        {
+            return Ok(SuChoice::Pick(PickRequest {
+                manual: true,
+                kind: LoginKind::SuPassword,
+                candidates: Vec::new(),
+                why: format!(
+                    "you asked to choose the su password for `{su}` yourself; pick any login item, its password is typed into su's prompt"
                 ),
-            )),
+            }));
         }
+        if let Some((a, i, _)) = self.ssh.take_pick(agent_id, h, port, LoginKind::SuPassword)
+            && let Some(p) = self.pw_login(&a, i).await
+        {
+            return Ok(SuChoice::Login(Some(p)));
+        }
+        let names = login::dest_names(h, port);
+        let hits = self.login_candidates_for(&names, port, Some(su), &[]).await;
+        match hits.len() {
+            1 => Ok(SuChoice::Login(self.pw_login(&hits[0].0, hits[0].1).await)),
+            0 => {
+                // no login for this host at all: su from root or a trusting PAM setup asks for
+                // nothing; otherwise the run fails with a clear message
+                let any = self.login_candidates_for(&names, port, None, &[]).await;
+                if any.is_empty() {
+                    return Ok(SuChoice::Login(None));
+                }
+                Ok(SuChoice::Pick(PickRequest {
+                    manual: false,
+                    kind: LoginKind::SuPassword,
+                    candidates: any,
+                    why: format!(
+                        "no login item with an `ssh://{h}` URI has the user name `{su}`; pick the item whose password su needs (to skip this question next time, give that item the user name `{su}` and the URI `ssh://{h}`)"
+                    ),
+                }))
+            }
+            n => Ok(SuChoice::Pick(PickRequest {
+                manual: false,
+                kind: LoginKind::SuPassword,
+                candidates: hits,
+                why: format!(
+                    "{n} login items with an `ssh://{h}` URI have the user name `{su}`; pick the one whose password su needs"
+                ),
+            })),
+        }
+    }
+
+    /// The su steps after the first of a chain (`--su root --su postgres`): for every step the
+    /// one login item with an `ssh://host` URI for the resolved destination whose user name is
+    /// that step's user. A step that follows `root` gets none (su from root never asks), and
+    /// neither does a step with no or several such items (the approver is not asked for these
+    /// steps; the run then stops with a clear message if that su asks). Returns the
+    /// announcement with the items for the approval string and fills `out`.
+    pub(super) async fn su_tail_logins(
+        &self,
+        ann: &Announced,
+        hostname: Option<&str>,
+        port: u16,
+        out: &mut Vec<super::oneshot::SuTail>,
+    ) -> Announced {
+        let mut ann = ann.clone();
+        out.clear();
+        let mut before = ann.su_user.clone().unwrap_or_default();
+        for (user, item) in &mut ann.su_tail {
+            let mut password = None;
+            if before != "root"
+                && let Some(h) = hostname
+            {
+                let names = login::dest_names(h, port);
+                let hits = self.login_candidates_for(&names, port, Some(user), &[]).await;
+                if let [(account, id)] = hits.as_slice() {
+                    password = self.pw_login(account, *id).await;
+                }
+            }
+            *item = password.as_ref().map(|p| p.item_id);
+            out.push(super::oneshot::SuTail { user: user.clone(), password, served: false });
+            before.clone_from(user);
+        }
+        ann
+    }
+
+    /// The item that holds the enable password of a device (ADR 0045): the approver's pick of
+    /// this agent and destination, else the one login item with an `ssh://host` URI for the
+    /// resolved destination that has a custom field `enable_password` (also `enable`,
+    /// `enable_secret`), else the one such login item with the user name `enable` (its
+    /// password). Several, or none while other logins for this host exist: the approver picks
+    /// the item. No login for the host at all: `None` (the session then works only when the
+    /// device asks for no enable password).
+    pub(super) async fn enable_login(
+        &self,
+        agent_id: AgentId,
+        hostname: Option<&str>,
+        port: u16,
+    ) -> Result<EnableChoice, Response> {
+        let Some(h) = hostname else {
+            return Err(crate::bad("the resolved host name is missing"));
+        };
+        if self
+            .ssh
+            .take_force(agent_id, h, port, &[sesa_ipc::proto::RepickWhat::EnablePassword])
+            .is_some()
+        {
+            return Ok(EnableChoice::Pick(PickRequest {
+                manual: true,
+                kind: LoginKind::EnablePassword,
+                candidates: Vec::new(),
+                why: "you asked to choose the enable password yourself; pick any login item (its field `enable_password` when it has one, otherwise its password)".to_owned(),
+            }));
+        }
+        if let Some((a, i, _)) = self.ssh.take_pick(agent_id, h, port, LoginKind::EnablePassword)
+            && let Some(p) = self.pw_login(&a, i).await
+        {
+            let field = self.enable_field(&a, i).await.unwrap_or(FieldSelector::Password);
+            return Ok(EnableChoice::Login(Some((p, field))));
+        }
+        let names = login::dest_names(h, port);
+        let all = self.login_candidates_for(&names, port, None, &[]).await;
+        let mut with_field: Vec<((AccountId, Uuid), FieldSelector)> = Vec::new();
+        for (a, i) in &all {
+            if let Some(f) = self.enable_field(a, *i).await {
+                with_field.push(((a.clone(), *i), f));
+            }
+        }
+        let fields = sesa_core::device::ENABLE_FIELDS.join("`, `");
+        if with_field.len() == 1 {
+            let ((a, i), f) = with_field.remove(0);
+            return Ok(EnableChoice::Login(self.pw_login(&a, i).await.map(|p| (p, f))));
+        }
+        if with_field.len() > 1 {
+            return Ok(EnableChoice::Pick(PickRequest {
+                manual: false,
+                kind: LoginKind::EnablePassword,
+                why: format!(
+                    "{} login items with an `ssh://{h}` URI have an enable password field (`{fields}`); pick the one for this device",
+                    with_field.len()
+                ),
+                candidates: with_field.into_iter().map(|(c, _)| c).collect(),
+            }));
+        }
+        let by_user = self
+            .login_candidates_for(&names, port, Some(sesa_core::device::ENABLE_USER), &[])
+            .await;
+        match by_user.len() {
+            1 => Ok(EnableChoice::Login(
+                self.pw_login(&by_user[0].0, by_user[0].1)
+                    .await
+                    .map(|p| (p, FieldSelector::Password)),
+            )),
+            0 if all.is_empty() => Ok(EnableChoice::Login(None)),
+            0 => Ok(EnableChoice::Pick(PickRequest {
+                manual: false,
+                kind: LoginKind::EnablePassword,
+                candidates: all,
+                why: format!(
+                    "no login item with an `ssh://{h}` URI has a custom field `enable_password` and none has the user name `enable`; pick the item that holds the enable password (its field `enable_password` when it has one, otherwise its password). To skip this question next time, add the custom field `enable_password` to the login item of the device"
+                ),
+            })),
+            n => Ok(EnableChoice::Pick(PickRequest {
+                manual: false,
+                kind: LoginKind::EnablePassword,
+                candidates: by_user,
+                why: format!(
+                    "{n} login items with an `ssh://{h}` URI have the user name `enable`; pick the one for this device"
+                ),
+            })),
+        }
+    }
+
+    /// The custom field of a login item that holds an enable password (`enable_password`,
+    /// `enable`, `enable_secret`; case-insensitive, in this order).
+    async fn enable_field(&self, account: &AccountId, id: Uuid) -> Option<FieldSelector> {
+        let entry = self.accounts.get(account)?;
+        let items = entry.backend.list_items().await.ok()?;
+        let it = items.into_iter().find(|i| i.id == id && i.kind == ItemKind::Login)?;
+        sesa_core::device::ENABLE_FIELDS.iter().find_map(|want| {
+            it.fields.iter().find_map(|f| match &f.selector {
+                FieldSelector::Custom(c) if c.eq_ignore_ascii_case(want) => {
+                    Some(f.selector.clone())
+                }
+                _ => None,
+            })
+        })
     }
 
     /// Login items with an `ssh://host[:port]` URI for the destination whose user name fits.
     async fn login_candidates(&self, d: &Dest<'_>) -> Vec<(AccountId, Uuid)> {
-        // For `ssh-su` the su user's own login is not an ssh login (unless the agent named that
-        // user as the ssh user): it must never turn the ssh login into that user.
-        self.login_candidates_for(
-            &d.names,
-            d.port,
-            d.announced.user.as_deref(),
-            d.announced.su_user.as_deref().filter(|_| d.announced.user.is_none()),
-        )
-        .await
+        // For `ssh-su` the logins of the su users (every step of a chain) are not ssh logins
+        // (unless the agent named that user as the ssh user): they must never turn the ssh
+        // login into that user.
+        let mut not: Vec<&str> = Vec::new();
+        if d.announced.user.is_none() {
+            not.extend(d.announced.su_user.as_deref());
+            not.extend(d.announced.su_tail.iter().map(|(u, _)| u.as_str()));
+            // likewise the `enable` item of a device session (ADR 0045) is not an ssh login
+            if d.announced.session.is_some() {
+                not.push(sesa_core::device::ENABLE_USER);
+            }
+        }
+        self.login_candidates_for(&d.names, d.port, d.announced.user.as_deref(), &not).await
     }
 
     /// Login items with an `ssh://` URI for `names`/`port`; `want` (when given) must be the
-    /// login's user name, `not` (when given) must not be.
+    /// login's user name, and none of `not`.
     async fn login_candidates_for(
         &self,
         names: &[String],
         port: u16,
         want: Option<&str>,
-        not: Option<&str>,
+        not: &[&str],
     ) -> Vec<(AccountId, Uuid)> {
         let mut hits: Vec<(AccountId, Uuid)> = Vec::new();
         for s in self.snapshots(None).await {
@@ -364,7 +661,7 @@ impl Inner {
                     continue;
                 }
                 // The user the agent named must be the login's user.
-                if want.is_some() || not.is_some() {
+                if want.is_some() || !not.is_empty() {
                     let Some(entry) = self.accounts.get(&s.account) else {
                         continue;
                     };
@@ -380,9 +677,7 @@ impl Inner {
                     {
                         continue;
                     }
-                    if let Some(not) = not
-                        && name.as_deref() == Some(not)
-                    {
+                    if name.as_deref().is_some_and(|n| not.contains(&n)) {
                         continue;
                     }
                 }

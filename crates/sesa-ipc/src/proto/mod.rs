@@ -392,6 +392,13 @@ pub struct RouteHop {
     pub user: Option<String>,
 }
 
+/// `skip_serializing_if` helper: the default step is not sent (older daemons then still
+/// understand the request).
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "the signature serde asks for")]
+const fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 /// One jump host of an announced route with its own login (ADR 0038, J1): the same fields as the
 /// destination's `ssh_exec_agent`, per hop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2419,6 +2426,51 @@ pub struct PendingApproval {
     /// Result of the deep review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deep: Option<ReviewDetail>,
+    /// Logins of an ssh execution the approver may choose again instead of approving
+    /// (`decide_repick`): the request is then withdrawn and asked again with the new login.
+    /// Empty for every other request and from older daemons.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repick: Vec<Repick>,
+}
+
+/// A login of an ssh execution that the approver can choose again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepickWhat {
+    /// Pick the SSH key item (any key of the vault).
+    Key,
+    /// Pick the login item whose password ssh gets (any login item).
+    Password,
+    /// Use the caller's own ssh-agent instead of a vault login.
+    LocalAgent,
+    /// Pick the item with the su password of an `ssh-su` execution.
+    SuPassword,
+    /// Pick the item with the enable password of an `ssh-session` execution.
+    EnablePassword,
+}
+
+impl RepickWhat {
+    /// Wire and command line name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Key => "key",
+            Self::Password => "password",
+            Self::LocalAgent => "local_agent",
+            Self::SuPassword => "su_password",
+            Self::EnablePassword => "enable_password",
+        }
+    }
+}
+
+/// One choice the approver can make again: what, and for which host of the route.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Repick {
+    /// What is chosen again.
+    pub what: RepickWhat,
+    /// Index of the jump host (0 = outermost) whose login is meant; absent: the destination.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hop: Option<u8>,
 }
 
 /// An item for the picker, metadata only.
@@ -2956,6 +3008,10 @@ pub enum Request {
         /// the requested shell) applies; without them the login shell runs the command.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         wraps_secrets: bool,
+        /// `ssh-session` with a template the agent wrote (ADR 0045): the canonical JSON of the
+        /// profile; the command names its SHA-256 (`--template HASH`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_template: Option<String>,
     },
     /// The host keys an approved discovery run (`SshExecAgent::discover`) saw (J1): `known_hosts`
     /// lines. The daemon keeps them for the next announcement of the same agent as the scanned
@@ -2977,6 +3033,17 @@ pub enum Request {
         /// ssh login password (`sshpass -e`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         su: bool,
+        /// With `su`: the step of a chain of su steps whose password is asked for (0 = the
+        /// first, the only one of a single `--su`).
+        #[serde(default, skip_serializing_if = "is_zero_u8")]
+        step: u8,
+    },
+    /// Asks whether the approver answered the approval of this announced execution with
+    /// "choose another login" (`decide_repick`): the client then announces the execution again
+    /// and the daemon asks for the pick. Answered with `ssh_exec_repick`.
+    SshExecRepick {
+        /// Execution id.
+        id: String,
     },
     /// Closes a one-shot agent early (it also ends with the connection and after its lifetime).
     SshExecAgentClose {
@@ -3242,6 +3309,16 @@ pub enum Request {
     /// Identity of the laptop daemon (desktop id and name): lets a relay pick its key for this
     /// forward. Allowed for the `pairing` role, also through an ssh forward (ADR 0018).
     DesktopInfo,
+    /// Answers the approval of an ssh execution with "choose another login" (one of the
+    /// request's `repick` entries): the request is withdrawn (the agent side sees a denial with
+    /// that reason), the client announces the execution again, the approver picks the item (or
+    /// the caller's ssh-agent is taken) and the command is asked again with the new login.
+    DecideRepick {
+        /// Request answered.
+        request_id: RequestId,
+        /// What to choose again.
+        repick: Repick,
+    },
     /// Approves or denies an open request.
     Decide {
         /// Request decided.
@@ -3638,6 +3715,7 @@ impl Request {
             Self::SshExecLearn { .. } => "ssh_exec_learn",
             Self::SshExecDone { .. } => "ssh_exec_done",
             Self::SshExecPassword { .. } => "ssh_exec_password",
+            Self::SshExecRepick { .. } => "ssh_exec_repick",
             Self::HostFacts { .. } => "host_facts",
             Self::ListHosts { .. } => "list_hosts",
             Self::HostsList { .. } => "hosts_list",
@@ -3677,6 +3755,7 @@ impl Request {
             Self::SetRelayTrust { .. } => "set_relay_trust",
             Self::SetRemoteTrust { .. } => "set_remote_trust",
             Self::Decide { .. } => "decide",
+            Self::DecideRepick { .. } => "decide_repick",
             Self::ListAgents => "list_agents",
             Self::RemoveAgent { .. } => "remove_agent",
             Self::SetRenewInterval { .. } => "set_renew_interval",
@@ -3733,6 +3812,7 @@ impl Request {
                 | Self::SshExecLearn { .. }
                 | Self::SshExecDone { .. }
                 | Self::SshExecPassword { .. }
+                | Self::SshExecRepick { .. }
                 | Self::HostFacts { .. }
                 | Self::ListHosts { .. }
                 | Self::ShareViaSend { .. }
@@ -4307,6 +4387,10 @@ pub enum Response {
         /// names it. `None`: su must not ask for a password.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         su_password_item: Option<String>,
+        /// `ssh-su` with a chain of su steps: for every step after the first whether sesa has
+        /// a vault login for its password (in chain order). Empty for a single step.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        su_tail: Vec<bool>,
         /// The jump hosts of the route (J1) with their own login, one-shot sockets and managed
         /// `known_hosts` files, outermost first.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -4333,6 +4417,11 @@ pub enum Response {
     SshExecPassword {
         /// The vault password.
         password: SecretValue,
+    },
+    /// Answer of `ssh_exec_repick`.
+    SshExecRepick {
+        /// The approver wants to choose another login for this execution.
+        asked: bool,
     },
     /// Answer of `hosts_list` / `list_hosts`.
     Hosts {
@@ -4458,6 +4547,7 @@ impl Response {
             Self::SshAgentInfo { .. } => "ssh_agent_info",
             Self::SshExecAgent { .. } => "ssh_exec_agent",
             Self::SshExecPassword { .. } => "ssh_exec_password",
+            Self::SshExecRepick { .. } => "ssh_exec_repick",
             Self::Hosts { .. } => "hosts",
             Self::HostRekey { .. } => "host_rekey",
             Self::ScopeCatalog { .. } => "scope_catalog",

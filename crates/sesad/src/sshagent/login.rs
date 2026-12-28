@@ -16,6 +16,11 @@ pub enum LoginKind {
     Key,
     /// A login item whose password ssh gets.
     Password,
+    /// The login item whose password `ssh_su_exec` types into su's prompt (S1).
+    SuPassword,
+    /// The login item whose enable password `ssh_session` types into the enable prompt of a
+    /// device (ADR 0045).
+    EnablePassword,
 }
 
 /// The names a destination is matched by: the resolved host name and `hostname:port`
@@ -115,13 +120,16 @@ pub enum Verb {
     ScpDown,
     /// `ssh-su [-p PORT] [user@]host --su SU_USER command` (S1: ssh + `su`).
     SshSu,
+    /// `ssh-session [-p PORT] [user@]host --profile NAME|--template HASH -- CMD ; CMD`
+    /// (ADR 0045: an interactive device session).
+    SshSession,
 }
 
 impl Verb {
     /// The verb a command string starts with.
     #[must_use]
     pub fn of(command: &str) -> Option<Self> {
-        [Self::Ssh, Self::SshSu, Self::ScpUp, Self::ScpDown]
+        [Self::Ssh, Self::SshSu, Self::SshSession, Self::ScpUp, Self::ScpDown]
             .into_iter()
             .find(|v| command.strip_prefix(v.word()).is_some_and(|r| r.starts_with(' ')))
     }
@@ -132,6 +140,7 @@ impl Verb {
         match self {
             Self::Ssh => "ssh",
             Self::SshSu => "ssh-su",
+            Self::SshSession => "ssh-session",
             Self::ScpUp => "scp-up",
             Self::ScpDown => "scp-down",
         }
@@ -139,7 +148,7 @@ impl Verb {
 
     /// Between host and the rest: a space for `ssh`, a colon for transfers.
     const fn sep(self) -> char {
-        if matches!(self, Self::Ssh | Self::SshSu) { ' ' } else { ':' }
+        if matches!(self, Self::Ssh | Self::SshSu | Self::SshSession) { ' ' } else { ':' }
     }
 }
 
@@ -157,10 +166,37 @@ pub struct Announced {
     pub host: String,
     /// Remote command, or `<remote> <local>`.
     pub rest: String,
-    /// `ssh-su`: the user the command runs as (`--su USER`).
+    /// `ssh-su`: the target user of the first `su` step (`--su USER`).
     pub su_user: Option<String>,
+    /// `ssh-su` with a chain (`--su root --su postgres`): the target users of the steps after
+    /// the first, each with the login item of its password once the daemon chose one (the
+    /// client never announces an item).
+    pub su_tail: Vec<(String, Option<Uuid>)>,
     /// The jump hosts of the route (`-J a,b`, J1), as the client announced them.
     pub jump: Vec<String>,
+    /// `ssh-session`: the profile or template of the session; `rest` holds the commands.
+    pub session: Option<SessionSource>,
+}
+
+/// What drives an `ssh-session` (ADR 0045).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionSource {
+    /// A built-in profile (`--profile NAME`).
+    Profile(String),
+    /// A template the agent wrote, named by the SHA-256 of its canonical form
+    /// (`--template HASH`).
+    Template(String),
+}
+
+impl SessionSource {
+    /// The marker as it stands in the command string.
+    #[must_use]
+    pub fn marker(&self) -> String {
+        match self {
+            Self::Profile(n) => format!("--profile {n}"),
+            Self::Template(h) => format!("--template {h}"),
+        }
+    }
 }
 
 /// Most jump hosts of a route.
@@ -247,7 +283,7 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
         None => (None, body),
     };
     let (target, rest) = body.split_once(verb.sep())?;
-    if target.starts_with('-') {
+    if target.starts_with('-') || target.contains(sesa_core::model::SSH_TARGET_REFUSED) {
         return None;
     }
     let (user, host) = match target.split_once('@') {
@@ -257,14 +293,53 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
     if host != name || user.as_deref().is_some_and(str::is_empty) || rest.is_empty() {
         return None;
     }
+    let mut su_tail = Vec::new();
     let (su_user, rest) = if verb == Verb::SshSu {
-        // `--su USER <command>`; the su password marker is the daemon's alone
-        let r = rest.strip_prefix("--su ")?;
-        let (u, cmd) = r.split_once(' ')?;
-        if !valid_user(u) || cmd.trim().is_empty() || cmd.starts_with("--su-password ") {
+        // `--su USER [--su USER ...] <command>`; the su password markers are the daemon's
+        // alone, and a command never starts with a marker word (the approval string would be
+        // ambiguous)
+        let mut users: Vec<String> = Vec::new();
+        let mut cmd = rest;
+        while let Some(r) = cmd.strip_prefix("--su ") {
+            let (u, after) = r.split_once(' ')?;
+            if !valid_user(u) || users.len() == sesa_core::model::SU_CHAIN_MAX {
+                return None;
+            }
+            users.push(u.to_owned());
+            cmd = after;
+        }
+        let first = cmd.split_whitespace().next()?;
+        if users.is_empty() || first == "--su" || first == "--su-password" {
             return None;
         }
-        (Some(u.to_owned()), cmd)
+        su_tail = users.split_off(1).into_iter().map(|u| (u, None)).collect();
+        (users.pop(), cmd)
+    } else {
+        (None, rest)
+    };
+    let (session, rest) = if verb == Verb::SshSession {
+        // `--profile NAME -- <commands>` or `--template HASH -- <commands>`; the enable
+        // password marker is the daemon's alone
+        let (source, r) = if let Some(r) = rest.strip_prefix("--profile ") {
+            let (n, r) = r.split_once(' ')?;
+            if !sesa_core::device::valid_profile_name(n) {
+                return None;
+            }
+            (SessionSource::Profile(n.to_owned()), r)
+        } else {
+            let r = rest.strip_prefix("--template ")?;
+            let (h, r) = r.split_once(' ')?;
+            if !sesa_core::device::valid_template_hash(h) {
+                return None;
+            }
+            (SessionSource::Template(h.to_owned()), r)
+        };
+        let cmds = r.strip_prefix("-- ")?;
+        let list = sesa_core::device::split_commands(cmds);
+        if sesa_core::device::validate_commands(&list).is_err() {
+            return None;
+        }
+        (Some(source), cmds)
     } else {
         (None, rest)
     };
@@ -275,7 +350,9 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
         host: host.to_owned(),
         rest: rest.to_owned(),
         su_user,
+        su_tail,
         jump,
+        session,
     })
 }
 
@@ -348,6 +425,7 @@ pub fn build_command_fwd(
 ) -> String {
     let mut s = String::from(a.verb.word());
     s.push(' ');
+    // a session never forwards the agent (a device has no use for it)
     if forward_agent && matches!(a.verb, Verb::Ssh | Verb::SshSu) {
         s.push_str("-A ");
     }
@@ -386,6 +464,27 @@ pub fn build_command_fwd(
             s.push_str(&id.to_string());
             s.push(' ');
         }
+        for (user, item) in &a.su_tail {
+            s.push_str("--su ");
+            s.push_str(user);
+            s.push(' ');
+            if let Some(id) = item {
+                s.push_str("--su-password ");
+                s.push_str(&id.to_string());
+                s.push(' ');
+            }
+        }
+    }
+    if let Some(src) = &a.session {
+        // `su_password_item` is the item of the enable password here
+        s.push_str(&src.marker());
+        s.push(' ');
+        if let Some(id) = su_password_item {
+            s.push_str("--enable-password ");
+            s.push_str(&id.to_string());
+            s.push(' ');
+        }
+        s.push_str("-- ");
     }
     s.push_str(&a.rest);
     s
@@ -579,6 +678,27 @@ mod tests {
     }
 
     #[test]
+    fn a_target_with_shell_or_token_characters_is_not_accepted() {
+        for c in sesa_core::model::SSH_TARGET_REFUSED {
+            let host = format!("web1{c}x");
+            for cmd in [
+                format!("ssh {host} id"),
+                format!("ssh root@{host} id"),
+                format!("ssh-su {host} --su root id"),
+                format!("ssh-session {host} --profile cisco-ios -- show version"),
+                format!("scp-up {host}:/tmp/x ./x"),
+            ] {
+                assert_eq!(parse_announced(&cmd, &host), None, "{cmd}");
+            }
+            let user = format!("ro{c}ot");
+            assert_eq!(parse_announced(&format!("ssh {user}@web1 id"), "web1"), None, "{user}");
+        }
+        // the remote command and remote paths may hold them
+        assert!(parse_announced("ssh web1 echo \"$HOME\" | wc -c; id", "web1").is_some());
+        assert!(parse_announced("scp-down web1:/tmp/a&b ./x", "web1").is_some());
+    }
+
+    #[test]
     fn announced_commands_are_parsed_strictly() {
         let a = parse_announced("ssh web1 uptime -p 1", "web1").unwrap();
         assert_eq!(
@@ -603,6 +723,112 @@ mod tests {
         ] {
             assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn session_strings_carry_profile_or_template_and_the_daemons_marker() {
+        let a = parse_announced(
+            "ssh-session -p 2222 ops@sw1 --profile cisco-ios -- show version ; show clock",
+            "sw1",
+        )
+        .unwrap();
+        assert_eq!(a.verb, Verb::SshSession);
+        assert_eq!(a.session, Some(SessionSource::Profile("cisco-ios".into())));
+        assert_eq!(a.user.as_deref(), Some("ops"));
+        assert_eq!(a.rest, "show version ; show clock");
+        let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
+        assert_eq!(
+            build_command_su(&a, Some("SHA256:abc"), Some(id), None, Some(id)),
+            format!(
+                "ssh-session -i SHA256:abc --password {id} -p 2222 ops@sw1 --profile cisco-ios --enable-password {id} -- show version ; show clock"
+            )
+        );
+        assert_eq!(
+            build_command_su(&a, None, None, None, None),
+            "ssh-session -p 2222 ops@sw1 --profile cisco-ios -- show version ; show clock"
+        );
+        // never `-A`
+        assert_eq!(
+            build_command_fwd(&a, None, None, None, None, &[], true),
+            "ssh-session -p 2222 ops@sw1 --profile cisco-ios -- show version ; show clock"
+        );
+        let h = "a".repeat(64);
+        let t = parse_announced(&format!("ssh-session sw1 --template {h} -- show version"), "sw1")
+            .unwrap();
+        assert_eq!(t.session, Some(SessionSource::Template(h.clone())));
+        // what the daemon builds is what sesa-core takes apart
+        let built = build_command_su(&t, None, None, None, Some(id));
+        let info = sesa_core::model::ssh_session_info(&built).unwrap();
+        assert_eq!((info.template.as_deref(), info.enable_password), (Some(h.as_str()), true));
+        assert_eq!(info.commands, ["show version"]);
+        // an agent can claim neither markers nor the enable password
+        for bad in [
+            "ssh-session sw1 show version".to_owned(),
+            "ssh-session sw1 -- show version".to_owned(),
+            "ssh-session sw1 --profile cisco-ios show version".to_owned(),
+            "ssh-session sw1 --profile cisco-ios --".to_owned(),
+            "ssh-session sw1 --profile cisco-ios -- ".to_owned(),
+            "ssh-session sw1 --profile Cisco -- show version".to_owned(),
+            "ssh-session sw1 --profile -x -- show version".to_owned(),
+            "ssh-session sw1 --template abc -- show version".to_owned(),
+            format!("ssh-session sw1 --template {} -- show version", "A".repeat(64)),
+            format!("ssh-session sw1 --profile cisco-ios --enable-password {id} -- show version"),
+            format!("ssh-session sw1 --profile cisco-ios -- --enable-password {id}"),
+            format!("ssh-session sw1 --profile cisco-ios --template {h} -- show version"),
+            "ssh-session -i SHA256:abc sw1 --profile cisco-ios -- show version".to_owned(),
+            "ssh-session -A sw1 --profile cisco-ios -- show version".to_owned(),
+            "ssh-session sw2 --profile cisco-ios -- show version".to_owned(),
+            "ssh-session sw1 --profile cisco-ios -- show\tversion\nreload".to_owned(),
+            "ssh-session sw1 --profile cisco-ios -- show version ;  ; reload".to_owned(),
+        ] {
+            assert_eq!(parse_announced(&bad, "sw1"), None, "{bad}");
+        }
+        // the other verbs never take the session markers
+        let p = parse_announced("ssh sw1 --profile cisco-ios -- show version", "sw1").unwrap();
+        assert_eq!((p.session, p.verb), (None, Verb::Ssh));
+        assert_eq!(Verb::of("ssh-session sw1 --profile x -- y"), Some(Verb::SshSession));
+    }
+
+    /// Chains of su steps: announced without markers, built with one marker per step.
+    fn su_chains() {
+        let a =
+            parse_announced("ssh-su technik@db1 --su root --su postgres psql -l", "db1").unwrap();
+        assert_eq!(a.su_user.as_deref(), Some("root"));
+        assert_eq!(a.su_tail, vec![("postgres".to_owned(), None)]);
+        assert_eq!(a.rest, "psql -l");
+        assert_eq!(
+            build_command_su(&a, None, None, None, None),
+            "ssh-su technik@db1 --su root --su postgres psql -l"
+        );
+        let (id1, id2) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut b = a.clone();
+        b.su_tail[0].1 = Some(id2);
+        let built = build_command_su(&b, None, None, None, Some(id1));
+        assert_eq!(
+            built,
+            format!(
+                "ssh-su technik@db1 --su root --su-password {id1} --su postgres --su-password {id2} psql -l"
+            )
+        );
+        // what the daemon builds is what the matcher reads
+        let i = sesa_core::model::ssh_su_info(&built).unwrap();
+        assert_eq!(i.chain, vec![("root".to_owned(), true), ("postgres".to_owned(), true)]);
+        assert_eq!(i.command, "psql -l");
+        for bad in [
+            // a chain the agent decorated, a marker word as the command, too many steps
+            "ssh-su db1 --su root --su-password 6f2b0d9c-0000-4000-8000-000000000000 --su postgres id",
+            "ssh-su db1 --su root --su postgres --su-password 6f2b0d9c-0000-4000-8000-000000000000 id",
+            "ssh-su db1 --su root --su-password",
+            "ssh-su db1 --su root --su",
+            "ssh-su db1 --su root  --su postgres id",
+            "ssh-su db1 --su root --su -x id",
+            "ssh-su db1 --su root --su a@b id",
+            "ssh-su db1 --su a --su b --su c --su d --su e id",
+            "ssh-su db1 --su root --su postgres",
+        ] {
+            assert!(parse_announced(bad, "db1").is_none(), "{bad}");
+        }
+        assert!(parse_announced("ssh-su db1 --su a --su b --su c --su d id", "db1").is_some());
     }
 
     #[test]
@@ -638,6 +864,7 @@ mod tests {
             assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
         }
         // `ssh` strings carry no su user; the ssh verb never takes `--su`
+        su_chains();
         let p = parse_announced("ssh web1 --su root id", "web1").unwrap();
         assert_eq!(p.su_user, None);
         assert_eq!(p.rest, "--su root id");

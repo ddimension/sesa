@@ -363,7 +363,8 @@ Prints `match` (exit 0) or `no_match` (exit 7); the value is never shown. See [A
 | `verify_secret` | answers `match` or `no_match` for a candidate file, command or literal against a stored field |
 | `share_via_send` | shares a granted secret with a third party through a Bitwarden Send link; off by default, every call needs a fresh approval |
 | `ssh_exec` | runs one command on a remote host through ssh with a vault key or password login; you approve `ssh <host> <command>`; `jump` routes it through up to 3 jump hosts (`ssh -J bastion <host> <command>`, every hop has its own login and pinned host key); `forward_agent` forwards sesa's agent to the destination for onward ssh/git (each signature is approved separately) |
-| `ssh_su_exec` | like `ssh_exec`, but the command runs as another user through `su` (the su password comes from the vault) |
+| `ssh_su_exec` | like `ssh_exec`, but the command runs as another user through `su` (the su password comes from the vault); `su_user` may be a list for a chain such as `["root", "postgres"]` |
+| `ssh_session` | commands on the CLI of a router, switch or firewall (Cisco, Aruba, HP, Huawei, Juniper, MikroTik, FortiGate): sesa opens the session, runs the enable step with the enable password from the vault and types the commands; you approve the profile and every command |
 | `ssh_copy` | uploads or downloads a file or directory through scp; local paths stay inside the project |
 | `list_hosts` | the hosts `ssh_exec` knows (facts, remembered key); no secrets |
 

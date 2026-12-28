@@ -342,12 +342,12 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
         {
             "name": "ssh_su_exec",
             "title": "Run a command as another user on a remote host (ssh + su)",
-            "description": "Run ONE command on a remote host AS ANOTHER USER (`su_user`, for example root) through the system `ssh` and `su`, and return the exit code and the masked output (stdout and stderr arrive merged, cut at 32 KiB). Use this whenever a remote command needs another user's rights; NEVER build `su` or `sudo` yourself (not in ssh_exec, not in your own shell: ssh_exec refuses commands that start with su/sudo/doas and points here; sudo is not supported). Everything else works as for ssh_exec (see there): the host, the ssh login (key, password, local ssh-agent), the host key handling, no ssh options. sesa logs in as `user` (default: from the ssh config), runs `su - <su_user> -c <command>` on a remote terminal and types the su user's password into su's prompt itself: it comes from a vault LOGIN ITEM for the host (URI `ssh://host`, user name = `su_user`; the ssh login password item is a different item), exactly once, never through a command line, environment, file or log; you never pass, see or type it and never pipe a password into su. Without such an item su is tried without a password (works when `user` is root or su trusts the group); if su asks for a password anyway the call fails with a clear message: tell the user to add the login item. The USER approves the string `ssh-su <host> --su <su_user> <command>` (with `-p PORT` / `user@` / `-i <key fingerprint>` / `--password <item id>` / `--su-password <item id>` as markers the daemon inserts; you cannot claim them), or a grant with a matching command pattern covers it; the approval shows the ssh user, the su user and the command. `jump` and `forward_agent` work as for ssh_exec (`-A` right after `ssh-su` in the approved string). Pass the PLAIN command, without `su`, `sudo` or a password; it runs through `sh -c` in the su user's login environment (`su -`, home directory, no exported variables of yours). Secrets for the command are passed with the same `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments as for ssh_exec (the approval shows the mapping): sesa never puts them through the su terminal. It writes them (and the rendered `files`: templates, `{{file:NAME}}` in the command becomes a private remote path) into a private directory on the remote host that only the ssh user and `su_user` can read (POSIX ACL via `setfacl`, so the remote needs the `acl` package unless `su_user` is root; without it the call is refused and nothing is delivered), runs the command with the values as environment variables and removes the directory afterwards in every case (also when sesa is killed: the connection that created it ends and the remote removes it). The su password is typed into a terminal of the ssh account, so whoever controls that account (also you, through a planted `su` function or wrapper) could learn it: never do that; the user sees this in the approval. Not supported: `capture`, standard input (the command gets no input: reading stdin ends at once) and interactive sessions; for file transfers use ssh_copy. The remote needs `su` (util-linux, shadow or busybox) and a POSIX `sh`; the su user's shell must be able to run `sh -c`. The first ssh_su_exec to a host asks the user to approve its host key (like ssh_exec). If access is pending or denied, tell the user and wait; do not try other ways to get root.",
+            "description": "Run ONE command on a remote host AS ANOTHER USER (`su_user`, for example root) through the system `ssh` and `su`, and return the exit code and the masked output (stdout and stderr arrive merged, cut at 32 KiB). Use this whenever a remote command needs another user's rights; NEVER build `su` or `sudo` yourself (not in ssh_exec, not in your own shell: ssh_exec refuses commands that start with su/sudo/doas and points here; sudo is not supported). Everything else works as for ssh_exec (see there): the host, the ssh login (key, password, local ssh-agent), the host key handling, no ssh options. sesa logs in as `user` (default: from the ssh config), runs `su - <su_user> -c <command>` on a remote terminal and types the su user's password into su's prompt itself: it comes from a vault LOGIN ITEM for the host (URI `ssh://host`, user name = `su_user`; the ssh login password item is a different item), exactly once, never through a command line, environment, file or log; you never pass, see or type it and never pipe a password into su. Without such an item su is tried without a password (works when `user` is root or su trusts the group); if su asks for a password anyway the call fails with a clear message: tell the user to add the login item. The USER approves the string `ssh-su <host> --su <su_user> <command>` (with `-p PORT` / `user@` / `-i <key fingerprint>` / `--password <item id>` / `--su-password <item id>` as markers the daemon inserts; you cannot claim them), or a grant with a matching command pattern covers it; the approval shows the ssh user, the su user and the command. `jump` and `forward_agent` work as for ssh_exec (`-A` right after `ssh-su` in the approved string). SEVERAL USERS IN A ROW (a chain): when the target user is only reachable through another one (root first, then postgres for psql), pass `su_user` as a LIST in the order of the switches, for example [\"root\", \"postgres\"] (at most 4 users). sesa then runs the nested `su - root -c \"su - postgres -c '<command>'\"` with all quoting done for you; the command runs as the LAST user; the approved string is `ssh-su <host> --su root --su postgres <command>` (one `--su` per step, each optionally followed by the daemon's `--su-password <item id>`), the approval shows the whole chain with the password source of every step, and a grant covers exactly that chain (not a part of it and not a longer one). Each step may have its own password: a vault login item for the host with that step's user name; it is typed only into the prompt of that step, at most once; a step that follows root needs none; an unexpected second prompt stops the call. Never nest `su` by hand: ssh_su_exec REFUSES a command that contains `su`, `sudo` or `doas` and points to the list. Pass the PLAIN command, without `su`, `sudo` or a password; it runs through `sh -c` in the su user's login environment (`su -`, home directory, no exported variables of yours). Secrets for the command are passed with the same `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments as for ssh_exec (the approval shows the mapping): sesa never puts them through the su terminal. It writes them (and the rendered `files`: templates, `{{file:NAME}}` in the command becomes a private remote path) into a private directory on the remote host that only the ssh user and `su_user` can read (POSIX ACL via `setfacl`, so the remote needs the `acl` package unless `su_user` is root; without it the call is refused and nothing is delivered), runs the command with the values as environment variables and removes the directory afterwards in every case (also when sesa is killed: the connection that created it ends and the remote removes it). The su password is typed into a terminal of the ssh account, so whoever controls that account (also you, through a planted `su` function or wrapper) could learn it: never do that; the user sees this in the approval. Not supported: `capture`, standard input (the command gets no input: reading stdin ends at once) and interactive sessions; for file transfers use ssh_copy. The remote needs `su` (util-linux, shadow or busybox) and a POSIX `sh`; the su user's shell must be able to run `sh -c`. The first ssh_su_exec to a host asks the user to approve its host key (like ssh_exec). If access is pending or denied, tell the user and wait; do not try other ways to get root.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`."},
-                    "su_user": {"type": "string", "description": "The user the command runs as (required; letters, digits, `.`, `_`, `-`, `+`), for example `root`. Ask the user if you do not know which user is meant; sesa suggests no default."},
+                    "su_user": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 4}], "description": "The user the command runs as (required; letters, digits, `.`, `_`, `-`, `+`), for example `root`. Or a list of users for a chain of su steps in the order of the switches, for example [\"root\", \"postgres\"]: the command runs as the last one. Ask the user if you do not know which user is meant; sesa suggests no default."},
                     "command": {"type": "string", "description": "The command to run as su_user (a plain command line for `sh -c`, WITHOUT `su` or `sudo`). Pass the exact command; the approval may be bound to it."},
                     "user": {"type": "string", "description": "Remote ssh login user (default: from the ssh config)."},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
@@ -368,6 +368,41 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
                 "required": ["host", "su_user", "command", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
+        },
+        {
+            "name": "ssh_session",
+            "title": "Run commands in the CLI of a network device (router, switch, firewall)",
+            "description": "Run commands on a NETWORK DEVICE that has an interactive CLI instead of a POSIX shell (Cisco IOS/IOS-XE/ASA/NX-OS, Aruba, HP ProCurve, Huawei VRP, Juniper Junos, MikroTik RouterOS, FortiOS) and return the transcript (prompts included, masked, cut at 32 KiB). sesa opens an interactive session over the system `ssh` (login, host key handling, `jump` and approval as for ssh_exec; you may name the ssh `user`), waits for the prompt, runs the ENABLE step of the profile itself (`enable` / `super`) and types the ENABLE PASSWORD from the vault into the device's password prompt, once; you never see it and you never type a password. Then it types your `commands` one by one, each after the prompt came back, and ends the session. Use this instead of building such a session yourself: NEVER pipe a password into `ssh`, `script`, `expect` or `sshpass`, and do not use ssh_exec for these devices (it has no terminal). `profile` names a built-in dialect: cisco-ios (also IOS-XE), cisco-asa, cisco-nxos, aruba-os, hp-procurve, huawei-vrp, juniper-junos, mikrotik-routeros, fortios. For a device without a built-in profile pass `template` instead: an object {prompt, enable?: {command, password_prompt, prompt, failures?}, setup?, pager?, exit?, newline?} where prompt / password_prompt / pager are regular expressions matched against the LAST output line; sesa checks it (every pattern must end with `$`, must not match empty lines, a bare `#`/`>`/`$` or ordinary output, the password prompt must name a password) and the user sees the whole template and a review of it before approving. The enable password comes from the device's login item in the vault (URI `ssh://host`): its custom field `enable_password` (also `enable`, `enable_secret`), else a login item with the user name `enable`; otherwise the user picks the item. The USER approves the string `ssh-session [-p PORT] [user@]host --profile NAME [--enable-password <item>] -- CMD1 ; CMD2` (a template as `--template <sha256>`), or a grant with a matching pattern covers it. Result: exit_code 0 when every command returned to the prompt, 2 when the enable step failed (wrong or missing enable password: tell the user, do not retry), 124 on timeout (usually the wrong profile). One command per entry of `commands`; configuration changes are typed exactly as on the device (`configure terminal`, ..., `end`).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": {"type": "string", "description": "Destination: host name or alias as in the user's ssh config (optionally user@host). Must not start with `-`."},
+                    "profile": {"type": "string", "enum": sesa_core::device::BUILTIN, "description": "Built-in CLI dialect of the device. Exactly one of `profile` and `template`."},
+                    "template": {"type": "object", "description": "Your own profile for a device without a built-in one (checked by sesa and shown to the user in full). Exactly one of `profile` and `template`.", "properties": {
+                        "prompt": {"type": "string", "description": "Regular expression of the CLI prompt, matched against the last output line; must end with `$`, e.g. `^[\\w.-]+>\\s*$`."},
+                        "enable": {"type": "object", "description": "The step that raises privileges with a second password; omit it for devices without one.", "properties": {
+                            "command": {"type": "string", "description": "`enable` or `super`."},
+                            "password_prompt": {"type": "string", "description": "Regular expression of the password prompt, e.g. `^Password:\\s*$`. sesa types the enable password ONLY into a line that matches it, once."},
+                            "prompt": {"type": "string", "description": "Regular expression of the privileged prompt, e.g. `^[\\w.-]+#\\s*$`."},
+                            "failures": {"type": "array", "items": {"type": "string"}, "description": "Texts that mean the step failed, e.g. `% Access denied`."}
+                        }, "required": ["command", "password_prompt", "prompt"], "additionalProperties": false},
+                        "setup": {"type": "array", "items": {"type": "string"}, "description": "Commands sent first, e.g. `terminal length 0` (pager off)."},
+                        "pager": {"type": "string", "description": "Regular expression of a pager line (`--More--`), answered with a space."},
+                        "exit": {"type": "array", "items": {"type": "string"}, "description": "Commands that end the session, e.g. `exit`."},
+                        "newline": {"type": "string", "enum": ["lf", "cr", "crlf"], "description": "How a typed line ends (default lf)."}
+                    }, "required": ["prompt"], "additionalProperties": false},
+                    "commands": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 200, "description": "The commands to type, in order, one per entry (no line breaks, no ` ; ` inside an entry). Pass the exact commands; the approval may be bound to them."},
+                    "user": {"type": "string", "description": "Remote ssh login user (default: from the ssh config, or the password login item's user)."},
+                    "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
+                    "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
+                    "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions), outermost first, each `[user@]host[:port]` (as for ssh_exec). Usually omit it."},
+                    "reason": {"type": "string", "description": "Why these commands must run on that device; shown to the approver."},
+                    "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
+                },
+                "required": ["host", "commands", "reason"],
                 "additionalProperties": false
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": true}
@@ -686,14 +721,34 @@ struct SshArgs {
     timeout_secs: Option<i64>,
 }
 
+/// `su_user` of `ssh_su_exec`: one user, or the users of a chain in order.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SuUsers {
+    /// `"root"`.
+    One(String),
+    /// `["root", "postgres"]`.
+    Chain(Vec<String>),
+}
+
+impl SuUsers {
+    /// The users in chain order, trimmed.
+    fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(u) => vec![u.trim().to_owned()],
+            Self::Chain(c) => c.into_iter().map(|u| u.trim().to_owned()).collect(),
+        }
+    }
+}
+
 /// Arguments of `ssh_su_exec`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SuArgs {
     /// Destination host.
     host: String,
-    /// User to switch to with `su`.
-    su_user: String,
+    /// User to switch to with `su`, or a chain of users in order.
+    su_user: SuUsers,
     /// Command line.
     command: String,
     /// Login user.
@@ -732,6 +787,33 @@ struct SuArgs {
     /// Templates to render.
     #[serde(default)]
     files: Vec<FileArg>,
+    /// Shown to the approver.
+    reason: String,
+    /// Requested timeout in seconds.
+    timeout_secs: Option<i64>,
+}
+
+/// Arguments of `ssh_session`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionArgs {
+    /// Destination host.
+    host: String,
+    /// Built-in profile name.
+    profile: Option<String>,
+    /// A profile the agent wrote.
+    template: Option<Value>,
+    /// Commands to type, in order.
+    commands: Vec<String>,
+    /// Login user.
+    user: Option<String>,
+    /// ssh port.
+    port: Option<u16>,
+    /// Vault key item to log in with.
+    key: Option<String>,
+    /// Jump hosts, outermost first.
+    #[serde(default)]
+    jump: Vec<String>,
     /// Shown to the approver.
     reason: String,
     /// Requested timeout in seconds.
@@ -1432,6 +1514,7 @@ impl State {
                     | "run_with_secrets"
                     | "ssh_exec"
                     | "ssh_su_exec"
+                    | "ssh_session"
                     | "ssh_copy"
                     | "list_hosts"
                     | "create_secret"
@@ -1479,6 +1562,10 @@ impl State {
             },
             "ssh_su_exec" => match serde_json::from_value::<SuArgs>(args) {
                 Ok(a) => Box::pin(self.ssh_su_exec(a)).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "ssh_session" => match serde_json::from_value::<SessionArgs>(args) {
+                Ok(a) => Box::pin(self.ssh_session(a)).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "ssh_copy" => match serde_json::from_value::<CopyArgs>(args) {
@@ -2234,7 +2321,7 @@ impl State {
     /// `ssh_su_exec` (ADR 0038, S1/S1b): a command as another user through ssh + `su`; the
     /// secret arguments are the same as for `ssh_exec`.
     async fn ssh_su_exec(&self, a: SuArgs) -> ToolOut {
-        let su_user = a.su_user.trim().to_owned();
+        let su_users = a.su_user.into_vec();
         let target = sesa_client::ssh_exec::SshTarget {
             host: a.host.clone(),
             user: a.user,
@@ -2263,12 +2350,85 @@ impl State {
             file_mapping: None,
             file_mode: None,
         };
-        let mut out = Box::pin(self.run_inner(run, Some((target, Some(su_user.clone()))))).await;
+        let mut out = Box::pin(self.run_inner(run, Some((target, Some(su_users.clone()))))).await;
         if !out.is_error && out.data.is_object() {
             out.data["host"] = json!(a.host);
-            out.data["su_user"] = json!(su_user);
+            // the user the command ran as; a chain is also reported in full
+            out.data["su_user"] = json!(su_users.last());
+            if su_users.len() > 1 {
+                out.data["su_chain"] = json!(su_users);
+            }
         }
         out
+    }
+
+    /// `ssh_session` (ADR 0045): commands in the interactive CLI of a network device, with the
+    /// enable step of a built-in profile or of a template the agent wrote.
+    async fn ssh_session(&self, a: SessionArgs) -> ToolOut {
+        use sesa_client::ssh_exec::SessionSource;
+        let source = match (a.profile, a.template) {
+            (Some(p), None) => SessionSource::Profile(p),
+            (None, Some(t)) => SessionSource::Template(t.to_string()),
+            _ => {
+                return ToolOut::err(
+                    "pass exactly one of `profile` (a built-in dialect) and `template` (your own profile)",
+                );
+            }
+        };
+        // refused before the daemon is asked: an invalid profile, template or command list
+        if let Err(m) = sesa_client::ssh_exec::session_profile(&source, &a.commands) {
+            return ToolOut::err(m);
+        }
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let (timeout_secs, timeout_note) = match resolve_timeout(a.timeout_secs, self.limits()) {
+            Ok(t) => t,
+            Err(m) => return ToolOut::err(m),
+        };
+        let mut spec = ExecSpec::capture_only(a.reason.clone(), ExecCommand::Shell(String::new()));
+        spec.capture = true;
+        spec.timeout = Some(Duration::from_secs(timeout_secs));
+        spec.max_output = DEFAULT_MAX_OUTPUT;
+        let target = sesa_client::ssh_exec::SshTarget {
+            host: a.host.clone(),
+            user: a.user,
+            port: a.port,
+            key: a.key,
+            jump: a.jump,
+            forward_agent: false,
+            shell: None,
+        };
+        let commands = a.commands.len();
+        match Box::pin(sesa_client::ssh_exec::ssh_session(&c, spec, target, source, a.commands))
+            .await
+        {
+            Ok(ExecResult::Ran(o)) => {
+                let mut r = ran_result(&o);
+                r.data["host"] = json!(a.host);
+                r.data["commands"] = json!(commands);
+                r.is_error = o.exit_code != 0;
+                for w in &o.warnings {
+                    if !r.text.contains(w.as_str()) {
+                        r.text.push_str(w);
+                        r.text.push('\n');
+                    }
+                }
+                if let Some(n) = &timeout_note {
+                    r.text.push_str(n);
+                    r.text.push('\n');
+                }
+                r
+            }
+            Ok(ExecResult::Pending { request_id }) => pending(request_id),
+            Ok(ExecResult::Denied { reason }) => denied(&reason),
+            Ok(ExecResult::GrantRejected { code, reason }) => grant_rejected(code, &reason),
+            Err(ExecError::Client(e)) => self.cerr(e),
+            Err(e @ ExecError::Spawn { .. }) => ToolOut::err(e.to_string()),
+            Err(ExecError::Io(e)) => ToolOut::err(format!("I/O error: {e}")),
+            Err(ExecError::Usage(m)) => ToolOut::err(m),
+        }
     }
 
     /// `ssh_copy` (ADR 0038, X4): one file or directory through `scp -s`; the local side stays
@@ -2358,7 +2518,7 @@ impl State {
     async fn run_inner(
         &self,
         a: RunArgs,
-        ssh: Option<(sesa_client::ssh_exec::SshTarget, Option<String>)>,
+        ssh: Option<(sesa_client::ssh_exec::SshTarget, Option<Vec<String>>)>,
     ) -> ToolOut {
         if a.command.trim().is_empty() {
             return ToolOut::err("`command` must not be empty");
@@ -2534,9 +2694,15 @@ impl State {
             Some((t, None)) => {
                 Box::pin(sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command)).await
             }
-            Some((t, Some(su_user))) => {
-                Box::pin(sesa_client::ssh_exec::ssh_su_exec(&c, spec, t, su_user, remote_command))
-                    .await
+            Some((t, Some(su_users))) => {
+                Box::pin(sesa_client::ssh_exec::ssh_su_chain_exec(
+                    &c,
+                    spec,
+                    t,
+                    su_users,
+                    remote_command,
+                ))
+                .await
             }
             None => run_with_secrets(&c, spec).await,
         };
@@ -3196,6 +3362,261 @@ mod tests {
             json!({"item":"i","fields":["p"],"recipient_hint":" ","reason":"r"}),
         ] {
             assert!(args(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    /// Every required part of a share request blank or missing, and every out-of-range option.
+    #[test]
+    fn share_params_matrix() {
+        let base = json!({"item":"i","fields":["password"],"recipient_hint":"Alice","reason":"r"});
+        assert!(args(base.clone()).is_ok());
+        let mut accepted = Vec::new();
+        for key in ["item", "recipient_hint", "reason"] {
+            for blank in [json!(""), json!(" "), json!("\t\n"), Value::Null] {
+                let mut v = base.clone();
+                v[key] = blank.clone();
+                if args(v).is_ok() {
+                    accepted.push(format!("{key}={blank}"));
+                }
+            }
+            let mut v = base.clone();
+            v.as_object_mut().unwrap().remove(key);
+            if args(v).is_ok() {
+                accepted.push(format!("no {key}"));
+            }
+        }
+        for (key, bad) in [
+            ("fields", json!([])),
+            ("fields", json!(["", " "])),
+            ("max_access_count", json!(0)),
+            ("max_access_count", json!(-1)),
+            ("expires_in", json!("0s")),
+            ("expires_in", json!("soon")),
+            ("expires_in", json!("-1h")),
+            ("expires_in", json!("")),
+            ("deliver", json!("all")),
+            ("deliver", json!("")),
+            ("deliver", json!("Agent")),
+            ("attachment", json!("a.pem")),
+        ] {
+            let mut v = base.clone();
+            v[key] = bad.clone();
+            if args(v).is_ok() {
+                accepted.push(format!("{key}={bad}"));
+            }
+        }
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+    }
+
+    fn spec(v: Value) -> Result<SecretTarget, String> {
+        build_target(&serde_json::from_value::<SecretSpecArgs>(v).map_err(|e| e.to_string())?)
+    }
+
+    /// Targets of `create_secret` / `capture` that must never be written: reserved and
+    /// agent-control fields, selectors that are not one field, odd names.
+    #[test]
+    fn secret_target_matrix() {
+        let fields = [
+            "*",
+            "all",
+            "",
+            " ",
+            "ssh.private_key",
+            "ssh.sign",
+            "field:",
+            "field:agent_allow",
+            "field:agent_x",
+            "field:sesa_secret_id",
+            "field:SESA_SECRET_ID",
+            "field:a\nb",
+            "attachment:",
+            "attachment:../x",
+            "attachment:a/b",
+            "attachment:a\\b",
+            "attachment:..",
+            "nonsense",
+            "password,username",
+        ];
+        let mut accepted = Vec::new();
+        for f in fields {
+            if spec(json!({"name": "n", "field": f})).is_ok() {
+                accepted.push(format!("new item field {f:?}"));
+            }
+            if spec(json!({"existing": {"item": "demo-login", "field": f}})).is_ok() {
+                accepted.push(format!("existing field {f:?}"));
+            }
+        }
+        for bad in [
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": " "}),
+            json!({"name": "a\nb"}),
+            json!({"name": "a\u{0}b"}),
+            json!({"name": "x".repeat(300)}),
+            json!({"name": "n", "item_type": "card"}),
+            json!({"name": "n", "item_type": "ssh_key"}),
+            json!({"name": "n", "fields": [{"name": "agent_allow", "value": "x"}]}),
+            json!({"name": "n", "fields": [{"name": "sesa_secret_id", "value": "x"}]}),
+            json!({"name": "n", "fields": [{"name": "", "value": "x"}]}),
+        ] {
+            if spec(bad.clone()).is_ok() {
+                accepted.push(bad.to_string());
+            }
+        }
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        for ok in [
+            json!({"name": "n"}),
+            json!({"name": "n", "field": "field:api_token"}),
+            json!({"name": "n", "item_type": "secure_note", "field": "notes"}),
+            json!({"name": "n", "field": "attachment:key.pem"}),
+            json!({"existing": {"item": "demo-login", "field": "totp"}}),
+        ] {
+            assert!(spec(ok.clone()).is_ok(), "{ok}");
+        }
+    }
+
+    /// `su_user` of `ssh_su_exec` is one user or a list of users, nothing else.
+    #[test]
+    fn su_user_is_one_user_or_a_chain() {
+        let su = json!({"host": "web1", "su_user": "root", "command": "id", "reason": "r"});
+        // su_user: one user or a chain, nothing else
+        for (v, want) in [
+            (json!("root"), Some(vec!["root"])),
+            (json!(" root "), Some(vec!["root"])),
+            (json!(["root", "postgres"]), Some(vec!["root", "postgres"])),
+            (json!([]), Some(vec![])),
+            (json!(["root", 1]), None),
+            (json!([["root"]]), None),
+            (json!({"user": "root"}), None),
+            (json!(1), None),
+            (json!(null), None),
+        ] {
+            let mut a = su.clone();
+            a["su_user"] = v.clone();
+            let got = serde_json::from_value::<SuArgs>(a).ok().map(|a| a.su_user.into_vec());
+            let want = want.map(|w| w.into_iter().map(str::to_owned).collect::<Vec<_>>());
+            assert_eq!(got, want, "{v}");
+        }
+    }
+
+    /// The ssh tools take no ssh options and no local-only arguments: unknown fields are an
+    /// error, not ignored.
+    #[test]
+    fn ssh_tools_take_no_options() {
+        let exec = json!({"host": "web1", "command": "id", "reason": "r"});
+        let su = json!({"host": "web1", "su_user": "root", "command": "id", "reason": "r"});
+        let copy = json!({"host": "web1", "direction": "upload", "local_path": "a",
+            "remote_path": "/a", "reason": "r"});
+        assert!(serde_json::from_value::<SshArgs>(exec.clone()).is_ok());
+        assert!(serde_json::from_value::<SuArgs>(su.clone()).is_ok());
+        assert!(serde_json::from_value::<CopyArgs>(copy.clone()).is_ok());
+        let mut accepted = Vec::new();
+        for key in [
+            "options",
+            "ssh_options",
+            "o",
+            "identity_file",
+            "i",
+            "proxy_command",
+            "ProxyCommand",
+            "L",
+            "R",
+            "D",
+            "local_forward",
+            "tty",
+            "pty",
+            "t",
+            "stdin",
+            "capture",
+            "file_mapping",
+            "file_mode",
+            "cwd",
+            "password",
+            "su_password",
+            "sudo",
+        ] {
+            for (tool, base) in [("ssh_exec", &exec), ("ssh_su_exec", &su), ("ssh_copy", &copy)] {
+                let mut v = base.clone();
+                v[key] = json!("x");
+                let ok = match tool {
+                    "ssh_exec" => serde_json::from_value::<SshArgs>(v).is_ok(),
+                    "ssh_su_exec" => serde_json::from_value::<SuArgs>(v).is_ok(),
+                    _ => serde_json::from_value::<CopyArgs>(v).is_ok(),
+                };
+                if ok {
+                    accepted.push(format!("{tool} {key}"));
+                }
+            }
+        }
+        // a device session takes neither options nor secrets, passwords or a shell
+        let session = json!({"host": "sw1", "profile": "cisco-ios", "commands": ["show version"], "reason": "r"});
+        assert!(serde_json::from_value::<SessionArgs>(session.clone()).is_ok());
+        for key in [
+            "options",
+            "o",
+            "password",
+            "enable_password",
+            "enable",
+            "command",
+            "grant",
+            "item",
+            "mapping",
+            "files",
+            "forward_agent",
+            "shell",
+            "su_user",
+            "pty",
+            "expect",
+            "script",
+            "send",
+        ] {
+            let mut v = session.clone();
+            v[key] = json!("x");
+            if serde_json::from_value::<SessionArgs>(v).is_ok() {
+                accepted.push(format!("ssh_session {key}"));
+            }
+        }
+        // the secret arguments of ssh_exec have no meaning for a copy
+        for key in ["grant", "item", "mapping", "files", "forward_agent", "shell", "su_user"] {
+            let mut v = copy.clone();
+            v[key] = json!("x");
+            if serde_json::from_value::<CopyArgs>(v).is_ok() {
+                accepted.push(format!("ssh_copy {key}"));
+            }
+        }
+        for (tool, key) in [("ssh_exec", "su_user"), ("ssh_su_exec", "shell")] {
+            let ok = if tool == "ssh_exec" {
+                let mut v = exec.clone();
+                v[key] = json!("x");
+                serde_json::from_value::<SshArgs>(v).is_ok()
+            } else {
+                let mut v = su.clone();
+                v[key] = json!("x");
+                serde_json::from_value::<SuArgs>(v).is_ok()
+            };
+            if ok {
+                accepted.push(format!("{tool} {key}"));
+            }
+        }
+        assert!(accepted.is_empty(), "accepted: {accepted:?}");
+        // the port is a number in range
+        for port in [json!(-1), json!(65536), json!("22; id"), json!(22.5)] {
+            let mut v = exec.clone();
+            v["port"] = port.clone();
+            assert!(serde_json::from_value::<SshArgs>(v).is_err(), "{port}");
+        }
+    }
+
+    /// Timeouts outside the range never reach a command.
+    #[test]
+    fn timeout_matrix() {
+        for bad in [0, -1, i64::MIN] {
+            assert!(resolve_timeout(Some(bad), BUILTIN_LIMITS).is_err(), "{bad}");
+        }
+        for big in [901, 86_400, i64::MAX] {
+            let (secs, note) = resolve_timeout(Some(big), BUILTIN_LIMITS).unwrap();
+            assert_eq!(secs, BUILTIN_LIMITS.max_secs, "{big}");
+            assert!(note.is_some(), "{big}");
         }
     }
 

@@ -592,12 +592,38 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         }
         Spec { parts: Vec::new(), files: Vec::new(), hint: None, reason: acc.reason.clone() }
     };
+    // a device session (ADR 0045): a built-in profile or a template file
+    let session = match (&a.session, &a.session_template) {
+        (Some(p), _) => Some(sesa_client::ssh_exec::SessionSource::Profile(p.clone())),
+        (None, Some(f)) => {
+            let json = std::fs::read_to_string(f).map_err(|e| {
+                CliError::new(2, format!("cannot read --session-template {}: {e}", f.display()))
+            })?;
+            Some(sesa_client::ssh_exec::SessionSource::Template(json))
+        }
+        (None, None) => None,
+    };
+    if let Some(src) = &session {
+        if has_secrets || !a.render.is_empty() {
+            return Err(CliError::new(
+                2,
+                "--session takes no secrets and no --render: the commands are typed into the CLI of the device as they are",
+            ));
+        }
+        sesa_client::ssh_exec::session_profile(src, &a.command).map_err(|m| CliError::new(2, m))?;
+    }
     let remote = a.command.join(" ");
     let command = ExecCommand::Shell(remote.clone());
     let c = ctx.agent(&a.access.token).await?;
     eprintln!(
         "sesa: requesting approval of `{} {} ...` (waiting for approval if needed)",
-        if a.su.is_some() { "ssh --su" } else { "ssh" },
+        if session.is_some() {
+            "ssh --session"
+        } else if !a.su.is_empty() {
+            "ssh --su"
+        } else {
+            "ssh"
+        },
         a.host
     );
     let mut es = if s.parts.is_empty() {
@@ -639,11 +665,16 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         forward_agent: a.forward_agent,
         shell: a.shell,
     };
-    let res = match &a.su {
-        Some(su) => {
-            Box::pin(sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote)).await
+    let res = match (session, a.su.as_slice()) {
+        (Some(src), _) => {
+            Box::pin(sesa_client::ssh_exec::ssh_session(&c, es, target, src, a.command.clone()))
+                .await
         }
-        None => Box::pin(sesa_client::ssh_exec::ssh_exec(&c, es, target, remote)).await,
+        (None, []) => Box::pin(sesa_client::ssh_exec::ssh_exec(&c, es, target, remote)).await,
+        (None, su) => {
+            Box::pin(sesa_client::ssh_exec::ssh_su_chain_exec(&c, es, target, su.to_vec(), remote))
+                .await
+        }
     }
     .map_err(|e| match e {
         ExecError::Spawn { .. } => CliError::new(e.spawn_exit_code().unwrap_or(126), e.to_string()),

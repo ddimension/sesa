@@ -346,6 +346,7 @@ pub fn run(background: bool) {
             commands::revoke_send,
             commands::list_grants,
             commands::review_deep,
+            commands::decide_repick,
             commands::revoke,
             commands::update_grant,
             commands::create_grant,

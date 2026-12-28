@@ -717,6 +717,7 @@ mod tests {
             deep_available: false,
             deep_state: sesa_client::proto::ReviewState::default(),
             deep: None,
+            repick: Vec::new(),
         }
     }
 

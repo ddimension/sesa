@@ -27,6 +27,7 @@ pub mod profile;
 pub mod project;
 pub mod relay_probe;
 pub mod route;
+pub mod session;
 pub mod settings_transfer;
 pub mod shell;
 pub mod ssh_copy;

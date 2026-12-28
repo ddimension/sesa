@@ -500,6 +500,15 @@ export interface PendingApproval {
   deep_available?: boolean;
   deep_state?: ReviewState;
   deep?: ReviewDetail;
+  /** Logins of an ssh execution the approver may choose again instead of approving; absent for other requests. */
+  repick?: Repick[];
+}
+
+/** A login of an ssh execution that can be chosen again (`decide_repick`). */
+export interface Repick {
+  what: 'key' | 'password' | 'local_agent' | 'su_password' | 'enable_password';
+  /** Index of the jump host (0 = outermost); absent: the destination. */
+  hop?: number;
 }
 
 export interface FieldDescriptor {
@@ -598,6 +607,7 @@ export type AuditKind =
   | 'review_llm_deep'
   | 'ssh_exec'
   | 'ssh_su_exec'
+  | 'ssh_session'
   | 'ssh_copy'
   | 'ssh_host_added'
   | 'ssh_hostkey_changed'

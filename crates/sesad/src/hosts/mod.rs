@@ -137,6 +137,9 @@ pub(crate) struct LoginUpdate {
     pub password: Option<PwLink>,
     /// The run forwarded the agent (F1): `forward_agent_used` is stamped.
     pub forward: bool,
+    /// The approver chose this login by hand (`decide_repick`): the other remembered link
+    /// (key or password) is dropped, so the choice is used alone next time too.
+    pub replace: bool,
 }
 
 /// What the daemon knows about the destination of an announced `ssh_exec` execution.
@@ -638,7 +641,11 @@ impl Inner {
         let Some(mut rec) = Self::find_dest(&all, &ctx.hostname, ctx.port).cloned() else {
             return;
         };
-        let key_changed = upd.key.as_ref().is_some_and(|k| rec.key != *k)
+        let dropped = upd.replace
+            && ((upd.key.is_some() && rec.password != PwLink::default())
+                || (upd.password.is_some() && rec.key != KeyLink::default()));
+        let key_changed = dropped
+            || upd.key.as_ref().is_some_and(|k| rec.key != *k)
             || upd.password.as_ref().is_some_and(|p| rec.password != *p)
             || (upd.forward && rec.forward_agent_used.is_none());
         let due = {
@@ -654,6 +661,15 @@ impl Inner {
         };
         if !due && !key_changed {
             return;
+        }
+        if upd.replace && (upd.key.is_some() || upd.password.is_some()) {
+            // a login chosen by hand stands alone
+            if upd.key.is_none() {
+                rec.key = KeyLink::default();
+            }
+            if upd.password.is_none() {
+                rec.password = PwLink::default();
+            }
         }
         if let Some(k) = upd.key {
             rec.key = k;

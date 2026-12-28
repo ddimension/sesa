@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isDiscoveryCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSuInfo } from './pattern';
+import { isDiscoveryCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText, SU_CHAIN_MAX } from './pattern';
+import { mockPending } from './mockApi';
 
 describe('command patterns', () => {
   it('suggests exact command and first word + " *"', () => {
@@ -194,6 +195,7 @@ describe('patternBlocked', () => {
       host: 'web1',
       suUser: 'root',
       suPassword: true,
+      chain: [{ user: 'root', password: true }],
       command: 'systemctl restart x',
     });
     expect(sshSuInfo('ssh-su web1 --su postgres psql -c x')).toEqual({
@@ -201,10 +203,50 @@ describe('patternBlocked', () => {
       host: 'web1',
       suUser: 'postgres',
       suPassword: false,
+      chain: [{ user: 'postgres', password: false }],
       command: 'psql -c x',
     });
     expect(sshSuInfo('ssh web1 --su root id')).toBeUndefined();
     expect(sshSuInfo('ssh-su web1 id')).toBeUndefined();
+  });
+
+  it('su chains: every step binds (mirrored vectors of sesa-core su_chain_strings)', () => {
+    const m = commandPatternMatch;
+    const id = '0b0e7c64-0000-4000-8000-000000000001';
+    const chain = "ssh-su technik@db1 --su root --su postgres psql -c 'select 1'";
+    const withPw = `ssh-su technik@db1 --su root --su-password ${id} --su postgres psql -c 'select 1'`;
+    const i = sshSuInfo(withPw)!;
+    expect(i.suUser).toBe('postgres');
+    expect(i.chain).toEqual([
+      { user: 'root', password: true },
+      { user: 'postgres', password: false },
+    ]);
+    expect(i.command).toBe("psql -c 'select 1'");
+    expect(suChainText(i)).toBe('technik → root (su password from the vault) → postgres (no password) → command');
+    expect(suChainText(sshSuInfo('ssh-su web1 --su root id')!)).toBe('');
+    expect(suChainText(sshSuInfo('ssh-su web1 --su root --su postgres id')!)).toBe('ssh user → root (no password) → postgres (no password) → command');
+    expect(sshHostPattern(withPw)).toBe(`ssh-su technik@db1 --su root --su-password ${id} --su postgres *`);
+    expect(m(sshHostPattern(withPw)!, withPw)).toBe(true);
+    expect(m(chain, chain)).toBe(true);
+    const no: [string, string][] = [
+      ['ssh-su technik@db1 --su root *', chain],
+      ['ssh-su technik@db1 --su postgres *', chain],
+      ['ssh-su technik@db1 --su root --su postgres *', 'ssh-su technik@db1 --su root id'],
+      ['ssh-su technik@db1 --su root --su postgres *', 'ssh-su technik@db1 --su postgres id'],
+      ['ssh-su technik@db1 --su postgres --su root *', chain],
+      ['ssh-su technik@db1 --su root --su mysql *', chain],
+      ['ssh-su technik@db1 --su root --su postgres *', 'ssh-su technik@db1 --su root --su postgres --su admin id'],
+      ['ssh-su technik@db1 --su root --su postgres *', withPw],
+      [`ssh-su technik@db1 --su root --su postgres --su-password ${id} *`, withPw],
+      ['ssh-su technik@db1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000002 --su postgres *', withPw],
+      ['ssh-su technik@db1 --su * psql *', chain],
+    ];
+    for (const [pattern, command] of no) expect(m(pattern, command), `${pattern} | ${command}`).toBe(false);
+    expect(m('ssh-su technik@db1 --su root --su postgres *', chain)).toBe(true);
+    expect(m('ssh-su technik@db1 --su root --su * psql *', chain)).toBe(true);
+    const five = sshSuInfo('ssh-su h --su a --su b --su c --su d --su e id')!;
+    expect(five.chain.length).toBe(SU_CHAIN_MAX);
+    expect(five.command).toBe('--su e id');
   });
 });
 
@@ -268,5 +310,96 @@ describe('agent forwarding marker (F1)', () => {
     expect(sshForwardsAgent(plain)).toBe(false);
     expect(sshForwardsAgent('ssh web1 -A id')).toBe(false);
     expect(sshForwardsAgent('ssh-su -A web1 --su root id')).toBe(true);
+  });
+});
+
+describe('device sessions (ADR 0045)', () => {
+  const id = '0b0e7c64-0000-4000-8000-000000000001';
+  const h = 'a'.repeat(64);
+  const c = `ssh-session -i SHA256:A -p 2222 ops@sw1 --profile cisco-ios --enable-password ${id} -- show version ; show clock`;
+  const t = `ssh-session sw1 --template ${h} -- show version`;
+  const m = commandPatternMatch;
+
+  it('takes a session string apart (mirrored vectors of ssh_session_info)', () => {
+    expect(isSshCommandString(c)).toBe(true);
+    expect(sshSessionInfo(c)).toEqual({
+      sshUser: 'ops',
+      host: 'sw1',
+      profile: 'cisco-ios',
+      template: null,
+      enablePassword: true,
+      commands: ['show version', 'show clock'],
+    });
+    expect(sshSessionInfo(t)).toMatchObject({ profile: null, template: h, enablePassword: false, commands: ['show version'] });
+    expect(sshSessionInfo('ssh sw1 show version')).toBeUndefined();
+    expect(sshSessionInfo('ssh-session sw1 show version')).toBeUndefined();
+    expect(sshSessionInfo('ssh-session sw1 --profile cisco-ios show version')).toBeUndefined();
+    expect(sshSuInfo(c)).toBeUndefined();
+  });
+
+  it('binds profile, template hash and enable password item (mirrored vectors of command_pattern_match)', () => {
+    expect(m(c, c)).toBe(true);
+    const pat = sshHostPattern(c);
+    expect(pat).toBe(`ssh-session -i SHA256:A -p 2222 ops@sw1 --profile cisco-ios --enable-password ${id} -- *`);
+    const withHead = (head: string, tail: string) => `ssh-session -i SHA256:A -p 2222 ${head} -- ${tail}`;
+    expect(m(pat!, withHead(`ops@sw1 --profile cisco-ios --enable-password ${id}`, 'show clock'))).toBe(true);
+    for (const other of [
+      `ops@sw10 --profile cisco-ios --enable-password ${id}`,
+      `root@sw1 --profile cisco-ios --enable-password ${id}`,
+      `sw1 --profile cisco-ios --enable-password ${id}`,
+      `ops@sw1 --profile cisco-asa --enable-password ${id}`,
+      `ops@sw1 --template ${h} --enable-password ${id}`,
+      'ops@sw1 --profile cisco-ios',
+      'ops@sw1 --profile cisco-ios --enable-password 0b0e7c64-0000-4000-8000-000000000002',
+    ]) {
+      expect(m(pat!, withHead(other, 'show clock')), other).toBe(false);
+    }
+    const tp = sshHostPattern(t);
+    expect(tp).toBe(`ssh-session sw1 --template ${h} -- *`);
+    expect(m(tp!, `ssh-session sw1 --template ${h} -- show clock`)).toBe(true);
+    expect(m(tp!, `ssh-session sw1 --template ${'b'.repeat(64)} -- show clock`)).toBe(false);
+    expect(m('ssh-session sw1 --template * -- *', t)).toBe(false);
+    expect(m('ssh-session sw1 --profile cisco-* -- show *', 'ssh-session sw1 --profile cisco-ios -- show clock')).toBe(true);
+    for (const p of ['ssh-session *', 'ssh *', 'ssh-su *', 'ssh sw1 *', 'ssh-session sw1 *', '*']) {
+      expect(m(p, c), p).toBe(false);
+      expect(m(p, t), p).toBe(false);
+    }
+    expect(m(pat!, 'ssh -i SHA256:A -p 2222 ops@sw1 show clock')).toBe(false);
+    expect(sshForwardsAgent('ssh-session -A sw1 --profile cisco-ios -- x')).toBe(false);
+    expect(sshHostPattern('ssh-session sw1 --profile cisco-ios --')).toBeUndefined();
+    expect(sshHostPattern('ssh-session sw1 -- show clock')).toBeUndefined();
+    expect(sshHostPattern('ssh-session sw* --profile cisco-ios -- show clock')).toBeUndefined();
+  });
+
+  it('offers exact and this host, never a first-word or "any command" pattern', () => {
+    expect(patternSuggestions(c)).toEqual({ exact: c, host: sshHostPattern(c) });
+    expect(patternSuggestions('ssh-session sw1 --profile cisco-ios -- show x*')).toEqual({ host: 'ssh-session sw1 --profile cisco-ios -- *' });
+  });
+
+  it('shows profile, template lines and the command list of the mock approvals', () => {
+    for (const kind of ['sshsession', 'sshsessiontemplate'] as const) {
+      const p = mockPending(kind);
+      if (p.kind.type !== 'capture_command') throw new Error('kind');
+      const info = sshSessionInfo(p.kind.command);
+      expect(info?.host).toBe('core-sw-01.example.invalid');
+      expect(info?.sshUser).toBe('technik');
+      expect(info?.enablePassword).toBe(true);
+      expect(info?.commands).toEqual(['show version', 'show running-config | include ^hostname', 'show interfaces status', 'show vlan brief']);
+      const lines = sessionTemplateLines(p.kind.context);
+      if (kind === 'sshsession') {
+        expect(info?.profile).toBe('cisco-ios');
+        expect(lines).toEqual([]);
+        expect(p.findings ?? []).toEqual([]);
+      } else {
+        expect(info?.template).toMatch(/^[0-9a-f]{64}$/);
+        expect(p.kind.context).toContain(info!.template!);
+        expect(lines).toHaveLength(6);
+        expect(lines[0]).toBe('prompt pattern: ^core-sw-01>\\s*$');
+        expect(lines).toContain('enable command: enable');
+        expect((p.findings ?? []).map((f) => f.code)).toEqual(['session_template', 'session_template_enable']);
+      }
+    }
+    expect(sessionTemplateLines(null)).toEqual([]);
+    expect(sessionTemplateLines('key: x | password: template: y')).toEqual([]);
   });
 });

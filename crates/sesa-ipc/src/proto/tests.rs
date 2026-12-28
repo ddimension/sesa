@@ -42,6 +42,7 @@ fn pending(kind: PendingKind) -> PendingApproval {
         deep_available: false,
         deep_state: ReviewState::default(),
         deep: None,
+        repick: Vec::new(),
     }
 }
 
@@ -118,6 +119,48 @@ fn ssh_pending_roundtrips_and_old_form_still_parses() {
         serde_json::to_string(&Request::SshAgentInfo).unwrap(),
         r#"{"type":"ssh_agent_info"}"#
     );
+}
+
+#[test]
+fn the_manual_choice_has_a_stable_wire_form_and_is_absent_when_empty() {
+    let mut p = ssh_pending();
+    // a daemon that offers nothing omits the field; an old approver ignores it
+    assert!(!serde_json::to_string(&p).unwrap().contains("\"repick\""));
+    p.repick = vec![
+        Repick { what: RepickWhat::Key, hop: None },
+        Repick { what: RepickWhat::Password, hop: Some(1) },
+        Repick { what: RepickWhat::LocalAgent, hop: None },
+        Repick { what: RepickWhat::SuPassword, hop: None },
+        Repick { what: RepickWhat::EnablePassword, hop: None },
+    ];
+    let j = serde_json::to_string(&p).unwrap();
+    assert!(
+        j.contains(
+            r#""repick":[{"what":"key"},{"what":"password","hop":1},{"what":"local_agent"},{"what":"su_password"},{"what":"enable_password"}]"#
+        ),
+        "{j}"
+    );
+    assert_eq!(serde_json::from_str::<PendingApproval>(&j).unwrap(), p);
+    let id = RequestId::new();
+    let r = Request::DecideRepick {
+        request_id: id,
+        repick: Repick { what: RepickWhat::Password, hop: None },
+    };
+    assert_eq!(
+        serde_json::to_string(&r).unwrap(),
+        format!(r#"{{"type":"decide_repick","request_id":"{id}","repick":{{"what":"password"}}}}"#)
+    );
+    assert!(r.is_approver_only());
+    assert!(!Request::SshExecRepick { id: "x".into() }.is_approver_only());
+    for w in [
+        RepickWhat::Key,
+        RepickWhat::Password,
+        RepickWhat::LocalAgent,
+        RepickWhat::SuPassword,
+        RepickWhat::EnablePassword,
+    ] {
+        assert_eq!(serde_json::to_string(&w).unwrap(), format!("\"{}\"", w.as_str()));
+    }
 }
 
 fn pick_pending() -> PendingApproval {
@@ -471,9 +514,16 @@ fn requests() -> Vec<Request> {
             forward_agent: true,
             shell: Some(RemoteShell::Cmd),
             wraps_secrets: true,
+            session_template: None,
         },
         Request::SshExecLearn { id: "x".into(), keys: vec!["[host]:22 ssh-ed25519 AAAA".into()] },
-        Request::SshExecPassword { id: "x".into(), su: false },
+        Request::SshExecPassword { id: "x".into(), su: false, step: 0 },
+        Request::SshExecPassword { id: "x".into(), su: true, step: 1 },
+        Request::SshExecRepick { id: "x".into() },
+        Request::DecideRepick {
+            request_id: RequestId::new(),
+            repick: Repick { what: RepickWhat::Password, hop: Some(1) },
+        },
         Request::SshExecAgentClose { id: "x".into() },
         Request::HostFacts { id: "x".into(), output: Some("Linux 6.1 x86_64".into()), error: None },
         Request::ListHosts { query: Some("web".into()) },
@@ -950,6 +1000,7 @@ fn approver_only_classification() {
                 | "ssh_exec_learn"
                 | "ssh_exec_done"
                 | "ssh_exec_password"
+                | "ssh_exec_repick"
                 | "host_facts"
                 | "list_hosts"
                 | "share_via_send"

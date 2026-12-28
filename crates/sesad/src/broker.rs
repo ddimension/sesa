@@ -207,6 +207,8 @@ pub struct LoginPick {
     pub port: u16,
     /// Key or password login.
     pub kind: crate::sshagent::LoginKind,
+    /// The approver asked for this pick (`decide_repick`): the picked item is used alone.
+    pub manual: bool,
 }
 
 /// One part of a multi-part request.
@@ -750,6 +752,7 @@ impl Inner {
                 env_names: &env,
                 mode: Some(ctx.req.mode),
                 agent_ssh_patterns: &ssh_patterns,
+                session_template: None,
             })
         };
         let llm_state = if ctx.ssh.is_some() || ctx.helper.is_some() {
@@ -819,6 +822,7 @@ impl Inner {
             deep_available: self.deep_available(llm_req.is_some()),
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: self.ssh.repick_options(ctx.req.agent_id, ctx.req.command.as_deref()),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.req.agent_id);
@@ -852,12 +856,14 @@ impl Inner {
     ) -> RequestId {
         let now = self.clock.now();
         let id = RequestId::new();
+        let template = self.ssh.exec_session_template(agent_id, &a.command);
         let findings = self.review(&crate::review::ReviewInput {
             reason: &a.reason,
             command: Some(&a.command),
             item_hosts: &[],
             env_names: &[],
             mode: None,
+            session_template: template.as_deref(),
             ..Default::default()
         });
         let llm_state = self.llm_state_for(&findings);
@@ -870,6 +876,7 @@ impl Inner {
                     item_hosts: &[],
                     env_names: &[],
                     mode: None,
+                    session_template: template.as_deref(),
                     ..Default::default()
                 },
                 Vec::new(),
@@ -903,6 +910,7 @@ impl Inner {
             deep_available: self.deep_available(llm_req.is_some()),
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: self.ssh.repick_options(agent_id, Some(&a.command)),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(agent_id);
@@ -1023,6 +1031,7 @@ impl Inner {
             deep_available: self.deep_available(llm_req.is_some()),
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: Vec::new(),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
@@ -1147,6 +1156,7 @@ impl Inner {
             deep_available: self.deep_available(llm_req.is_some()),
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: self.ssh.repick_options(ctx.agent_id, ctx.command.as_deref()),
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
         ev.agent_id = Some(ctx.agent_id);
@@ -1221,6 +1231,7 @@ impl Inner {
             deep_available: false,
             deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
+            repick: Vec::new(),
         };
         self.broker.insert(
             pending.clone(),
@@ -1237,6 +1248,49 @@ impl Inner {
         let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         (id, code)
+    }
+
+    /// `DecideRepick`: the approver answers the approval of an ssh execution with "choose
+    /// another login". The request is withdrawn (the agent side sees a denial with that
+    /// reason); the choice is remembered for the destination until the client announces the
+    /// execution again, which then asks for the pick (or takes the caller's ssh-agent) and
+    /// for a new approval of the command with the new login. The pending approval is never
+    /// edited in place: its string binds the login.
+    pub fn decide_repick(
+        self: &Arc<Self>,
+        id: RequestId,
+        repick: sesa_ipc::proto::Repick,
+    ) -> Response {
+        let Some((kind, pending)) = self.broker.open_kind(id) else {
+            return err(ErrorCode::NotFound, "no such pending request");
+        };
+        let (agent_id, command) = match &pending.kind {
+            PendingKind::CaptureCommand { agent_id, command, .. } => (*agent_id, command.clone()),
+            PendingKind::Access { agent_id, command: Some(c), .. }
+            | PendingKind::Multi { agent_id, command: Some(c), .. } => (*agent_id, c.clone()),
+            _ => return bad("this request has no ssh login to choose again"),
+        };
+        if !pending.repick.contains(&repick) || !self.ssh.force_repick(agent_id, &command, repick) {
+            return bad("this request does not offer that choice");
+        }
+        let now = self.clock.now();
+        self.broker.resolve_denied(
+            id,
+            "the approver wants to choose another login for this ssh execution; sesa asks again (repeat the same call if this client does not do it itself)".into(),
+            now,
+        );
+        let mut ev = self.ev(AuditKind::ApprovalDenied);
+        ev.detail = Some(format!(
+            "repick={}{}",
+            repick.what.as_str(),
+            repick.hop.map_or_default(|h| format!(" hop={h}"))
+        ));
+        audit_subject(&mut ev, &kind);
+        self.audit.record(ev);
+        let _ = self
+            .events
+            .send(Event::ApprovalResolved { request_id: id, outcome: ApprovalOutcome::Denied });
+        Response::Ok
     }
 
     /// Waits for the decision of an access request and serves the values when approved.
