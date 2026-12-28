@@ -8,8 +8,8 @@ This environment and the e2e script run on Linux; Windows manual tests are in [w
 
 | Service | Image | Port | Container |
 |---|---|---|---|
-| Vaultwarden (SSO on, `SSO_ONLY=false`) | `vaultwarden/server:1.37.5` | 18080 | `sesa-testenv-vaultwarden` |
-| Vaultwarden without SSO (`SSO_ENABLED=false`, user `bob@sesa.test`, TOTP 2FA) | `vaultwarden/server:1.37.5` | 18082 | `sesa-testenv-vaultwarden-nosso` |
+| Vaultwarden (SSO on, `SSO_ONLY=false`) | `vaultwarden/server:1.38.0` | 18080 | `sesa-testenv-vaultwarden` |
+| Vaultwarden without SSO (`SSO_ENABLED=false`, user `bob@sesa.test`, TOTP 2FA) | `vaultwarden/server:1.38.0` | 18082 | `sesa-testenv-vaultwarden-nosso` |
 | Keycloak (`start-dev`, realm import) | `quay.io/keycloak/keycloak:26.4` (running: 26.4.7) | 18081 | `sesa-testenv-keycloak` |
 | OpenSSH server for `sshpass` and ssh-agent tests (password and public-key auth, user `sesa`, no root login) | built from `testenv/sshd/Dockerfile` (`alpine:3.22` + `openssh-server` + `openssh-client-default`, the client for the relay ssh-agent test), image `sesa-testenv-sshd:1` | 18022 | `sesa-testenv-sshd` |
 

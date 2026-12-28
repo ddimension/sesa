@@ -10,7 +10,7 @@ use url::Url;
 pub const CLIENT_NAME: &str = "cli";
 /// `Bitwarden-Client-Version` sent with every request: the Bitwarden compatibility version
 /// that Vaultwarden 1.37.x reports (`/api/config`). Bump together with the SDK rev.
-pub const CLIENT_VERSION: &str = "2026.6.0";
+pub const CLIENT_VERSION: &str = "2026.11.5";
 /// `Device-Type` (25 = Linux CLI).
 pub const DEVICE_TYPE: &str = "25";
 /// Device name shown in the Vaultwarden "devices" list.

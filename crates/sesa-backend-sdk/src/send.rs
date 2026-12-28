@@ -6,6 +6,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use bitwarden_api_api::models::AuthType;
 use bitwarden_core::key_management::{KeySlotIds, SymmetricKeySlotId};
 use bitwarden_crypto::{KeyStore, OctetStreamBytes, PrimitiveEncryptable};
 use secrecy::ExposeSecret;
@@ -168,8 +169,15 @@ pub(crate) fn build(
         .encrypt(&mut ctx, SymmetricKeySlotId::User)
         .map_err(crypto)?
         .to_string();
+    // Required since Vaultwarden 1.38, ignored before.
+    let auth_type = if send.password.is_some() {
+        AuthType::Password
+    } else {
+        AuthType::None
+    };
     let mut body = json!({
         "type": kind,
+        "authType": auth_type,
         "name": name,
         "notes": notes,
         "key": wrapped,
@@ -252,6 +260,7 @@ mod tests {
         let b = build(&st, &s, new_key()).unwrap();
         let url = access_url("https://vw.example/", "AccessId", &b.key);
         assert_eq!(b.body["type"], 0);
+        assert_eq!(b.body["authType"], 2, "no password");
         assert!(b.body["password"].is_null());
         let name = b.body["name"].as_str().unwrap();
         assert_eq!(dec_with_url_key(&st, &url, name), b"sesa share demo");
@@ -281,6 +290,7 @@ mod tests {
         let b = build(&st, &s, new_key()).unwrap();
         let url = access_url("http://localhost:18080", "AID", &b.key);
         assert_eq!(b.body["type"], 1);
+        assert_eq!(b.body["authType"], 1, "password");
         let data = b.file_data.as_ref().unwrap();
         assert_eq!(b.body["fileLength"], data.len());
         let fname = b.body["file"]["fileName"].as_str().unwrap();

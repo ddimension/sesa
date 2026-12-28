@@ -9,6 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bitwarden_api_api::models::{
     CipherDetailsResponseModel, CipherRequestModel, CollectionDetailsResponseModel,
+    PrivateKeysResponseModel,
 };
 use bitwarden_collections::collection::Collection;
 use bitwarden_collections::collection_client::CollectionsClient;
@@ -58,6 +59,23 @@ const MAX_WRITE_ATTEMPTS: usize = 3;
 const MAX_TOTP_PROMPTS: usize = 3;
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Servers before Vaultwarden 1.38 may send only `privateKey`, which means V1 encryption.
+fn account_state(profile: &Value) -> Result<WrappedAccountCryptographicState> {
+    let keys = &profile["accountKeys"];
+    if keys.is_null() {
+        let private_key = profile["privateKey"]
+            .as_str()
+            .ok_or_else(|| internal("sync: profile.privateKey missing"))?
+            .parse()
+            .map_err(|_| internal("sync: profile.privateKey malformed"))?;
+        return Ok(WrappedAccountCryptographicState::V1 { private_key });
+    }
+    let keys: PrivateKeysResponseModel = serde_json::from_value(keys.clone())
+        .map_err(|_| internal("sync: profile.accountKeys malformed"))?;
+    WrappedAccountCryptographicState::try_from(&keys)
+        .map_err(|e| internal(format!("sync: profile.accountKeys: {e}")))
+}
 
 fn placeholder_kdf() -> Kdf {
     Kdf::PBKDF2 {
@@ -680,9 +698,7 @@ impl Inner {
             user_id: Some(user_id),
             kdf_params: kdf,
             email: self.email.clone(),
-            account_cryptographic_state: WrappedAccountCryptographicState::V1 {
-                private_key: enc("privateKey")?,
-            },
+            account_cryptographic_state: account_state(p)?,
             method,
             upgrade_token: None,
         };
@@ -2675,6 +2691,31 @@ mod tests {
     use super::*;
     use crate::auth::TokenResponse;
     use crate::device::MemoryStore;
+
+    #[test]
+    fn account_state_reads_v1_with_and_without_account_keys() {
+        const KEY: &str = "2.AAAAAAAAAAAAAAAAAAAAAA==|AAAAAAAAAAAAAAAAAAAAAA==|\
+                           AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        let old = serde_json::json!({ "privateKey": KEY });
+        let new = serde_json::json!({ "privateKey": KEY, "accountKeys": {
+            "publicKeyEncryptionKeyPair": { "publicKey": "AA==", "wrappedPrivateKey": KEY },
+            "signatureKeyPair": null, "securityState": null,
+        }});
+        for p in [old, new] {
+            let s = account_state(&p).unwrap();
+            assert!(
+                matches!(s, WrappedAccountCryptographicState::V1 { .. }),
+                "{p}"
+            );
+        }
+        assert!(account_state(&serde_json::json!({})).is_err());
+        // A V2 signature next to a V1 key hints at a downgrade by the server.
+        let mixed = serde_json::json!({ "accountKeys": {
+            "publicKeyEncryptionKeyPair": { "publicKey": "AA==", "wrappedPrivateKey": KEY },
+            "securityState": { "securityState": "AA==", "securityVersion": 2 },
+        }});
+        assert!(account_state(&mixed).is_err());
+    }
 
     #[test]
     fn org_keys_of_lists_id_and_key() {

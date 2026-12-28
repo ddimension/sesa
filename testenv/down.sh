@@ -10,6 +10,6 @@ echo "sesa-testenv stopped."
 if [ $PURGE = 1 ]; then
   if [ $YES = 0 ]; then read -r -p "Delete data in $DATA/{vw-data,vw-nosso-data,kc-data}? [y/N] " r; [[ $r =~ ^[yY]$ ]] || { echo "Aborted."; exit 0; }; fi
   # Container files may belong to other UIDs -> delete via a throwaway container
-  docker run --rm -v "$DATA:/d" --entrypoint sh vaultwarden/server:1.37.5 -c 'rm -rf /d/vw-data /d/vw-nosso-data /d/kc-data'
+  docker run --rm -v "$DATA:/d" --entrypoint sh vaultwarden/server:1.38.0 -c 'rm -rf /d/vw-data /d/vw-nosso-data /d/kc-data'
   echo "Data deleted."
 fi

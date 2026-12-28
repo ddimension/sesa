@@ -78,6 +78,8 @@ pub async fn create(http: &Http, sdk: &Client, email: &str, device_id: Uuid) -> 
 pub enum Answer {
     Pending,
     Denied,
+    /// Vaultwarden deletes a request when it is denied or expires.
+    Gone,
     /// The user key encrypted to our public key.
     Approved(SecretString),
 }
@@ -91,19 +93,30 @@ pub async fn poll(http: &Http, id: Uuid, access_code: &SecretString) -> Result<A
         .await?;
     let st = resp.status().as_u16();
     let txt = resp.text().await.unwrap_or_default();
+    if is_gone(st, &txt) {
+        return Ok(Answer::Gone);
+    }
     if !(200..300).contains(&st) {
         return Err(map_api_error(st, &txt, None));
     }
     let v: Value = serde_json::from_str(&txt)
         .map_err(|e| BackendError::Internal(format!("auth request response: {e}")))?;
-    Ok(match v["requestApproved"].as_bool() {
-        None => Answer::Pending,
-        Some(false) => Answer::Denied,
-        Some(true) => match v["key"].as_str() {
-            Some(k) => Answer::Approved(k.to_owned().into()),
-            None => Answer::Pending,
-        },
-    })
+    Ok(answer_of(&v))
+}
+
+/// `requestApproved` of an open request is null up to Vaultwarden 1.37 and false since 1.38, so
+/// only `responseDate` tells a refusal from a request nobody answered yet.
+fn answer_of(v: &Value) -> Answer {
+    match (v["requestApproved"].as_bool(), v["key"].as_str()) {
+        (Some(true), Some(k)) => Answer::Approved(k.to_owned().into()),
+        (Some(false), _) if v["responseDate"].is_string() => Answer::Denied,
+        _ => Answer::Pending,
+    }
+}
+
+/// Vaultwarden answers a poll for a deleted request with HTTP 400 "`AuthRequest` doesn't exist".
+fn is_gone(status: u16, body: &str) -> bool {
+    status == 404 || (status == 400 && body.contains("AuthRequest doesn't exist"))
 }
 
 /// Pending request as listed to an approving device (no secrets).
@@ -139,8 +152,7 @@ pub fn parse_pending(email: &str, v: &Value) -> Vec<PendingRequest> {
                 id,
                 fingerprint: fingerprint_of(email, &pk).ok()?,
                 public_key: pk,
-                answered: r["requestApproved"].as_bool().is_some()
-                    || r["responseDate"].as_str().is_some(),
+                answered: r["requestApproved"] == true || r["responseDate"].is_string(),
             })
         })
         .collect()
@@ -165,6 +177,12 @@ pub async fn wait(
                     "device login denied on the other device".into(),
                 ));
             }
+            Answer::Gone => {
+                return Err(BackendError::Auth(
+                    "device login: the login request expired or was deleted (or denied on the other device)"
+                        .into(),
+                ));
+            }
             Answer::Pending => {}
         }
         if Instant::now() >= deadline {
@@ -173,5 +191,73 @@ pub async fn wait(
             ));
         }
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_deleted_request_is_gone_and_other_errors_are_not() {
+        assert!(is_gone(400, r#"{"message":"AuthRequest doesn't exist"}"#));
+        assert!(is_gone(404, ""));
+        assert!(!is_gone(400, r#"{"message":"invalid access code"}"#));
+        assert!(!is_gone(500, "AuthRequest doesn't exist"));
+        assert!(!is_gone(200, "{}"));
+    }
+
+    #[test]
+    fn an_open_request_is_pending_on_old_and_new_servers() {
+        let date = "2026-12-27T09:00:00.000000Z";
+        let of = |approved: Value, key: Value, answered: Value| {
+            answer_of(&json!({
+                "requestApproved": approved, "key": key, "responseDate": answered,
+            }))
+        };
+        assert!(matches!(
+            of(Value::Null, Value::Null, Value::Null),
+            Answer::Pending
+        ));
+        assert!(matches!(
+            of(json!(false), Value::Null, Value::Null),
+            Answer::Pending
+        ));
+        assert!(matches!(
+            of(json!(false), Value::Null, json!(date)),
+            Answer::Denied
+        ));
+        assert!(matches!(
+            of(json!(true), json!("4.key"), json!(date)),
+            Answer::Approved(_)
+        ));
+        assert!(matches!(
+            of(json!(true), Value::Null, json!(date)),
+            Answer::Pending
+        ));
+    }
+
+    /// Throwaway RSA public key (SPKI DER).
+    const PUBLIC_KEY: &str = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAxpYTIHRGxT3U3+8tgsjgr9yVodsKuxS+93/3CY15WI5anox7wMeOHlMIlapolGeE2hKn0EykEjwrmp1KmxCbo7hzzEv5ZRi0t9wpg8ibVBpx5fPSq5fbPsutGRmKzn9PvQbrgJIsmstypUWwfisKABqyVZKezYIgGvflWYFEZObp0mOSVEETemRHYC+dvixpozrneJ+fUzkeqkJlBxYnGZRFJ77T4oJ0cohEfEZlTvKr44udsO8fr29hrX1JMCBzXSD33j2ngniSyZR7R5AcmwbSIpNbmjM/FSu8ThDSmFUHo9VqS3amarSsMe5XHbGCSEjMMfTmevf9ucxg914BiQIDAQAB";
+
+    #[test]
+    fn only_answered_requests_are_skipped_by_the_approver() {
+        let req = |approved: Value, answered: Value| {
+            json!({ "data": [{
+                "id": "00000000-0000-0000-0000-000000000001",
+                "publicKey": PUBLIC_KEY,
+                "requestApproved": approved, "responseDate": answered,
+            }]})
+        };
+        for (v, want) in [
+            (req(Value::Null, Value::Null), false),
+            (req(json!(false), Value::Null), false),
+            (req(json!(false), json!("2026-12-27T09:00:00Z")), true),
+            (req(json!(true), Value::Null), true),
+        ] {
+            let parsed = parse_pending("a@example.test", &v);
+            assert_eq!(parsed.len(), 1);
+            assert_eq!(parsed[0].answered, want, "{v}");
+        }
     }
 }

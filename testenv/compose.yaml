@@ -20,7 +20,7 @@ services:
       - ../.testenv/kc-data:/opt/keycloak/data/h2
 
   vaultwarden:
-    image: vaultwarden/server:1.37.5
+    image: vaultwarden/server:1.38.0
     container_name: sesa-testenv-vaultwarden
     network_mode: host
     depends_on: [keycloak]
@@ -51,7 +51,7 @@ services:
 
   # Second instance WITHOUT SSO (password login, TOTP 2FA, multi-instance tests; P0.6)
   vaultwarden-nosso:
-    image: vaultwarden/server:1.37.5
+    image: vaultwarden/server:1.38.0
     container_name: sesa-testenv-vaultwarden-nosso
     network_mode: host
     restart: unless-stopped
