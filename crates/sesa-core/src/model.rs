@@ -720,7 +720,7 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
             rest = after;
             continue;
         }
-        if matches!(tok, "-i" | "--password" | "-J" | "-p") {
+        if matches!(tok, "--shell" | "-i" | "--password" | "-J" | "-p") {
             let (val, after2) = after.split_once(' ')?;
             markers.push((tok, val));
             rest = after2;
@@ -780,7 +780,7 @@ fn take_marker(s: &str) -> Option<(&str, &str, &str)> {
 
 /// Matches a command pattern against a command. Commands that are ssh/scp approval strings
 /// (`ssh ...`, `ssh-su ...`, `scp-up ...`, `scp-down ...`) are matched token-aware (ADR 0038): the verb, the
-/// login markers (`-A` agent forwarding, `-i`, `--password`, `-J`, `-p`) and the destination are matched token by token
+/// login markers (`-A` agent forwarding, `--shell`, `-i`, `--password`, `-J`, `-p`) and the destination are matched token by token
 /// (`*` never crosses a space, markers must match exactly, a pattern without markers does not
 /// cover a command with markers; the lone `ssh *`, `scp-up *`, `scp-down *` match everything); only the remote
 /// command / path part is a plain glob. Other commands use [`glob_match`].
@@ -948,7 +948,7 @@ pub fn ssh_pattern_reaches_account(pattern: &str, command: &str) -> bool {
 }
 
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
-/// and including the host token (login markers `-A` (agent forwarding), `-i`, `--password`, `-J` (the route), `-p`, `user@` kept; for
+/// and including the host token (login markers `-A` (agent forwarding), `--shell`, `-i`, `--password`, `-J` (the route), `-p`, `user@` kept; for
 /// `ssh-su` also `--su USER [--su-password ID]`), then ` *` for `ssh` / `ssh-su` or `*` after
 /// `host:` for `scp-up` / `scp-down`.
 /// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
@@ -968,7 +968,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
         let t = toks.next()?;
         match t {
             "-A" if !scp => kept.push(t.to_owned()),
-            "-i" | "--password" | "-J" | "-p" => {
+            "--shell" | "-i" | "--password" | "-J" | "-p" => {
                 kept.push(t.to_owned());
                 kept.push(toks.next()?.to_owned());
             }
@@ -1554,6 +1554,28 @@ mod tests {
             Some("scp-down -i SHA256:abc db1:*")
         );
         assert_eq!(p("scp-up u@db1:/a /b").as_deref(), Some("scp-up u@db1:*"));
+        // the remote shell marker (R1) binds like the login markers
+        assert_eq!(
+            p("ssh --shell cmd web1 dir").as_deref(),
+            Some("ssh --shell cmd web1 *")
+        );
+        assert!(command_pattern_match(
+            "ssh --shell cmd web1 *",
+            "ssh --shell cmd web1 dir"
+        ));
+        assert!(!command_pattern_match(
+            "ssh web1 *",
+            "ssh --shell cmd web1 dir"
+        ));
+        assert!(!command_pattern_match(
+            "ssh --shell cmd web1 *",
+            "ssh --shell powershell web1 dir"
+        ));
+        assert!(!command_pattern_match(
+            "ssh --shell cmd web1 *",
+            "ssh web1 dir"
+        ));
+        assert!(command_pattern_match("ssh *", "ssh --shell cmd web1 dir"));
         // not ssh, malformed, or glob characters: no suggestion
         assert_eq!(p("psql -c x"), None);
         assert_eq!(p("ssh web1"), None);

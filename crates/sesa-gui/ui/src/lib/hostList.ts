@@ -15,8 +15,14 @@ export function hostKeysText(h: HostInfo): string {
 }
 
 /** Short operating system label (`Debian GNU/Linux 12`), `-` when unknown. */
+/** `Windows (cmd)` for a host whose login shell is Windows'; empty otherwise. */
+function windowsShell(h: HostInfo): string {
+  const s = h.facts?.shell;
+  return s === 'cmd' || s === 'powershell' ? `Windows (${s})` : '';
+}
+
 export function hostOs(h: HostInfo): string {
-  const n = clean(h.facts?.os_pretty_name ?? h.facts?.uname ?? '');
+  const n = clean(h.facts?.os_pretty_name ?? h.facts?.uname ?? windowsShell(h));
   return n || (h.facts_error ? 'unknown' : '-');
 }
 

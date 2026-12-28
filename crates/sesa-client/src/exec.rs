@@ -2367,6 +2367,7 @@ mod signal_tests {
             sshpass_id: None,
             sshpass: None,
             copy: None,
+            shell: Default::default(),
             su: Some(crate::ssh_exec::SuPlan {
                 user: "root".into(),
                 marker: "SESA-SU-READY-t".into(),

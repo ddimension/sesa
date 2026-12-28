@@ -4,7 +4,7 @@ export type PatternChoice = 'any' | 'exact' | 'host' | 'first' | 'custom' | 'kee
 
 /**
  * "This host" pattern of an ssh/scp approval command (mirror of `ssh_host_pattern` in
- * sesa-core): everything up to and including the host token (markers `-A`, `-i`, `--password`, `-J`, `-p`
+ * sesa-core): everything up to and including the host token (markers `-A`, `--shell`, `-i`, `--password`, `-J`, `-p`
  * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`), then ` *` (ssh, ssh-su) or
  * `*` after `host:` (scp-up / scp-down). `undefined` for other commands, malformed strings or
  * glob characters in the kept part.
@@ -27,7 +27,7 @@ export function sshHostPattern(command: string | null | undefined): string | und
       kept.push(t);
       continue;
     }
-    if (t === '-i' || t === '--password' || t === '-J' || t === '-p') {
+    if (t === '--shell' || t === '-i' || t === '--password' || t === '-J' || t === '-p') {
       const v = toks[i++];
       if (v === undefined) return undefined;
       kept.push(t, v);
@@ -229,7 +229,7 @@ function parseSshParts(s: string): SshParts | undefined {
       rest = after;
       continue;
     }
-    if (tok === '-i' || tok === '--password' || tok === '-J' || tok === '-p') {
+    if (tok === '--shell' || tok === '-i' || tok === '--password' || tok === '-J' || tok === '-p') {
       const vv = splitOnce(after, ' ');
       if (!vv) return undefined;
       markers.push([tok, vv[0]]);

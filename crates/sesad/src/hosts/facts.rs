@@ -1,7 +1,8 @@
 //! Parsing of the facts probe output (`sesa_ipc::proto::hosts::FACTS_COMMAND`).
 
 use chrono::{DateTime, Utc};
-use sesa_ipc::proto::HostFacts;
+use sesa_ipc::proto::hosts::{FACTS_MARKER, classify_shell};
+use sesa_ipc::proto::{HostFacts, RemoteShell};
 
 fn clean(s: &str) -> Option<String> {
     let t: String = s
@@ -22,11 +23,20 @@ fn unquote(v: &str) -> &str {
         .unwrap_or(v)
 }
 
-/// Parses `uname -srm`, `/etc/os-release` and `hostname` separated by `---` lines. Errors when
-/// nothing usable is in the output.
+/// Parses `uname -srm`, `/etc/os-release` and `hostname` separated by `---` lines, and
+/// classifies the login shell. Errors when nothing usable is in the output.
 pub fn parse(output: &str, now: DateTime<Utc>) -> Result<HostFacts, String> {
+    let shell = classify_shell(output);
+    // `cmd` echoes the whole probe line: there is nothing else to read
+    if shell == Some(RemoteShell::Cmd) {
+        return Ok(HostFacts {
+            shell,
+            collected_at: Some(now),
+            ..HostFacts::default()
+        });
+    }
     let mut sections: Vec<Vec<&str>> = vec![Vec::new()];
-    for l in output.lines() {
+    for l in output.lines().filter(|l| l.trim() != FACTS_MARKER) {
         if l.trim() == "---" {
             sections.push(Vec::new());
         } else {
@@ -42,6 +52,7 @@ pub fn parse(output: &str, now: DateTime<Utc>) -> Result<HostFacts, String> {
         uname: first(0),
         hostname: first(2),
         collected_at: Some(now),
+        shell,
         ..HostFacts::default()
     };
     for l in sections.get(1).into_iter().flatten() {
@@ -78,6 +89,19 @@ mod tests {
             Some("Debian GNU/Linux 12 (bookworm)")
         );
         assert_eq!(f.hostname.as_deref(), Some("web1"));
+    }
+
+    #[test]
+    fn detects_the_shell() {
+        use sesa_ipc::proto::RemoteShell::{Cmd, Posix, Powershell};
+        let f = parse("%OS%\nLinux 6.1 x86_64\n---\n---\nweb1\n", Utc::now()).unwrap();
+        assert_eq!(f.shell, Some(Posix));
+        assert_eq!(f.uname.as_deref(), Some("Linux 6.1 x86_64"));
+        let f = parse("Windows_NT; uname -srm; echo ---\r\n", Utc::now()).unwrap();
+        assert!(f.shell == Some(Cmd) && f.uname.is_none() && f.hostname.is_none());
+        let f = parse("%OS%\r\n---\r\n---\r\nPC1\r\n", Utc::now()).unwrap();
+        assert!(f.shell == Some(Powershell) && f.uname.is_none());
+        assert_eq!(f.hostname.as_deref(), Some("PC1"));
     }
 
     #[test]

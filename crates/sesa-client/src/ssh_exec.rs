@@ -18,7 +18,10 @@
 //! `SSH_ASKPASS_REQUIRE=force`, OpenSSH 8.4+; see [`crate::askpass`]) or, for older clients,
 //! with `sshpass -e` (`SSHPASS` only in the ssh child's environment).
 //!
-//! Remote requirements for secrets: a POSIX `sh` and `base64 -d` (coreutils or busybox).
+//! Remote requirements for secrets: a POSIX `sh` and `base64 -d` (coreutils or busybox); on a
+//! Windows host (login shell `cmd` or PowerShell) only Windows PowerShell, see
+//! [`crate::ssh_windows`] (ADR 0038, R1). The shell is the one the caller names, else the one
+//! the host inventory detected, else POSIX.
 //!
 //! Windows (ADR 0038, "Windows"): only the OpenSSH of Windows (`System32\OpenSSH`, 8.6 or newer;
 //! `ssh_copy` 8.7) runs, the daemon's sockets are named pipes written as `//./pipe/...` (OpenSSH's
@@ -32,6 +35,8 @@ use std::time::Instant;
 
 use base64::Engine as _;
 use zeroize::Zeroizing;
+
+pub use sesa_ipc::proto::RemoteShell;
 
 use crate::exec::{ExecCommand, ExecError, ExecResult, ExecSpec, run_with_secrets, shell_quote};
 use crate::{CaptureApproval, Client};
@@ -54,6 +59,9 @@ pub struct SshTarget {
     /// opens a dedicated forward socket and every signature on it is approved separately.
     /// `ssh_exec` / `ssh_su_exec` only.
     pub forward_agent: bool,
+    /// The remote login shell (R1); `None`: what the host inventory detected, else POSIX.
+    /// `ssh_exec` only.
+    pub shell: Option<RemoteShell>,
 }
 
 /// Destination as `ssh -G` resolves it (display and audit only).
@@ -137,6 +145,8 @@ pub struct SshPlan {
     /// `ssh_su_exec` (S1): the command runs through `su - USER -c ...` on a remote pseudo
     /// terminal; `prefix` then carries `-tt`.
     pub su: Option<SuPlan>,
+    /// The wrapper for secrets and files (R1); the daemon's answer decides.
+    pub shell: RemoteShell,
 }
 
 /// The su part of an `ssh_su_exec` run (ADR 0038, S1).
@@ -762,13 +772,18 @@ pub fn valid_remote_file_name(n: &str) -> bool {
 }
 
 /// Replaces `{{file:NAME}}` by `"$SESA_FILES/NAME"` (the private remote directory of the
-/// bootstrap).
-pub fn substitute_remote_files(command: &str, files: &[RemoteFile]) -> String {
+/// bootstrap), in the spelling of `shell`.
+pub fn substitute_remote_files(command: &str, files: &[RemoteFile], shell: RemoteShell) -> String {
+    let dir = match shell {
+        RemoteShell::Posix => "$SESA_FILES/",
+        RemoteShell::Cmd => "%SESA_FILES%\\",
+        RemoteShell::Powershell => "$env:SESA_FILES\\",
+    };
     let mut out = command.to_owned();
     for f in files {
         out = out.replace(
             &format!("{{{{file:{}}}}}", f.name),
-            &format!("\"$SESA_FILES/{}\"", f.name),
+            &format!("\"{dir}{}\"", f.name),
         );
     }
     out
@@ -793,6 +808,49 @@ pub fn remote_command_with_files(
     if env.is_empty() && files.is_empty() {
         return Ok((command.to_owned(), None));
     }
+    let payload = stdin_payload(env, files)?;
+    let (script, command) = if files.is_empty() {
+        (BOOTSTRAP, command.to_owned())
+    } else {
+        (
+            BOOTSTRAP_FILES,
+            substitute_remote_files(command, files, RemoteShell::Posix),
+        )
+    };
+    Ok((
+        format!(
+            "sh -c {} sesa-ssh {}",
+            shell_quote(script),
+            shell_quote(&command)
+        ),
+        Some(payload),
+    ))
+}
+
+/// [`remote_command_with_files`] for the wrapper of `shell` (the same stdin payload).
+pub fn remote_command_for(
+    shell: RemoteShell,
+    command: &str,
+    env: &[(String, String)],
+    files: &[RemoteFile],
+) -> Result<(String, Option<Payload>), String> {
+    if !shell.is_windows() || (env.is_empty() && files.is_empty()) {
+        return remote_command_with_files(command, env, files);
+    }
+    let payload = stdin_payload(env, files)?;
+    let command = substitute_remote_files(command, files, shell);
+    let script = crate::ssh_windows::script_line(shell, &command, !files.is_empty())?;
+    // the script is the first stdin line, before the protocol; one allocation, so that no
+    // unzeroized copy of the values stays behind
+    let mut all = Zeroizing::new(Vec::with_capacity(script.len() + 1 + payload.len()));
+    all.extend_from_slice(script.as_bytes());
+    all.push(b'\n');
+    all.extend_from_slice(&payload);
+    Ok((crate::ssh_windows::bootstrap_line(), Some(all)))
+}
+
+/// The lines both wrappers read: files, values, `.`.
+fn stdin_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<Payload, String> {
     let mut payload = Zeroizing::new(Vec::new());
     let mut total = 0usize;
     for f in files {
@@ -840,19 +898,7 @@ pub fn remote_command_with_files(
         payload.push(b'\n');
     }
     payload.extend_from_slice(b".\n");
-    let (script, command) = if files.is_empty() {
-        (BOOTSTRAP, command.to_owned())
-    } else {
-        (BOOTSTRAP_FILES, substitute_remote_files(command, files))
-    };
-    Ok((
-        format!(
-            "sh -c {} sesa-ssh {}",
-            shell_quote(script),
-            shell_quote(&command)
-        ),
-        Some(payload),
-    ))
+    Ok(payload)
 }
 
 impl SshPlan {
@@ -920,7 +966,7 @@ impl SshPlan {
             argv.extend(copy.iter().cloned());
             return Ok((argv, None));
         }
-        let (remote, payload) = remote_command_with_files(&self.command, env, files)?;
+        let (remote, payload) = remote_command_for(self.shell, &self.command, env, files)?;
         argv.push(remote);
         Ok((argv, payload))
     }
@@ -2032,6 +2078,12 @@ pub async fn ssh_su_exec_with(
     let su_user = su_user.trim().to_owned();
     crate::su::validate_su_user(&su_user).map_err(usage)?;
     validate_command(&command).map_err(usage)?;
+    if let Some(s) = target.shell.filter(|s| s.is_windows()) {
+        return Err(usage(format!(
+            "ssh_su_exec does not support shell \"{}\": there is no su on Windows",
+            s.as_str()
+        )));
+    }
     if !spec.file_targets.is_empty() {
         return Err(usage(
             "ssh_su_exec does not support file_mapping; use `files` (templates) for config files"
@@ -2191,6 +2243,7 @@ pub(crate) async fn run_remote(
     // with it: the daemon decides the login of every hop too, and may answer that a host key
     // has to be discovered through the route first, or that the inventory knows a route.
     let mut rounds = 0;
+    let wraps_secrets = matches!(job, Job::Exec { .. }) && has_secret_inputs(&spec);
     let (agent, hops_resolved) = loop {
         rounds += 1;
         if rounds > MAX_OPEN_ROUNDS {
@@ -2212,15 +2265,18 @@ pub(crate) async fn run_remote(
             .collect();
         let via_proxy_command = target.jump.is_empty() && dest.proxy_command;
         let opened = client
-            .ssh_exec_open(sesa_client_open_params(
-                &target,
-                &approved,
-                &dest,
-                spec.wait,
-                delivery,
-                route,
-                via_proxy_command,
-            ))
+            .ssh_exec_open(crate::SshExecOpenParams {
+                wraps_secrets,
+                ..sesa_client_open_params(
+                    &target,
+                    &approved,
+                    &dest,
+                    spec.wait,
+                    delivery,
+                    route,
+                    via_proxy_command,
+                )
+            })
             .await
             .map_err(|e| match e {
                 crate::Error::Server {
@@ -2286,6 +2342,15 @@ pub(crate) async fn run_remote(
         } else {
             "the daemon answered with agent forwarding that was not asked for".into()
         }));
+    }
+    // a Windows wrapper stands or falls with the daemon's `--shell` marker: an older daemon
+    // that ignores the request must not leave a run without it
+    if wraps_secrets && target.shell.is_some_and(|s| s.is_windows()) && agent.shell != target.shell
+    {
+        let _ = client.ssh_exec_close(agent.id.clone()).await;
+        return Err(usage(
+            "the daemon did not take the requested shell into the approval string: update sesa on the daemon side".into(),
+        ));
     }
     let result = run_announced(
         client,
@@ -2367,6 +2432,8 @@ fn sesa_client_open_params(
         route,
         via_proxy_command,
         forward_agent: target.forward_agent,
+        shell: target.shell,
+        wraps_secrets: false,
     }
 }
 
@@ -2559,6 +2626,7 @@ async fn run_discovery(
         sshpass: None,
         copy: None,
         su: None,
+        shell: RemoteShell::Posix,
     });
     let result = run_approved_ssh(client, &mut dspec, &approved).await?;
     if let ExecResult::Ran(_) = &result {
@@ -2584,6 +2652,9 @@ async fn run_discovery(
 }
 
 use sesa_ipc::proto::hosts::DISCOVER_COMMAND;
+
+/// Added to a failed POSIX-wrapper run whose errors look like Windows (R1).
+pub const WINDOWS_SHELL_HINT: &str = "the host's login shell looks like Windows cmd/PowerShell: pass shell \"cmd\" or \"powershell\" (sesa also records the shell for later runs: `sesa hosts probe <host>`)";
 
 #[allow(clippy::too_many_arguments)]
 async fn run_announced(
@@ -2715,6 +2786,13 @@ async fn run_announced(
         let ssh = trusted_program("ssh").map_err(ExecError::Usage)?;
         with_ssh_program(&mut prefix, ssh);
     }
+    let shell = agent.shell.unwrap_or_default();
+    let wraps_secrets = matches!(job, Job::Exec { .. }) && has_secret_inputs(spec);
+    if shell.is_windows() && wraps_secrets {
+        // fail before the approval where possible (too long or several lines for `cmd`)
+        crate::ssh_windows::script_line(shell, &command, !spec.render.is_empty())
+            .map_err(ExecError::Usage)?;
+    }
     spec.command = ExecCommand::Shell(approved.to_owned());
     // su reads its password from a terminal: ssh gets a remote pty (`-tt`, also with a pipe as
     // its own stdin); the facts probe below keeps the plain `-T` prefix
@@ -2759,8 +2837,17 @@ async fn run_announced(
         sshpass: None,
         copy: copy.clone(),
         su,
+        shell,
     });
-    let result = run_approved_ssh(client, spec, approved).await;
+    let mut result = run_approved_ssh(client, spec, approved).await;
+    if wraps_secrets
+        && !shell.is_windows()
+        && let Ok(ExecResult::Ran(o)) = &mut result
+        && o.unmasked_exit_code != 0
+        && sesa_ipc::proto::hosts::looks_like_windows_shell_error(&o.stderr)
+    {
+        o.warnings.push(WINDOWS_SHELL_HINT.to_owned());
+    }
     // System facts (X2): collected by sesa itself after the first successful connection, with
     // the same identity and known_hosts; failures are recorded, never fatal. A password handed
     // to `sshpass` is single-use, so no facts for those hosts.
@@ -2985,6 +3072,7 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         key: None,
         jump: Vec::new(),
         forward_agent: false,
+        shell: None,
     };
     let mut prefix = build_prefix(
         &target,
@@ -3650,6 +3738,7 @@ mod tests {
             key: None,
             jump: Vec::new(),
             forward_agent: false,
+            shell: None,
         };
         let a = build_scp_prefix(&t, &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
         assert_eq!(&a[..3], ["scp", "-s", "-q"]);

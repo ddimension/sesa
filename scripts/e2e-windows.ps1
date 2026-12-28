@@ -45,6 +45,8 @@ function Initialize-Sshd {
             if (-not (Wait-Job $job -Timeout 300)) { Stop-Job $job; throw 'installing the OpenSSH server took more than 5 minutes' }
             Receive-Job $job | Out-Null
         }
+        # the scenarios expect the stock login shell, `cmd`
+        Remove-ItemProperty -Path 'HKLM:\SOFTWARE\OpenSSH' -Name DefaultShell -ErrorAction SilentlyContinue
         Start-Service sshd | Out-Null
         Set-Service ssh-agent -StartupType Manual
         Start-Service ssh-agent

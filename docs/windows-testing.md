@@ -9,7 +9,7 @@ Run the priorities in order. **P1** is security: a failure blocks the release. *
 These run without a person and do not replace any item below ([what they cover](test-environment.md#windows-end-to-end-tests-wine-and-ci)):
 
 - `scripts/e2e-wine.sh` on Linux: daemon, CLI, approvals of the CLI approver in test mode, MCP, grants, `cmd` shell, stdio link to a Linux hub, under wine.
-- CI job `windows-msi` (`scripts/e2e-windows.ps1`): the same with the installed programs on a Windows Server runner, the Git Bash and PowerShell shells, the logon task, the process, thread and token probes of P1.2 (with `SeDebugPrivilege` given up) and a pipe squatter for part of P1.3; `sesa ssh` to a local sshd when the runner allows it.
+- CI job `windows-msi` (`scripts/e2e-windows.ps1`): the same with the installed programs on a Windows Server runner, the Git Bash and PowerShell shells, the logon task, the process, thread and token probes of P1.2 (with `SeDebugPrivilege` given up) and a pipe squatter for part of P1.3; `sesa ssh` to a local sshd (login shell `cmd`) when the runner allows it, including a secret and a rendered file through the Windows wrapper (ADR 0038, R1); the `windows` job runs the wrapper itself (`sesa-client`, `ssh_windows` tests).
 
 Not covered there: Windows Hello, the GUI, a desktop session (lock, suspend), ConPTY, another Windows user, a non-administrator account, Claude Code, real hubs and remote hosts.
 

@@ -336,6 +336,19 @@ pub fn build_command_route(
     )
 }
 
+/// Puts the remote shell marker `--shell cmd|powershell` (R1) into a built `ssh` string,
+/// after the verb (and `-A`). Only the daemon inserts it: [`parse_announced`] refuses it.
+pub fn with_shell_marker(command: &str, shell: sesa_ipc::proto::RemoteShell) -> String {
+    let Some(rest) = command.strip_prefix("ssh ") else {
+        return command.to_owned();
+    };
+    let (fwd, rest) = match rest.strip_prefix("-A ") {
+        Some(r) => ("-A ", r),
+        None => ("", rest),
+    };
+    format!("ssh {fwd}--shell {} {rest}", shell.as_str())
+}
+
 /// [`build_command_route`] with the agent forwarding marker (F1): `-A` right after the verb,
 /// inserted by the daemon only (an announced `-A` is rejected by [`parse_announced`]).
 pub fn build_command_fwd(
@@ -747,6 +760,24 @@ mod tests {
             build_command(&a, None, None, None),
             "ssh -p 2222 web1 uptime"
         );
+    }
+
+    #[test]
+    fn the_shell_marker_is_the_daemons_alone() {
+        use sesa_ipc::proto::RemoteShell::{Cmd, Powershell};
+        assert_eq!(
+            with_shell_marker("ssh web1 dir", Cmd),
+            "ssh --shell cmd web1 dir"
+        );
+        assert_eq!(
+            with_shell_marker("ssh -A -i SHA256:a -p 22 web1 dir", Powershell),
+            "ssh -A --shell powershell -i SHA256:a -p 22 web1 dir"
+        );
+        assert_eq!(
+            with_shell_marker("ssh-su web1 --su root id", Cmd),
+            "ssh-su web1 --su root id"
+        );
+        assert_eq!(parse_announced("ssh --shell cmd web1 dir", "web1"), None);
     }
 
     #[test]

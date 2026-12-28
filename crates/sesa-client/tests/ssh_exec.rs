@@ -16,7 +16,7 @@ use chrono::Utc;
 use sesa_backend::mock::MockItem;
 use sesa_client::exec::{ExecCommand, ExecResult, ExecSpec};
 use sesa_client::proto::{ClientKind, PendingKind};
-use sesa_client::ssh_exec::{SshOptions, SshTarget, ssh_exec, ssh_exec_with};
+use sesa_client::ssh_exec::{RemoteShell, SshOptions, SshTarget, ssh_exec, ssh_exec_with};
 use sesa_client::{Client, DecideParams, Event, PairOutcome};
 use sesa_core::config::Config;
 use sesa_core::duration::GrantDuration;
@@ -157,6 +157,10 @@ if [ "$(basename "$0")" = scp ]; then
   exec cp -r "$(rem "$src")" "$to"
 fi
 for last; do :; done
+# a Windows host with `cmd` as login shell: it echoes the whole facts probe line
+if [ -e "$dir/facts-cmd" ]; then
+  case "$last" in "echo %OS%;"*) printf 'Windows_NT%s\r\n' "${last#echo %OS%}"; exit 0;; esac
+fi
 # `ssh_su_exec` runs `su` by absolute path: point the stub at its own su
 case "$last" in
   *"/bin/su /usr/bin/su"*) last=$(printf '%s' "$last" | sed "s#/bin/su /usr/bin/su#$dir/su#");;
@@ -239,6 +243,14 @@ exit 0
         let hp = dir.join("askpass-helper");
         std::fs::write(&hp, helper).unwrap();
         std::fs::set_permissions(&hp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // the remote `powershell` of a Windows host (R1): records the stdin payload
+        let ps = dir.join("powershell");
+        std::fs::write(
+            &ps,
+            "#!/bin/sh\ncat > \"$(dirname \"$0\")/ps-stdin\"\necho ran-powershell\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&ps, std::fs::Permissions::from_mode(0o755)).unwrap();
         // a route runs `env` too, and only from the trusted directories
         let _ = std::os::unix::fs::symlink("/usr/bin/env", dir.join("env"));
         let old = std::env::var("PATH").unwrap_or_default();
@@ -274,6 +286,7 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
         "learn-key",
         "learn-fail",
         "ask-hop",
+        "facts-cmd",
     ] {
         let _ = std::fs::remove_file(stub().join(f));
     }
@@ -1600,6 +1613,8 @@ async fn open_pw(
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await
         .unwrap();
@@ -1857,6 +1872,8 @@ async fn markers_cannot_be_claimed_and_grants_do_not_cross_logins() {
                 route: Vec::new(),
                 via_proxy_command: false,
                 forward_agent: false,
+                shell: None,
+                wraps_secrets: false,
             })
             .await;
         assert!(r.is_err(), "{cmd}: {r:?}");
@@ -2669,6 +2686,8 @@ async fn the_su_password_is_released_once_to_the_owner_after_the_approval_only()
                 route: Vec::new(),
                 via_proxy_command: false,
                 forward_agent: false,
+                shell: None,
+                wraps_secrets: false,
             })
             .await
             .unwrap()
@@ -2728,6 +2747,8 @@ async fn the_su_password_is_only_released_to_the_installed_sesa_client() {
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await
         .map(|_| ())
@@ -2766,6 +2787,8 @@ async fn a_failed_su_password_read_does_not_spend_the_one_time_release() {
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await
         .unwrap()
@@ -3015,7 +3038,7 @@ async fn ssh_su_secrets_and_files_travel_in_a_private_directory_and_never_throug
     // itself, there is no third call
     let probes = rs
         .iter()
-        .filter(|r| r.iter().any(|w| w.starts_with("uname -srm")))
+        .filter(|r| r.iter().any(|w| w == sesa_ipc_facts_command()))
         .count();
     assert_eq!(rs.len() - probes, 2, "{rs:?}");
     assert_eq!(stage[0], "-T");
@@ -3536,6 +3559,8 @@ async fn an_announced_route_cannot_claim_a_login_marker() {
                 }],
                 via_proxy_command: false,
                 forward_agent: false,
+                shell: None,
+                wraps_secrets: false,
             })
             .await;
         assert!(r.is_err(), "{cmd}: {r:?}");
@@ -3555,6 +3580,8 @@ async fn an_announced_route_cannot_claim_a_login_marker() {
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await;
     assert!(r.is_err(), "{r:?}");
@@ -3713,4 +3740,137 @@ async fn forward_agent_puts_the_daemons_socket_on_the_destination_only() {
     let hosts = approver.hosts_list(None).await.unwrap();
     let web1 = hosts.iter().find(|x| x.name == "web1").unwrap();
     assert!(web1.forward_agent_used.is_some(), "{web1:?}");
+}
+
+/// Runs `ssh_exec` and approves it; returns the approved string and the result.
+async fn exec_approved(
+    approver: &Client,
+    events: &mut tokio::sync::broadcast::Receiver<Event>,
+    agent: &Client,
+    spec: ExecSpec,
+    t: SshTarget,
+    command: &str,
+) -> (String, sesa_client::exec::ExecOutcome) {
+    let (a, c) = (agent.clone(), command.to_owned());
+    let task = tokio::spawn(async move { ssh_exec(&a, spec, t, c).await });
+    let p = approve_next(approver, events, GrantDuration::Once, None).await;
+    let approved = match p.kind {
+        PendingKind::CaptureCommand { command, .. } => command,
+        PendingKind::Access {
+            command: Some(c), ..
+        } => c,
+        k => panic!("{k:?}"),
+    };
+    let ExecResult::Ran(o) = task.await.unwrap().unwrap() else {
+        panic!("not run")
+    };
+    (approved, *o)
+}
+
+/// R1: a host whose probe shows `cmd` gets the PowerShell wrapper and the `--shell` marker.
+#[tokio::test]
+async fn a_detected_windows_shell_gets_the_powershell_wrapper_and_the_marker() {
+    stub();
+    let _serial = serial().await;
+    clear_runs();
+    std::fs::write(stub().join("facts-cmd"), "").unwrap();
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-win").await;
+    let with = |shell| SshTarget {
+        shell,
+        ..target("web1", None)
+    };
+    // first contact: the shell is not known yet; a requested one without secrets does not
+    // relabel the command, which the login shell runs as it is
+    let (approved, _) = exec_approved(
+        &approver,
+        &mut events,
+        &agent,
+        spec_plain(),
+        with(Some(RemoteShell::Powershell)),
+        "echo hi",
+    )
+    .await;
+    assert_eq!(approved, "ssh web1 echo hi");
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert_eq!(
+        hosts[0].facts.as_ref().and_then(|f| f.shell),
+        Some(RemoteShell::Cmd)
+    );
+    // with a secret the detected shell applies
+    clear_runs();
+    let (approved, o) = exec_approved(
+        &approver,
+        &mut events,
+        &agent,
+        spec_secret(),
+        with(None),
+        "echo %DB_PASS%",
+    )
+    .await;
+    assert_eq!(approved, "ssh --shell cmd web1 echo %DB_PASS%");
+    assert_eq!(o.stdout.trim(), "ran-powershell");
+    let r = runs()[0].join("\n");
+    assert!(r.contains("\npowershell -NoProfile") && !r.contains(secrets::PASSWORD));
+    let stdin = std::fs::read_to_string(stub().join("ps-stdin")).unwrap();
+    // the script first, then the protocol
+    let (script, protocol) = stdin.split_once('\n').unwrap();
+    assert!(!script.contains(secrets::PASSWORD) && !script.starts_with("DB_PASS="));
+    assert!(
+        protocol.starts_with("DB_PASS=") && protocol.ends_with("\n.\n"),
+        "{stdin}"
+    );
+    // an explicit shell wins over the detected one
+    let (approved, _) = exec_approved(
+        &approver,
+        &mut events,
+        &agent,
+        spec_secret(),
+        with(Some(RemoteShell::Powershell)),
+        "$env:DB_PASS",
+    )
+    .await;
+    assert_eq!(approved, "ssh --shell powershell web1 $env:DB_PASS");
+    // no su on Windows, whether asked for or detected
+    for shell in [None, Some(RemoteShell::Cmd)] {
+        let e = sesa_client::ssh_exec::ssh_su_exec(
+            &agent,
+            su_spec(),
+            with(shell),
+            "root".into(),
+            "id".into(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("no su on Windows"), "{e}");
+    }
+}
+
+/// R1: a failed POSIX-wrapper run whose errors look like Windows says what to do.
+#[tokio::test]
+async fn a_failed_posix_wrapper_on_windows_hints_at_the_shell() {
+    stub();
+    let _serial = serial().await;
+    clear_runs();
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-hint").await;
+    let (approved, o) = exec_approved(
+        &approver,
+        &mut events,
+        &agent,
+        spec_secret(),
+        target("web1", None),
+        "echo \"'sh' is not recognized as a command\" >&2; exit 1",
+    )
+    .await;
+    assert!(approved.starts_with("ssh web1 "), "{approved}");
+    assert!(
+        o.warnings.iter().any(|w| w.contains("pass shell")),
+        "{:?}",
+        o.warnings
+    );
 }

@@ -349,7 +349,7 @@ fn su_user_of(command: &str) -> Option<String> {
     (!user.is_empty()).then(|| user.to_owned())
 }
 
-/// The part after the verb and the login markers (`-A`, `-i`, `--password`, `-J`, `-p`).
+/// The part after the verb and the login markers (`-A`, `--shell`, `-i`, `--password`, `-J`, `-p`).
 fn ssh_body(command: &str, verb: crate::sshagent::login::Verb) -> Option<&str> {
     let mut body = command.strip_prefix(verb.word())?.trim_start();
     loop {
@@ -358,7 +358,7 @@ fn ssh_body(command: &str, verb: crate::sshagent::login::Verb) -> Option<&str> {
             body = r.trim_start();
             continue;
         }
-        for opt in ["-i ", "--password ", "-J ", "-p "] {
+        for opt in ["--shell ", "-i ", "--password ", "-J ", "-p "] {
             if let Some(r) = body.strip_prefix(opt) {
                 body = r.split_once(' ').map_or("", |(_, rest)| rest).trim_start();
                 matched = true;
@@ -1360,6 +1360,15 @@ mod tests {
                 rcodes(&marked)
             );
         }
+    }
+
+    #[test]
+    fn the_shell_marker_is_skipped() {
+        assert_eq!(
+            remote("ssh --shell cmd -i SHA256:abc root@web1 shutdown /r", &[]),
+            remote("ssh -i SHA256:abc root@web1 shutdown /r", &[])
+        );
+        assert!(!remote("ssh --shell powershell web1 reboot", &[]).is_empty());
     }
 
     #[test]

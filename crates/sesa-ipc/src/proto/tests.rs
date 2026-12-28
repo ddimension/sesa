@@ -520,6 +520,8 @@ fn requests() -> Vec<Request> {
             }],
             via_proxy_command: false,
             forward_agent: true,
+            shell: Some(RemoteShell::Cmd),
+            wraps_secrets: true,
         },
         Request::SshExecLearn {
             id: "x".into(),

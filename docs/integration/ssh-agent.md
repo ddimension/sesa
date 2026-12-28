@@ -208,13 +208,21 @@ Every request is logged with kind `ssh_sign`: `outcome=signed|denied|timed_out|u
 
 - the Windows optional feature **OpenSSH Client** (`C:\Windows\System32\OpenSSH`), version 8.6 or newer (`ssh -V`), `ssh_copy` 8.7 or newer; an OpenSSH installed elsewhere is not used
 - `sesa-askpass.exe` next to `sesa.exe` for password logins (a copy of `sesa.exe`; without it sesa copies itself for each run)
-- remote hosts as on Linux (POSIX `sh`, `base64 -d`)
+- remote hosts as on Linux (POSIX `sh`, `base64 -d`), or Windows hosts ([below](#windows-as-the-remote-host))
 
 Your `%USERPROFILE%\.ssh\config` applies as on Linux (`ssh -G`). Differences: password logins never use `sshpass`; a one-letter host needs a user in `ssh_copy` (`user@x`); with `forward_agent` the output may contain "Cannot forward agent socket path" (harmless for a pipe).
 
 ### Windows as the remote host
 
-Plain commands work against the OpenSSH server of Windows. Secrets and `files` for the remote command need a POSIX `sh` with `base64 -d` and `mktemp -d` as the login shell: sesa sends a multi-line `sh -c` wrapper, and `cmd.exe` (the default `DefaultShell` of Windows OpenSSH) cuts it at the first line break (`syntax error: unexpected end of file`). Set the server's login shell to Git Bash on such hosts (`HKLM\SOFTWARE\OpenSSH`, value `DefaultShell` = `C:\Program Files\Git\bin\bash.exe`); commands then run in bash, call `powershell -Command '...'` explicitly where needed. A Windows login item's user name is the account name as Windows shows it (for example `Administrator`); an agent that passes another `user` finds no login.
+Plain commands work against the OpenSSH server of Windows: they go to its login shell (`cmd.exe` by default, or PowerShell) as they are. Secrets and `files` work too, without Git Bash (ADR 0038, R1): sesa sends one fixed `powershell -NoProfile -NonInteractive -EncodedCommand ...` line (Windows PowerShell is part of Windows). This bootstrap runs the script it gets as the first line of ssh's stdin, so your command does not appear in the remote process command line. The script reads the values from the rest of stdin, sets them as environment variables, writes the files into a new directory under `%TEMP%` that only the current user can access (`SESA_FILES`, removed after the run) and runs your command in the chosen shell with its input closed.
+
+- **Which shell:** `shell` of `ssh_exec` / `sesa ssh --shell posix|cmd|powershell`. Without it sesa uses what its facts probe saw on the host (`list_hosts` / `sesa hosts show`, "shell"), else `posix`. The probe runs after the first successful connection: a first call with secrets to an unknown host needs `shell`, or comes after a plain command. A host recorded before this version needs `sesa hosts probe <host>` once.
+- **Approval:** for `cmd` and `powershell` the approved string is `ssh --shell cmd <host> <command>`, because the shell decides what the text means; grant patterns must contain the same marker (`ssh *` covers it). Grants made for such a host before (`ssh <host> ...`) no longer match. Without secrets the login shell runs the command whatever `shell` says, so only the detected shell is marked.
+- **Syntax:** values are `%NAME%` in `cmd`, `$env:NAME` in PowerShell; `{{file:NAME}}` becomes `"%SESA_FILES%\NAME"` or `"$env:SESA_FILES\NAME"`. A `cmd` command is one line (`&`, `&&`). `cmd` expands `%NAME%` before it parses the line, so a value with `&`, `|`, `<`, `>`, `^` or `"` changes the command: use `powershell` for such values.
+- **Limits:** the command limit of `ssh_exec` applies as everywhere (7000 bytes). `cmd.exe` takes 8191 characters for its command line, so a `cmd` command that grows beyond 8000 (file paths) is refused. `ssh_su_exec` is refused (no `su`). If the connection is cut, Windows may end the process before the directory is removed. An empty value leaves the variable unset. With PowerShell as the server's login shell, OpenSSH reports every failure as exit code 1. The wrapper sets UTF-8 output; a program that writes another encoding can print a non-ASCII value in a form the masking does not recognize.
+- **Alternative:** Git Bash as the server's login shell (`HKLM\SOFTWARE\OpenSSH`, value `DefaultShell` = `C:\Program Files\Git\bin\bash.exe`) makes the host a `posix` host; commands then run in bash. Probe the host again after changing it.
+
+A Windows login item's user name is the account name as Windows shows it (for example `Administrator`); an agent that passes another `user` finds no login.
 
 ### Windows manual checklist
 

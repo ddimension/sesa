@@ -128,6 +128,8 @@ async fn open(agent: &mut Client, key: Option<&str>, command: &str) -> Response 
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await
 }
@@ -405,6 +407,8 @@ async fn bad_requests_are_refused() {
                 route: Vec::new(),
                 via_proxy_command: false,
                 forward_agent: false,
+                shell: None,
+                wraps_secrets: false,
             })
             .await;
         assert!(matches!(r, Response::Error { .. }), "{bad_name:?}: {r:?}");
@@ -424,6 +428,8 @@ async fn bad_requests_are_refused() {
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: false,
+            shell: None,
+            wraps_secrets: false,
         })
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
@@ -446,6 +452,8 @@ async fn open_fwd(agent: &mut Client, key: Option<&str>, command: &str, forward:
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: forward,
+            shell: None,
+            wraps_secrets: false,
         })
         .await
 }
@@ -711,6 +719,8 @@ async fn forwarding_is_refused_outside_the_allowlist_and_cannot_be_claimed() {
             route: Vec::new(),
             via_proxy_command: false,
             forward_agent: true,
+            shell: None,
+            wraps_secrets: false,
         })
         .await;
     let Response::Error { code, message } = &r else {

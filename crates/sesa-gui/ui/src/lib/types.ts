@@ -1611,6 +1611,8 @@ export interface HostSeen {
 }
 
 export interface HostFacts {
+  /** Login shell the probe saw (ADR 0038, R1). */
+  shell?: 'posix' | 'cmd' | 'powershell' | null;
   uname?: string | null;
   os_id?: string | null;
   os_version_id?: string | null;

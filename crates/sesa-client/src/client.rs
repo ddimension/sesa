@@ -138,6 +138,8 @@ pub struct SshExecAgent {
     pub route_hint: Vec<String>,
     /// The forward socket of an execution with `forward_agent` (F1).
     pub forward_socket: Option<std::path::PathBuf>,
+    /// The Windows remote shell of this execution (R1); `None`: POSIX.
+    pub shell: Option<sesa_ipc::proto::RemoteShell>,
 }
 
 /// Answer of [`Client::ssh_exec_open`].
@@ -173,6 +175,10 @@ pub struct SshExecOpenParams {
     pub via_proxy_command: bool,
     /// Forward the agent's own ssh-agent identity to the destination (F1).
     pub forward_agent: bool,
+    /// The requested remote shell (R1).
+    pub shell: Option<sesa_ipc::proto::RemoteShell>,
+    /// The run hands secrets or files to the remote command.
+    pub wraps_secrets: bool,
 }
 
 /// Result of a capture-only command approval ([`Client::capture_command_blocking`]).
@@ -1138,6 +1144,8 @@ impl Client {
                 route: p.route,
                 via_proxy_command: p.via_proxy_command,
                 forward_agent: p.forward_agent,
+                shell: p.shell,
+                wraps_secrets: p.wraps_secrets,
             })
             .await?;
         Ok(match r {
@@ -1190,6 +1198,7 @@ impl Client {
                 discover,
                 route_hint,
                 forward_socket,
+                shell,
             } => Ok(SshExecAgent {
                 id,
                 socket,
@@ -1211,6 +1220,7 @@ impl Client {
                 discover,
                 route_hint,
                 forward_socket,
+                shell,
             }),
             r => Err(Error::Unexpected(r.type_name())),
         }

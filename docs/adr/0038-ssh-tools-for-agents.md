@@ -162,6 +162,16 @@ The ssh tools work on Windows as on Linux; only the local side differs (the remo
 - **Refusal and hook.** `ssh.exe`, `scp.exe`, `sftp.exe`, `sshpass.exe` in any case, with `\` or `/` paths, quoted, and after `cmd /c` (also glued: `/d/c`, `/cssh`) or `powershell -Command` are refused like the plain names, as are those behind `call`, `wsl`, `iex` / `Invoke-Expression` and among the arguments of `start` / `Start-Process` / `saps`. `powershell -EncodedCommand` (also `-e`, `-ec`, `-enc` and other short forms) is refused whole, because it cannot be looked at.
 - **Tests.** Unit tests build the Windows argv, quoting and refusal on every platform. Wine has no OpenSSH, so runs against a real server are a manual checklist ([ssh-agent.md](../integration/ssh-agent.md#windows-manual-checklist)).
 
+## Windows remote hosts (R1)
+
+The `sh -c` bootstrap does not work when the remote login shell is `cmd` or PowerShell. Decided:
+
+- `HostFacts.shell` (`posix` | `cmd` | `powershell`), classified from the facts probe. The probe now starts with `echo %OS%` and has no redirection: `cmd` knows no `;` and echoes the rest of the line with `%OS%` expanded; PowerShell prints the literal marker and no `uname`; both independent of the display language. The "not recognized" messages are a fallback. No extra connection.
+- `ssh_exec` / `sesa ssh` take `shell`; default: the detected one of the resolved destination, else `posix`. The daemon decides, inserts `--shell cmd|powershell` into the approval string (an agent cannot claim it) and returns it; the client picks the wrapper. Without secrets the command goes to the login shell unchanged, so a requested shell is ignored and only the detected one is marked.
+- The wrapper (`sesa-client/src/ssh_windows.rs`) is one constant `powershell -EncodedCommand` bootstrap line. The first stdin line is the base64 of the main script (with the command), run in the same process; the POSIX stdin protocol follows. The command therefore does not count against the `cmd.exe` line limit and is not in the remote process command line. It runs as a child (`cmd /d /s /c "..."` through `ProcessStartInfo` with closed stdin, or a child PowerShell with the same bootstrap, fed through its stdin). The script is limited to 1 MiB, a `cmd` command to 8000 characters (`cmd.exe` itself).
+- `ssh_su_exec` refuses a Windows shell. `ssh_copy` is unaffected.
+- Facts come from the sesa client after a probe, as before: they now also choose the marker and wrapper. Both are visible in the approval; `shell` overrides a wrong detection for runs with secrets.
+
 ## Consequences
 - Agents get remote access without ever holding keys or passwords, every remote command is approved or covered by a bound grant, and hosts are identified by their keys.
 - sesa depends on the system OpenSSH client (8.4+ for askpass without a terminal; older clients use `sshpass -e` if installed).

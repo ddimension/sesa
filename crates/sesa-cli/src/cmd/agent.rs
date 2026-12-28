@@ -671,6 +671,7 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         key: a.key.clone(),
         jump: a.jump.clone(),
         forward_agent: a.forward_agent,
+        shell: a.shell,
     };
     let res = match &a.su {
         Some(su) => sesa_client::ssh_exec::ssh_su_exec(&c, es, target, su.clone(), remote).await,

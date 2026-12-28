@@ -29,6 +29,7 @@ pub mod settings_transfer;
 pub mod shell;
 pub mod ssh_copy;
 pub mod ssh_exec;
+pub mod ssh_windows;
 pub mod sshconf;
 pub mod sso_relay;
 pub mod su;

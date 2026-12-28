@@ -692,6 +692,16 @@ impl Inner {
                 facts::parse(o, self.clock.now())
             }
             (Some(_), _) => Err("the probe output is too large".to_owned()),
+            // a failed probe whose message names a Windows shell still tells the shell (R1)
+            (None, Some(e))
+                if sesa_ipc::proto::hosts::classify_shell(e).is_some_and(|s| s.is_windows()) =>
+            {
+                Ok(sesa_ipc::proto::HostFacts {
+                    shell: sesa_ipc::proto::hosts::classify_shell(e),
+                    collected_at: Some(self.clock.now()),
+                    ..Default::default()
+                })
+            }
             (None, e) => Err(e.map_or_else(|| "no output".to_owned(), one_line)),
         };
         match result {

@@ -36,7 +36,7 @@ pub use frame::{
     FrameError, Lenient, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_lenient,
     read_frame_raw, write_frame, write_frame_raw,
 };
-pub use hosts::{HostFacts, HostInfo, HostKeyInfo, HostSeen, RekeyPreview};
+pub use hosts::{HostFacts, HostInfo, HostKeyInfo, HostSeen, RekeyPreview, RemoteShell};
 pub use relay::{
     MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
 };
@@ -2443,6 +2443,13 @@ pub enum Request {
         /// the `-A` marker into the string to approve.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         forward_agent: bool,
+        /// The remote shell the caller asked for (R1); `None`: what the inventory detected.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<RemoteShell>,
+        /// The run hands secrets or files to the remote command, so sesa's wrapper (and with it
+        /// the requested shell) applies; without them the login shell runs the command.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wraps_secrets: bool,
     },
     /// The host keys an approved discovery run (`SshExecAgent::discover`) saw (J1): known_hosts
     /// lines. The daemon keeps them for the next announcement of the same agent as the scanned
@@ -3578,6 +3585,10 @@ pub enum Response {
         /// passes it as `-o ForwardAgent=<path>` to the destination's ssh only.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         forward_socket: Option<PathBuf>,
+        /// A Windows remote shell (R1): `command` carries the `--shell` marker and the client
+        /// uses the matching wrapper. `None`: POSIX.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shell: Option<RemoteShell>,
     },
     /// Answer of `ssh_exec_password`.
     SshExecPassword {

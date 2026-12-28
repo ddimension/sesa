@@ -243,6 +243,17 @@ describe('ssh routes', () => {
   });
 });
 
+describe('remote shell marker (R1)', () => {
+  it('is kept by the host pattern and binds both ways', () => {
+    expect(sshHostPattern('ssh --shell cmd web1 dir')).toBe('ssh --shell cmd web1 *');
+    expect(commandPatternMatch('ssh --shell cmd web1 *', 'ssh --shell cmd web1 dir')).toBe(true);
+    expect(commandPatternMatch('ssh web1 *', 'ssh --shell cmd web1 dir')).toBe(false);
+    expect(commandPatternMatch('ssh --shell cmd web1 *', 'ssh --shell powershell web1 dir')).toBe(false);
+    expect(commandPatternMatch('ssh --shell cmd web1 *', 'ssh web1 dir')).toBe(false);
+    expect(commandPatternMatch('ssh *', 'ssh --shell cmd web1 dir')).toBe(true);
+  });
+});
+
 describe('agent forwarding marker (F1)', () => {
   it('is kept by the host pattern and binds both ways', () => {
     const fwd = 'ssh -A -i SHA256:A web1 git pull';

@@ -468,6 +468,15 @@ def ssh_scenario(env, host):
     R.check("sesa ssh: an approved command runs on the host", o.rc == 0 and "sesa-ssh-ok" in o.out and o.approvals, o)
     o = approved(env, [*base, "exit", "9"])
     R.check("sesa ssh: the remote exit code is passed on", o.rc == 9, o)
+    # a Windows host with `cmd` as login shell (R1): the runs above recorded the shell, so a
+    # secret and a rendered file travel through the PowerShell wrapper without --shell
+    (env.proj / "cfg.tpl").write_text("password={{ SSH_SECRET }}\n", encoding="utf-8")
+    o = approved(env, ["ssh", "--agent", "e2e", "--reason", "e2e", "--item", "demo-login",
+                       "--map", "SSH_SECRET=password", "--render", "cfg.tpl", host, "--",
+                       "echo value=%SSH_SECRET%& type {{file:cfg.tpl}}"])
+    R.check("sesa ssh: a secret and a file reach a cmd host, masked",
+            o.rc == 0 and "value=<concealed by sesa>" in o.out
+            and "password=<concealed by sesa>" in o.out, o)
 
 
 class SshServer:

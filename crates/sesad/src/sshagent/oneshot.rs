@@ -123,6 +123,8 @@ pub(crate) struct OpenArgs {
     pub via_proxy_command: bool,
     /// Agent forwarding to the destination (F1).
     pub forward_agent: bool,
+    pub shell: Option<sesa_ipc::proto::RemoteShell>,
+    pub wraps_secrets: bool,
 }
 
 /// The forward socket of an execution (F1).
@@ -854,6 +856,7 @@ fn empty_agent_response(id: String) -> Response {
         discover: None,
         route_hint: Vec::new(),
         forward_socket: None,
+        shell: None,
     }
 }
 
@@ -930,6 +933,8 @@ impl Inner {
             route,
             via_proxy_command,
             forward_agent,
+            shell: requested_shell,
+            wraps_secrets,
         } = a;
         if conn.caller.remote || conn.caller.relay.is_some() {
             return err(
@@ -981,6 +986,28 @@ impl Inner {
                 );
             }
         }
+        // The remote shell (R1): with secrets or files the requested one, else the one the
+        // inventory detected for the resolved destination. Without them the login shell runs the
+        // command as it is, so only the detected one counts (a request cannot relabel it).
+        let shell = match (requested_shell, hostname.as_deref()) {
+            (Some(s), _) if wraps_secrets => Some(s),
+            (_, Some(h)) => self.hosts_load().await.ok().and_then(|all| {
+                Inner::find_dest(&all, h, port.unwrap_or(22))
+                    .and_then(|r| r.facts.as_ref().and_then(|f| f.shell))
+            }),
+            _ => None,
+        }
+        .filter(|s| s.is_windows());
+        let verb = login::Verb::of(&command);
+        if verb == Some(login::Verb::SshSu)
+            && (shell.is_some() || requested_shell.is_some_and(|s| s.is_windows()))
+        {
+            return err(
+                ErrorCode::Unsupported,
+                "ssh_su_exec is not available for a Windows remote shell (cmd or PowerShell): there is no su on Windows",
+            );
+        }
+        let shell = shell.filter(|_| verb == Some(login::Verb::Ssh));
         let explicit = key.as_deref().map(str::trim).filter(|k| !k.is_empty());
         let local_ok = self.cfg().ssh_exec.local_agent && caller_agent;
 
@@ -1185,6 +1212,10 @@ impl Inner {
             );
         }
         let user = final_user.or(user);
+        let command = match shell {
+            Some(sh) => login::with_shell_marker(&command, sh),
+            None => command,
+        };
         // Host inventory (X2): scan the host keys, decide first contact, write the managed
         // known_hosts file. Clients that do not name the host keep the X1 behaviour.
         let mut host = match name {
@@ -1360,6 +1391,7 @@ impl Inner {
             discover: None,
             route_hint: Vec::new(),
             forward_socket: forward_path,
+            shell,
         }
     }
 
@@ -2005,6 +2037,7 @@ impl Inner {
             discover: None,
             route_hint: Vec::new(),
             forward_socket: None,
+            shell: None,
         }
     }
 

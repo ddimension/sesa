@@ -15,7 +15,7 @@
 //! | `first_seen`, `first_seen_by`, `first_seen_on` | time (RFC 3339), agent name, machine |
 //! | `last_seen`, `last_seen_by`, `last_seen_on` | the same for the last successful use |
 //! | `forward_agent_used` | time (RFC 3339) of the last successful run that forwarded the agent (F1) |
-//! | `facts_uname`, `facts_os_id`, `facts_os_version_id`, `facts_os_pretty_name`, `facts_hostname`, `facts_at` | system facts |
+//! | `facts_uname`, `facts_os_id`, `facts_os_version_id`, `facts_os_pretty_name`, `facts_hostname`, `facts_at`, `facts_shell` | system facts |
 //! | `facts_error` | why the last facts collection failed |
 //!
 //! Empty fields are absent when read.
@@ -236,6 +236,13 @@ impl HostRecord {
         f.push(text("facts_os_pretty_name", opt(&facts.os_pretty_name)));
         f.push(text("facts_hostname", opt(&facts.hostname)));
         f.push(text("facts_at", time(&facts.collected_at)));
+        f.push(text(
+            "facts_shell",
+            facts
+                .shell
+                .map(|s| s.as_str().to_owned())
+                .unwrap_or_default(),
+        ));
         f.push(text("facts_error", opt(&self.facts_error)));
         f
     }
@@ -286,6 +293,7 @@ impl HostRecord {
             collected_at: get("facts_at")
                 .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
                 .map(|t| t.with_timezone(&Utc)),
+            shell: get("facts_shell").and_then(|s| s.parse().ok()),
         };
         let has_facts = facts != HostFacts::default();
         Some(Self {
@@ -427,6 +435,7 @@ pub(crate) mod tests {
                 os_pretty_name: Some("Debian GNU/Linux 12".into()),
                 hostname: Some("web1".into()),
                 collected_at: Some("2026-12-21T10:00:05Z".parse().unwrap()),
+                shell: Some(sesa_ipc::proto::RemoteShell::Cmd),
             }),
             facts_error: None,
             account: AccountId::new("alice"),

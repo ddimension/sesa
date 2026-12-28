@@ -187,6 +187,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             route,
             via_proxy_command,
             forward_agent,
+            shell,
+            wraps_secrets,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -209,6 +211,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         route,
                         via_proxy_command,
                         forward_agent,
+                        shell,
+                        wraps_secrets,
                     },
                 )
                 .await

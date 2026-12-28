@@ -2032,6 +2032,11 @@ pub struct SshArgs {
     /// `[ssh_exec] forward_agent_hosts` may restrict the hosts
     #[arg(long)]
     pub forward_agent: bool,
+    /// The remote login shell for secrets and files: `posix`, `cmd` or `powershell` (the
+    /// latter two for Windows hosts; ADR 0038, R1). Default: what sesa detected for the host,
+    /// else `posix`. Without secrets the login shell runs the command as it is
+    #[arg(long, value_name = "SHELL")]
+    pub shell: Option<sesa_client::proto::RemoteShell>,
     /// Run the command as this user on the remote host through `su - USER -c ...` (ADR 0038,
     /// S1): the approval names the su user, its password comes from a vault login item for the
     /// host (URI `ssh://host`, user name USER) and is typed into su's prompt; no sudo. Secrets

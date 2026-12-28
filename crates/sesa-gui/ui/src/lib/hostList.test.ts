@@ -18,6 +18,7 @@ describe('hosts list helpers', () => {
     expect(hostOs(h({}))).toBe('-');
     expect(hostOs(h({ facts_error: 'x' }))).toBe('unknown');
     expect(hostOs(h({ facts: { os_pretty_name: 'Debian 12' } }))).toBe('Debian 12');
+    expect(hostOs(h({ facts: { shell: 'cmd' } }))).toBe('Windows (cmd)');
     expect(hostLastUsed(h({}))).toBe('-');
     const now = Date.parse('2026-12-24T12:00:00Z');
     expect(hostLastUsed(h({ last_seen: { at: '2026-12-24T10:00:00Z', agent: 'a', machine: 'm' } }), now)).toBe('2 h ago');

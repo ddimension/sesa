@@ -22,6 +22,120 @@ pub struct HostSeen {
     pub machine: String,
 }
 
+/// The login shell of a host's OpenSSH server: decides how secrets and files reach the remote
+/// command (ADR 0038, R1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteShell {
+    /// A POSIX shell (`sh -c` wrapper).
+    #[default]
+    Posix,
+    /// Windows `cmd.exe` (PowerShell wrapper, the command runs in `cmd`).
+    Cmd,
+    /// Windows PowerShell (PowerShell wrapper, the command runs in PowerShell).
+    Powershell,
+}
+
+impl RemoteShell {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Posix => "posix",
+            Self::Cmd => "cmd",
+            Self::Powershell => "powershell",
+        }
+    }
+
+    /// `cmd` or PowerShell: the run needs the PowerShell wrapper and the `--shell` marker.
+    pub fn is_windows(self) -> bool {
+        self != Self::Posix
+    }
+}
+
+impl std::str::FromStr for RemoteShell {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s.trim() {
+            "posix" => Ok(Self::Posix),
+            "cmd" => Ok(Self::Cmd),
+            "powershell" => Ok(Self::Powershell),
+            _ => Err(format!(
+                "invalid shell `{s}`: use `posix`, `cmd` or `powershell`"
+            )),
+        }
+    }
+}
+
+/// The first line [`FACTS_COMMAND`] prints in a shell that does not expand `%OS%` (POSIX,
+/// PowerShell).
+pub const FACTS_MARKER: &str = "%OS%";
+
+/// The login shell as the output of [`FACTS_COMMAND`] (stdout, or the error of a failed probe)
+/// shows it; `None` when unsure.
+///
+/// - `cmd` knows no `;`: its `echo` prints the whole rest of the line, `%OS%` expanded, in any
+///   display language;
+/// - PowerShell prints [`FACTS_MARKER`] and `---` lines but nothing for `uname`;
+/// - a POSIX shell prints the marker and then the `uname` line.
+///
+/// The "not recognized" messages of `cmd` and PowerShell are recognized too.
+pub fn classify_shell(output: &str) -> Option<RemoteShell> {
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        // the error of a failed probe: `ssh exited with N: <last line>`
+        .map(|l| {
+            l.strip_prefix("ssh exited with ")
+                .and_then(|r| r.split_once(": "))
+                .map_or(l, |(_, m)| m)
+        })
+        .filter(|l| !l.is_empty())
+        .collect();
+    let first = *lines.first()?;
+    if first.starts_with("Windows_NT;") {
+        return Some(RemoteShell::Cmd);
+    }
+    // messages: quoted `uname`, in PowerShell always with the word "cmdlet" (also translated)
+    let quoted = |l: &str| l.contains("'uname'") || l.contains("\"uname\"");
+    if lines.iter().any(|l| quoted(l)) {
+        if output.to_ascii_lowercase().contains("cmdlet") {
+            return Some(RemoteShell::Powershell);
+        }
+        // `'uname' is not recognized ...`, German `Der Befehl "uname" ist ...`
+        if lines.iter().any(|l| {
+            l.starts_with("'uname'") || l.starts_with("\"uname\"") || l.contains("Befehl \"uname\"")
+        }) {
+            return Some(RemoteShell::Cmd);
+        }
+        return None;
+    }
+    let sep = lines.iter().position(|l| *l == "---")?;
+    if first == FACTS_MARKER {
+        return Some(if sep > 1 {
+            RemoteShell::Posix
+        } else {
+            RemoteShell::Powershell
+        });
+    }
+    // without the marker (a `uname` line before the first separator)
+    (sep > 0).then_some(RemoteShell::Posix)
+}
+
+/// True when the error output of a failed POSIX-wrapper run looks like Windows `cmd` or
+/// PowerShell ran it.
+pub fn looks_like_windows_shell_error(stderr: &str) -> bool {
+    [
+        "is not recognized as",
+        "is not recognized as the name",
+        "syntax error: unexpected end of file",
+        "The system cannot find the path specified",
+        "ist entweder falsch geschrieben",
+        "wurde nicht als Name eines Cmdlet",
+    ]
+    .iter()
+    .any(|m| stderr.contains(m))
+}
+
 /// System facts collected by sesa itself (read-only commands, never by the agent).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostFacts {
@@ -40,6 +154,9 @@ pub struct HostFacts {
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collected_at: Option<DateTime<Utc>>,
+    /// The login shell the probe saw (R1); `None`: unknown (treated as POSIX).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<RemoteShell>,
 }
 
 /// One host of the inventory.
@@ -106,10 +223,67 @@ pub struct RekeyPreview {
 pub const DISCOVER_COMMAND: &str = sesa_core::model::DISCOVER_COMMAND;
 
 /// The fixed read-only command sesa runs itself to collect the system facts (never agent
-/// text): `uname -srm`, `/etc/os-release`, `hostname`, separated by `---` lines. Plain POSIX
-/// shell; a missing `/etc/os-release` gives an empty middle section.
+/// text): `echo %OS%` (the shell marker, see [`classify_shell`]), `uname -srm`,
+/// `/etc/os-release`, `hostname`, separated by `---` lines. No redirection: `cmd` would fail on
+/// `/dev/null` before printing anything. A missing `/etc/os-release` gives an empty middle
+/// section (the error output of a successful probe is ignored).
 pub const FACTS_COMMAND: &str =
-    "uname -srm; echo ---; cat /etc/os-release 2>/dev/null; echo ---; hostname";
+    "echo %OS%; uname -srm; echo ---; cat /etc/os-release; echo ---; hostname";
 
 /// Longest probe output the daemon accepts.
 pub const MAX_FACTS_OUTPUT: usize = 16 * 1024;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_probe_output() {
+        use RemoteShell::{Cmd, Posix, Powershell};
+        for (out, want) in [
+            (
+                "%OS%\nLinux 6.1.0-18-amd64 x86_64\n---\nID=debian\n---\nweb1\n",
+                Some(Posix),
+            ),
+            ("Linux 6.1 x86_64\n---\n---\nweb1\n", Some(Posix)),
+            (
+                "Windows_NT; uname -srm; echo ---; cat /etc/os-release; echo ---; hostname\r\n",
+                Some(Cmd),
+            ),
+            ("%OS%\r\n---\r\n---\r\nDESKTOP-1\r\n", Some(Powershell)),
+            (
+                "ssh exited with 1: 'uname' is not recognized as an internal or external command,",
+                Some(Cmd),
+            ),
+            (
+                "Der Befehl \"uname\" ist entweder falsch geschrieben oder\nkonnte nicht gefunden werden.",
+                Some(Cmd),
+            ),
+            (
+                "uname : The term 'uname' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+                Some(Powershell),
+            ),
+            (
+                "uname: The term 'uname' is not recognized as a name of a cmdlet, function, script file.",
+                Some(Powershell),
+            ),
+            ("The system cannot find the path specified.", None),
+            ("sh: 1: uname: not found", None),
+            ("", None),
+            ("---\n---\n", None),
+        ] {
+            assert_eq!(classify_shell(out), want, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn recognizes_windows_shell_errors() {
+        assert!(looks_like_windows_shell_error(
+            "'sh' is not recognized as an internal or external command,"
+        ));
+        assert!(looks_like_windows_shell_error(
+            "sesa-ssh: -c: line 1: syntax error: unexpected end of file"
+        ));
+        assert!(!looks_like_windows_shell_error("sh: 1: foo: not found"));
+    }
+}

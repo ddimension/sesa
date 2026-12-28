@@ -55,7 +55,16 @@ pub fn key_label(h: &HostInfo) -> String {
 pub fn system_label(h: &HostInfo) -> String {
     h.facts
         .as_ref()
-        .and_then(|f| f.os_pretty_name.clone().or_else(|| f.uname.clone()))
+        .and_then(|f| {
+            f.os_pretty_name
+                .clone()
+                .or_else(|| f.uname.clone())
+                .or_else(|| {
+                    f.shell
+                        .filter(|s| s.is_windows())
+                        .map(|s| format!("Windows ({})", s.as_str()))
+                })
+        })
         .map_or_else(|| "-".to_owned(), |s| clean(&s))
 }
 
@@ -159,6 +168,9 @@ pub fn render(h: &HostInfo) -> String {
             if let Some(v) = v {
                 o.push_str(&format!("{:<13} {}\n", format!("{label}:"), clean(v)));
             }
+        }
+        if let Some(s) = f.shell {
+            o.push_str(&format!("Shell:        {}\n", s.as_str()));
         }
         if let Some(t) = f.collected_at {
             o.push_str(&format!("Facts from:   {}\n", ts(t)));
@@ -336,6 +348,7 @@ mod tests {
             facts: Some(HostFacts {
                 os_pretty_name: Some("Debian GNU/Linux 12".into()),
                 uname: Some("Linux 6.1 x86_64".into()),
+                shell: None,
                 ..Default::default()
             }),
             facts_error: None,
