@@ -37,9 +37,7 @@ const USE_HINT: &str = "sesa ssh-agent env | Invoke-Expression  (PowerShell)";
 /// Single-quotes a path for a POSIX shell.
 #[cfg_attr(windows, allow(dead_code))]
 fn sh_quote(s: &str) -> String {
-    if s.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c))
-    {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
         s.to_owned()
     } else {
         format!("'{}'", s.replace('\'', "'\\''"))
@@ -48,18 +46,12 @@ fn sh_quote(s: &str) -> String {
 
 async fn env(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock) = socket_from_config(ctx)?;
-    if enabled
-        && ConfigFile::load(&ctx.paths.config_file)?
-            .config()?
-            .is_relay()
-    {
+    if enabled && ConfigFile::load(&ctx.paths.config_file)?.config()?.is_relay() {
         // The relay serves the socket: make sure it runs (it autostarts like for `sesa run`).
         ctx.ensure_daemon().await;
     }
     if !enabled {
-        let relay = ConfigFile::load(&ctx.paths.config_file)?
-            .config()?
-            .is_relay();
+        let relay = ConfigFile::load(&ctx.paths.config_file)?.config()?.is_relay();
         eprintln!(
             "sesa: warning: the ssh-agent is not enabled in {} ({})",
             ctx.paths.config_file.display(),
@@ -79,23 +71,15 @@ async fn env(ctx: &Ctx) -> Res<u8> {
             .replace('\'', "''")
     );
     #[cfg(unix)]
-    println!(
-        "SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;",
-        sh_quote(&sock.display().to_string())
-    );
+    println!("SSH_AUTH_SOCK={}; export SSH_AUTH_SOCK;", sh_quote(&sock.display().to_string()));
     Ok(EXIT_OK)
 }
 
 async fn status(ctx: &Ctx) -> Res<u8> {
     let (enabled, sock) = socket_from_config(ctx)?;
-    if ConfigFile::load(&ctx.paths.config_file)?
-        .config()?
-        .is_relay()
-    {
+    if ConfigFile::load(&ctx.paths.config_file)?.config()?.is_relay() {
         // Relay host: no vault here; the keys live on the desktop.
-        let up = sesa_ipc::transport::LocalStream::connect(&sock)
-            .await
-            .is_ok();
+        let up = sesa_ipc::transport::LocalStream::connect(&sock).await.is_ok();
         println!(
             "ssh-agent (relay host): {} ({})",
             if enabled { "enabled" } else { "disabled" },
@@ -116,19 +100,12 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     println!(
         "ssh-agent: {} ({})",
         if s.enabled { "enabled" } else { "disabled" },
-        if s.running {
-            "listening"
-        } else {
-            "not listening"
-        }
+        if s.running { "listening" } else { "not listening" }
     );
     println!("socket:    {}", s.socket);
     println!("expose:    {}", s.expose);
     let exposed = s.identities.iter().filter(|i| i.exposed).count();
-    println!(
-        "keys:      {} SSH-key item(s), {exposed} listed to ssh clients",
-        s.identities.len()
-    );
+    println!("keys:      {} SSH-key item(s), {exposed} listed to ssh clients", s.identities.len());
     if s.enabled {
         println!("use:       {USE_HINT}");
     }

@@ -149,10 +149,7 @@ impl RelayKey {
                 seed = Some(<[u8; 32]>::try_from(b.as_slice()).map_err(|_| bad())?);
             }
         }
-        Ok(Self {
-            signing: SigningKey::from_bytes(&seed.ok_or_else(bad)?),
-            relay_id: id,
-        })
+        Ok(Self { signing: SigningKey::from_bytes(&seed.ok_or_else(bad)?), relay_id: id })
     }
 
     fn sign(&self, challenge_b64: &str, hello: &RelayHello) -> Option<String> {
@@ -289,11 +286,7 @@ impl Relay {
             )));
         }
         if let Some(l) = vault_tcp {
-            vault_tasks.push(tokio::spawn(serve_vault_tcp(
-                shared.clone(),
-                l,
-                shutdown_rx.clone(),
-            )));
+            vault_tasks.push(tokio::spawn(serve_vault_tcp(shared.clone(), l, shutdown_rx.clone())));
         }
         let mut jobs_sockets = Vec::new();
         let mut jobs_tasks = Vec::new();
@@ -446,22 +439,15 @@ impl Shared {
     /// that process exists. `None` = nobody answers.
     fn holder(&self, path: &Path) -> Option<u32> {
         let ino = inode_of(path)?;
-        if let Some((i, pid)) = self
-            .holders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-            .copied()
+        if let Some((i, pid)) =
+            self.holders.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied()
             && i == ino
             && self.opts.env.node(pid).is_some()
         {
             return Some(pid);
         }
         let pid = self.opts.env.listener_pid(path)?;
-        self.holders
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(path.to_owned(), (ino, pid));
+        self.holders.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_owned(), (ino, pid));
         Some(pid)
     }
 
@@ -478,20 +464,14 @@ impl Shared {
 
     /// Desktop id and name behind a forward (cached per socket file).
     async fn desktop(&self, path: &Path) -> Option<(String, String)> {
-        self.upstream_identity(path)
-            .await
-            .map(|(id, name, _)| (id, name))
+        self.upstream_identity(path).await.map(|(id, name, _)| (id, name))
     }
 
     /// Desktop id, name and whether the daemon behind `path` is a hub (cached per socket file).
     async fn upstream_identity(&self, path: &Path) -> Option<(String, String, bool)> {
         let ino = inode_of(path)?;
-        if let Some((i, id, name, hub)) = self
-            .desktops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(path)
-            .cloned()
+        if let Some((i, id, name, hub)) =
+            self.desktops.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
             && i == ino
         {
             return Some((id, name, hub));
@@ -515,11 +495,7 @@ impl Shared {
             return RelayKey::load(&p).ok().map(|k| (k, false));
         }
         let legacy = forward::legacy_key_path(&self.opts.config_dir);
-        legacy
-            .exists()
-            .then(|| RelayKey::load(&legacy).ok())
-            .flatten()
-            .map(|k| (k, true))
+        legacy.exists().then(|| RelayKey::load(&legacy).ok()).flatten().map(|k| (k, true))
     }
 
     /// Trust level of the pairing with the desktop behind `path`, asked with a handshake.
@@ -535,10 +511,7 @@ impl Shared {
             // A socket file can reappear with the same inode but another desktop behind it
             // (new forward after a reconnect, inode reuse): forget the cached identity once.
             if attempt == 0 {
-                self.desktops
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(path);
+                self.desktops.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
             }
         }
         None
@@ -575,11 +548,7 @@ impl Shared {
         if let Some(h) = hint.and_then(|h| h.upstream.as_deref()) {
             let p = PathBuf::from(h);
             if forward::is_in_forward_dir(&p, &o.forward_dir) || p == o.upstream {
-                return Ok(Selected {
-                    path: p,
-                    mapping: "explicit",
-                    sshd_pid: None,
-                });
+                return Ok(Selected { path: p, mapping: "explicit", sshd_pid: None });
             }
             return Err((
                 ErrorCode::BadRequest,
@@ -590,22 +559,15 @@ impl Shared {
             ));
         }
         if o.upstream_explicit {
-            return Ok(Selected {
-                path: o.upstream.clone(),
-                mapping: "explicit",
-                sshd_pid: None,
-            });
+            return Ok(Selected { path: o.upstream.clone(), mapping: "explicit", sshd_pid: None });
         }
         // 2. session ancestry.
         let (this, uid) = (self.clone(), hardening::own_uid());
         let (all, live) = tokio::task::spawn_blocking(move || {
             let all = this.forwards();
             // Resolve (and cache) the holders; only forwards that answer take part.
-            let live: Vec<PathBuf> = all
-                .iter()
-                .filter(|f| this.holder(f).is_some())
-                .cloned()
-                .collect();
+            let live: Vec<PathBuf> =
+                all.iter().filter(|f| this.holder(f).is_some()).cloned().collect();
             (all, live)
         })
         .await
@@ -621,11 +583,7 @@ impl Shared {
         }
         // The old single upstream keeps working without any mapping.
         if all.len() == 1 && all[0] == o.upstream {
-            return Ok(Selected {
-                path: o.upstream.clone(),
-                mapping: "legacy",
-                sshd_pid: None,
-            });
+            return Ok(Selected { path: o.upstream.clone(), mapping: "legacy", sshd_pid: None });
         }
         let this = self.clone();
         let live2 = live.clone();
@@ -637,11 +595,7 @@ impl Shared {
         .await
         .map_err(|_| unavailable("internal error".into()))?;
         if let Some(path) = sm.forward {
-            return Ok(Selected {
-                path,
-                mapping: "session",
-                sshd_pid: sm.sshd_pid,
-            });
+            return Ok(Selected { path, mapping: "session", sshd_pid: sm.sshd_pid });
         }
         // 3. no session match: exactly one live forward of a personal desktop.
         if live.len() == 1 {
@@ -663,27 +617,16 @@ impl Shared {
         // (ADR 0027). A desktop forward is never chosen this way; the hub's pairing decides.
         let mut hubs = Vec::new();
         for f in &live {
-            if self
-                .upstream_identity(f)
-                .await
-                .is_some_and(|(_, _, hub)| hub)
-            {
+            if self.upstream_identity(f).await.is_some_and(|(_, _, hub)| hub) {
                 hubs.push(f.clone());
             }
         }
         if hubs.len() == 1 {
-            return Ok(Selected {
-                path: hubs.remove(0),
-                mapping: "hub",
-                sshd_pid: sm.sshd_pid,
-            });
+            return Ok(Selected { path: hubs.remove(0), mapping: "hub", sshd_pid: sm.sshd_pid });
         }
         let mut names = Vec::new();
         for f in &live {
-            let n = self
-                .desktop(f)
-                .await
-                .map_or_else(|| "unknown desktop".to_owned(), |(_, n)| n);
+            let n = self.desktop(f).await.map_or_else(|| "unknown desktop".to_owned(), |(_, n)| n);
             names.push((n, f.clone()));
         }
         Err((ErrorCode::Unavailable, forward::ambiguous_message(&names)))
@@ -701,9 +644,7 @@ async fn query_desktop(path: &Path) -> Option<(String, String, bool)> {
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
-                auth: ClientAuth::Pairing {
-                    display_name: "relay".to_owned(),
-                },
+                auth: ClientAuth::Pairing { display_name: "relay".to_owned() },
                 hints: None,
             },
         )
@@ -713,24 +654,12 @@ async fn query_desktop(path: &Path) -> Option<(String, String, bool)> {
         if !matches!(reply, HelloReply::Accepted(_)) {
             return None;
         }
-        write_frame(
-            &mut s,
-            &RequestEnvelope {
-                id: 1,
-                body: Request::DesktopInfo,
-            },
-        )
-        .await
-        .ok()?;
+        write_frame(&mut s, &RequestEnvelope { id: 1, body: Request::DesktopInfo }).await.ok()?;
         loop {
             match read_frame::<_, ServerMessage>(&mut s).await.ok()? {
                 ServerMessage::Response(r) if r.id == 1 => {
                     return match r.body {
-                        Response::Desktop {
-                            desktop_id,
-                            name,
-                            hub,
-                        } => Some((
+                        Response::Desktop { desktop_id, name, hub } => Some((
                             desktop_id,
                             name.chars().filter(|c| !c.is_control()).take(64).collect(),
                             hub,
@@ -784,10 +713,7 @@ async fn handshake(
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
-                auth: ClientAuth::Relay {
-                    relay_id,
-                    hello: hello.clone(),
-                },
+                auth: ClientAuth::Relay { relay_id, hello: hello.clone() },
                 hints: None,
             },
         )
@@ -798,9 +724,7 @@ async fn handshake(
             let signature = key
                 .sign(challenge, &hello)
                 .ok_or_else(|| unavailable("malformed challenge from the upstream"))?;
-            write_frame(&mut up, &ClientProof { signature })
-                .await
-                .map_err(|_| closed())?;
+            write_frame(&mut up, &ClientProof { signature }).await.map_err(|_| closed())?;
             reply = read_frame(&mut up).await.map_err(|_| closed())?;
         }
         match reply {
@@ -870,10 +794,8 @@ async fn open_upstream(
 /// client address only (and only if it looks like an address).
 fn client_addr(ssh_connection: Option<&str>) -> Option<String> {
     let a = ssh_connection?.split_whitespace().next()?;
-    (a.len() <= 64
-        && a.chars()
-            .all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'))
-    .then(|| a.to_owned())
+    (a.len() <= 64 && a.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'))
+        .then(|| a.to_owned())
 }
 
 async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
@@ -899,29 +821,20 @@ async fn forward_conn(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred, jo
     let mut agent = agent;
     // The agent's hello is read first: it may carry hints (SESA_UPSTREAM); it is forwarded
     // unchanged once the upstream accepted the relay.
-    let mut first = match tokio::time::timeout(
-        Duration::from_secs(10),
-        read_frame_raw(&mut agent, 64 * 1024),
-    )
-    .await
-    {
-        Ok(Ok(f)) => f,
-        _ => return,
-    };
+    let mut first =
+        match tokio::time::timeout(Duration::from_secs(10), read_frame_raw(&mut agent, 64 * 1024))
+            .await
+        {
+            Ok(Ok(f)) => f,
+            _ => return,
+        };
     if jobs && let Some(message) = jobs_refusal(&first) {
         zeroize::Zeroize::zeroize(&mut first);
-        tracing::info!(
-            pid = peer.pid,
-            uid = peer.uid,
-            "relay jobs socket: {message}"
-        );
+        tracing::info!(pid = peer.pid, uid = peer.uid, "relay jobs socket: {message}");
         let (_rd, mut wr) = agent.split();
         let _ = write_frame(
             &mut wr,
-            &HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                message: message.to_owned(),
-            },
+            &HelloReply::Rejected { code: ErrorCode::Unauthorized, message: message.to_owned() },
         )
         .await;
         return;
@@ -931,18 +844,11 @@ async fn forward_conn(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred, jo
         hints.hints = None;
     }
     let pid = peer.pid;
-    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
-        .await
-        .unwrap_or_default();
+    let chain = tokio::task::spawn_blocking(move || process_chain(pid)).await.unwrap_or_default();
     let result = async {
         let sel = shared.select(hints.hints.as_ref(), pid).await?;
         let hello = shared.hello(Some(peer_info(peer.pid, peer.uid, &chain)), None);
-        let addr = client_addr(
-            hints
-                .hints
-                .as_ref()
-                .and_then(|h| h.ssh_connection.as_deref()),
-        );
+        let addr = client_addr(hints.hints.as_ref().and_then(|h| h.ssh_connection.as_deref()));
         open_upstream(&shared, &sel, hello, addr, jobs.then_some(LISTENER_JOBS)).await
     }
     .await;
@@ -1036,9 +942,7 @@ async fn open_ssh_upstream(
 async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: PeerCred) {
     use crate::sshagent::wire;
     let pid = peer.pid;
-    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
-        .await
-        .unwrap_or_default();
+    let chain = tokio::task::spawn_blocking(move || process_chain(pid)).await.unwrap_or_default();
     match open_ssh_upstream(&shared, &peer, &chain).await {
         Ok(mut up) => {
             // The agent protocol is length-framed and the desktop enforces its limits: bytes are
@@ -1049,10 +953,7 @@ async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: Pee
             tracing::info!(pid, "relay ssh-agent: {message}");
             // No desktop: every request fails and ssh falls back to its other methods.
             while let Ok(Some(_)) = wire::read_frame(&mut agent).await {
-                if wire::write_frame(&mut agent, &[wire::FAILURE])
-                    .await
-                    .is_err()
-                {
+                if wire::write_frame(&mut agent, &[wire::FAILURE]).await.is_err() {
                     break;
                 }
             }
@@ -1270,10 +1171,7 @@ async fn bind_jobs(
     }
     if path.exists() {
         if UnixStream::connect(path).await.is_ok() {
-            return Err(Error::Other(format!(
-                "something already answers on {}",
-                path.display()
-            )));
+            return Err(Error::Other(format!("something already answers on {}", path.display())));
         }
         std::fs::remove_file(path)?;
     }
@@ -1358,25 +1256,12 @@ mod jobs_tests {
             })
             .unwrap()
         };
-        assert_eq!(
-            jobs_refusal(&hello(ClientAuth::Oidc {
-                jwt: SecretValue::new("a.b.c")
-            })),
-            None
-        );
+        assert_eq!(jobs_refusal(&hello(ClientAuth::Oidc { jwt: SecretValue::new("a.b.c") })), None);
         for auth in [
-            ClientAuth::AgentToken {
-                token: SecretValue::new("sesa_x"),
-            },
-            ClientAuth::Approver {
-                secret: SecretValue::new("s"),
-            },
-            ClientAuth::Pairing {
-                display_name: "x".into(),
-            },
-            ClientAuth::Ed25519 {
-                agent_id: AgentId::new(),
-            },
+            ClientAuth::AgentToken { token: SecretValue::new("sesa_x") },
+            ClientAuth::Approver { secret: SecretValue::new("s") },
+            ClientAuth::Pairing { display_name: "x".into() },
+            ClientAuth::Ed25519 { agent_id: AgentId::new() },
         ] {
             assert_eq!(jobs_refusal(&hello(auth)), Some(JOBS_ONLY_OIDC));
         }

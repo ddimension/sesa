@@ -59,19 +59,15 @@ pub fn harden() {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         WerSetFlags(WER_FAULT_REPORTING_FLAG_NOHEAP);
     }
-    if let Some(exe) = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(wide))
-    {
+    if let Some(exe) = std::env::current_exe().ok().and_then(|p| p.file_name().map(wide)) {
         // SAFETY: NUL-terminated name; per user, no elevation needed.
         unsafe { WerAddExcludedApplication(exe.as_ptr(), 0) };
     }
     // Each policy structure is one DWORD of flags: no extension point DLLs (global hooks,
     // AppInit); no remote and no low-integrity images, System32 first.
-    for (policy, flags) in [
-        (ProcessExtensionPointDisablePolicy, 0b1u32),
-        (ProcessImageLoadPolicy, 0b111),
-    ] {
+    for (policy, flags) in
+        [(ProcessExtensionPointDisablePolicy, 0b1u32), (ProcessImageLoadPolicy, 0b111)]
+    {
         // SAFETY: the buffer is a DWORD of the given size.
         unsafe { SetProcessMitigationPolicy(policy, (&raw const flags).cast(), size_of::<u32>()) };
     }
@@ -131,14 +127,7 @@ pub fn shell_open(url: &str) -> bool {
     let url = wide(url);
     // SAFETY: NUL-terminated strings; no parameters, no directory.
     let r = unsafe {
-        ShellExecuteW(
-            null_mut(),
-            verb.as_ptr(),
-            url.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
+        ShellExecuteW(null_mut(), verb.as_ptr(), url.as_ptr(), null(), null(), SW_SHOWNORMAL)
     };
     r as usize > 32
 }
@@ -176,9 +165,8 @@ pub fn set_autostart(enabled: bool) -> io::Result<()> {
     let (key, value) = (wide(RUN_KEY), wide(RUN_VALUE));
     let r = if enabled {
         let exe = std::env::current_exe()?;
-        let exe = exe
-            .to_str()
-            .ok_or_else(|| io::Error::other("executable path is not valid Unicode"))?;
+        let exe =
+            exe.to_str().ok_or_else(|| io::Error::other("executable path is not valid Unicode"))?;
         let data = wide(autostart_command(exe));
         // SAFETY: NUL-terminated names and data; the size in bytes includes the NUL.
         unsafe {
@@ -231,7 +219,7 @@ pub fn enroll_terminal(dest: &str, command: &str) -> Result<String, String> {
     let ssh = system.join(r"OpenSSH\ssh.exe");
     if !ssh.is_file() {
         return Err(
-            "OpenSSH client not found: install the Windows feature \"OpenSSH Client\"".into(),
+            "OpenSSH client not found: install the Windows feature \"OpenSSH Client\"".into()
         );
     }
     Command::new(system.join(r"WindowsPowerShell\v1.0\powershell.exe"))
@@ -253,9 +241,6 @@ mod tests {
             enroll_script(Path::new(r"C:\ssh.exe"), "me@hub", "sesa add 'x'"),
             r"& 'C:\ssh.exe' -t -- 'me@hub' 'sesa add ''x'''"
         );
-        assert_eq!(
-            autostart_command(r"C:\a b\g.exe"),
-            r#""C:\a b\g.exe" --background"#
-        );
+        assert_eq!(autostart_command(r"C:\a b\g.exe"), r#""C:\a b\g.exe" --background"#);
     }
 }

@@ -27,12 +27,7 @@ struct Session {
 
 impl Session {
     fn start(args: &[&str], envs: &[(&str, &str)], rows: u16, cols: u16) -> Self {
-        let ws = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
+        let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
         let (mut m, mut s) = (0, 0);
         let (master, slave) = unsafe {
             assert_eq!(
@@ -58,12 +53,7 @@ impl Session {
             });
         }
         let child = c.spawn().unwrap();
-        Self {
-            master,
-            slave,
-            child,
-            out: String::new(),
-        }
+        Self { master, slave, child, out: String::new() }
     }
 
     fn pump(&mut self) {
@@ -74,8 +64,7 @@ impl Session {
             if n <= 0 {
                 break;
             }
-            self.out
-                .push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+            self.out.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
         }
     }
 
@@ -104,11 +93,7 @@ impl Session {
             if let Some(st) = self.child.try_wait().unwrap() {
                 break st;
             }
-            assert!(
-                t.elapsed() < Duration::from_secs(20),
-                "runner hangs; got {:?}",
-                self.out
-            );
+            assert!(t.elapsed() < Duration::from_secs(20), "runner hangs; got {:?}", self.out);
             std::thread::sleep(Duration::from_millis(20));
         };
         self.pump();
@@ -125,29 +110,13 @@ impl Session {
 }
 
 fn result_code(out: &str) -> i32 {
-    let l = out
-        .lines()
-        .find(|l| l.contains("RESULT code="))
-        .expect("RESULT line");
-    l.trim()
-        .split("code=")
-        .nth(1)
-        .unwrap()
-        .split(' ')
-        .next()
-        .unwrap()
-        .parse()
-        .unwrap()
+    let l = out.lines().find(|l| l.contains("RESULT code=")).expect("RESULT line");
+    l.trim().split("code=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
 }
 
 #[test]
 fn tty_and_masking_and_raw_restore() {
-    let mut s = Session::start(
-        &["sh", "-c", "test -t 1 && echo tty; echo $DB_PASS"],
-        &[],
-        24,
-        80,
-    );
+    let mut s = Session::start(&["sh", "-c", "test -t 1 && echo tty; echo $DB_PASS"], &[], 24, 80);
     let (code, out) = s.finish();
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("tty"), "{out}");
@@ -155,10 +124,7 @@ fn tty_and_masking_and_raw_restore() {
     assert!(!out.contains("dummy-pty-secret-123"), "{out}");
     assert_eq!(result_code(&out), 0);
     let t = s.termios();
-    assert!(
-        t.c_lflag & libc::ICANON != 0 && t.c_lflag & libc::ECHO != 0,
-        "terminal not restored"
-    );
+    assert!(t.c_lflag & libc::ICANON != 0 && t.c_lflag & libc::ECHO != 0, "terminal not restored");
     assert!(t.c_oflag & libc::OPOST != 0);
     // The stdin flag cleared again: the description is blocking.
     let fl = unsafe { libc::fcntl(s.slave.as_raw_fd(), libc::F_GETFL) };
@@ -192,23 +158,14 @@ fn spawn_failure_reported() {
 
 #[test]
 fn not_a_tty_without_terminal_stdin() {
-    let o = Command::new(runner_path())
-        .args(["true"])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let o = Command::new(runner_path()).args(["true"]).stdin(Stdio::null()).output().unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("NotATty"));
 }
 
 #[test]
 fn timeout_kills_group() {
-    let mut s = Session::start(
-        &["sleep", "30"],
-        &[("PTY_RUNNER_TIMEOUT_MS", "300")],
-        24,
-        80,
-    );
+    let mut s = Session::start(&["sleep", "30"], &[("PTY_RUNNER_TIMEOUT_MS", "300")], 24, 80);
     let (_, out) = s.finish();
     assert!(out.contains("timed_out=true"), "{out}");
     assert_eq!(result_code(&out), 137);
@@ -223,19 +180,10 @@ fn window_size_copied() {
 
 #[test]
 fn input_forwarded_unmasked_and_raw_while_running() {
-    let mut s = Session::start(
-        &["sh", "-c", "echo ready; read l; echo got:$l"],
-        &[],
-        24,
-        80,
-    );
+    let mut s = Session::start(&["sh", "-c", "echo ready; read l; echo got:$l"], &[], 24, 80);
     s.wait_for("ready");
     let t = s.termios();
-    assert_eq!(
-        t.c_lflag & libc::ICANON,
-        0,
-        "our terminal should be raw while running"
-    );
+    assert_eq!(t.c_lflag & libc::ICANON, 0, "our terminal should be raw while running");
     s.send("dummy-pty-secret-123\n");
     // The child received the real value (input is unmasked); its echo/output is masked.
     s.wait_for("got:<concealed by sesa>");

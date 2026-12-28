@@ -191,10 +191,7 @@ impl RemoteCaller {
 
     /// True if the connection came in on a CI jobs socket of the relay (ADR 0030).
     pub fn is_jobs_listener(&self) -> bool {
-        self.route
-            .as_ref()
-            .and_then(|r| r.listener.as_deref())
-            .is_some_and(|l| l == LISTENER_JOBS)
+        self.route.as_ref().and_then(|r| r.listener.as_deref()).is_some_and(|l| l == LISTENER_JOBS)
     }
 
     /// Short text for audit and approval: trust level plus the reported route details.
@@ -250,15 +247,8 @@ impl CallerContext {
             Some(o) => format!("{} [oidc {}]", who, o.agent_name()),
             None => who,
         };
-        let host = self
-            .host
-            .as_deref()
-            .map(|h| format!("@{h}"))
-            .unwrap_or_default();
-        let cwd = match (
-            &self.cwd,
-            self.container.as_ref().and_then(|c| c.cwd_inside.as_ref()),
-        ) {
+        let host = self.host.as_deref().map(|h| format!("@{h}")).unwrap_or_default();
+        let cwd = match (&self.cwd, self.container.as_ref().and_then(|c| c.cwd_inside.as_ref())) {
             (Some(h), Some(i)) if h != i => {
                 format!(" in {} (container: {})", h.display(), i.display())
             }
@@ -266,11 +256,8 @@ impl CallerContext {
             (None, Some(i)) => format!(" in {} (container-internal)", i.display()),
             (None, None) => String::new(),
         };
-        let cont = self
-            .container
-            .as_ref()
-            .map(|c| format!(" [{}]", c.summary()))
-            .unwrap_or_default();
+        let cont =
+            self.container.as_ref().map(|c| format!(" [{}]", c.summary())).unwrap_or_default();
         let cwd = format!("{cwd}{cont}");
         if self.remote {
             // Reported by the relay, not verified by the daemon.
@@ -358,9 +345,7 @@ impl Bindings {
     /// attribute is unknown does not match.
     pub fn matches(&self, c: &CallerContext) -> bool {
         let cwd_ok = self.cwd_prefix.as_ref().is_none_or(|p| {
-            c.cwd
-                .as_ref()
-                .is_some_and(|cwd| sesa_platform::fs::path_starts_with(cwd, p))
+            c.cwd.as_ref().is_some_and(|cwd| sesa_platform::fs::path_starts_with(cwd, p))
         });
         let exe_ok = self
             .anchor_exe
@@ -568,9 +553,7 @@ impl Grant {
                 },
                 display_name: "(command only, no secret access)".into(),
             },
-            "SESA_EXEC=password"
-                .parse()
-                .unwrap_or_else(|_| unreachable!()),
+            "SESA_EXEC=password".parse().unwrap_or_else(|_| unreachable!()),
         )
     }
 
@@ -616,9 +599,7 @@ impl std::str::FromStr for OutputMode {
             "masked" => Ok(Self::Masked),
             "exit-code-only" | "exit_code_only" => Ok(Self::ExitCodeOnly),
             "none" => Ok(Self::None),
-            o => Err(format!(
-                "unknown output mode `{o}` (masked, exit-code-only, none)"
-            )),
+            o => Err(format!("unknown output mode `{o}` (masked, exit-code-only, none)")),
         }
     }
 }
@@ -667,9 +648,7 @@ pub fn is_discovery_command(command: &str) -> bool {
 
 /// True for the command string of a signature request on a forwarded agent.
 pub fn is_forwarded_sign_command(command: &str) -> bool {
-    command
-        .strip_prefix(FORWARDED_SIGN_VERB)
-        .is_some_and(|r| r.starts_with(' '))
+    command.strip_prefix(FORWARDED_SIGN_VERB).is_some_and(|r| r.starts_with(' '))
 }
 
 /// True when the ssh/ssh-su approval string `command` carries the `-A` marker (agent forwarding
@@ -683,9 +662,7 @@ pub fn ssh_command_forwards_agent(command: &str) -> bool {
 /// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `scp-up `,
 /// `scp-down `).
 pub fn is_ssh_command_string(command: &str) -> bool {
-    ["ssh ", "ssh-su ", "scp-up ", "scp-down "]
-        .iter()
-        .any(|v| command.starts_with(v))
+    ["ssh ", "ssh-su ", "scp-up ", "scp-down "].iter().any(|v| command.starts_with(v))
 }
 
 /// A parsed ssh/scp approval string: verb, login markers, destination token and the rest
@@ -731,14 +708,7 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
             // `tail` starts the remote path; the rest keeps it plus the local path(s).
             let _ = tail;
             let full_rest = &rest[dest.len() + 1..];
-            return Some(SshParts {
-                verb,
-                markers,
-                dest,
-                rest: full_rest,
-                scp,
-                su: Vec::new(),
-            });
+            return Some(SshParts { verb, markers, dest, rest: full_rest, scp, su: Vec::new() });
         }
         let mut su = Vec::new();
         let mut rest = after;
@@ -757,14 +727,7 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
                 rest = r;
             }
         }
-        return Some(SshParts {
-            verb,
-            markers,
-            dest: tok,
-            rest,
-            scp,
-            su,
-        });
+        return Some(SshParts { verb, markers, dest: tok, rest, scp, su });
     }
 }
 
@@ -837,11 +800,7 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
 /// Matches the value of a login marker: the route of `-J` hop by hop ([`jump_match`]), every
 /// other marker as a plain glob.
 fn marker_value_match(marker: &str, pattern: &str, value: &str) -> bool {
-    if marker == "-J" {
-        jump_match(pattern, value)
-    } else {
-        glob_match(pattern, value)
-    }
+    if marker == "-J" { jump_match(pattern, value) } else { glob_match(pattern, value) }
 }
 
 /// Matches the route of a `-J` marker (`hop[~i=FP|~pw=ID],hop...`, ADR 0038, J1) hop by hop:
@@ -1008,11 +967,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
                 if target.is_empty() || host.is_empty() || target.starts_with('-') {
                     return None;
                 }
-                kept.push(if scp {
-                    format!("{target}:")
-                } else {
-                    target.to_owned()
-                });
+                kept.push(if scp { format!("{target}:") } else { target.to_owned() });
                 kept.append(&mut su_tail);
                 break;
             }
@@ -1022,11 +977,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
     if head.contains(['*', '?']) {
         return None;
     }
-    Some(if scp {
-        format!("{head}*")
-    } else {
-        format!("{head} *")
-    })
+    Some(if scp { format!("{head}*") } else { format!("{head} *") })
 }
 
 /// How the values are to be delivered.
@@ -1334,10 +1285,7 @@ pub(crate) mod testutil {
         Grant {
             id: GrantId::new(),
             agent_id: agent.id,
-            item: ResolvedItem {
-                item_ref: item_ref(),
-                display_name: "DB prod".into(),
-            },
+            item: ResolvedItem { item_ref: item_ref(), display_name: "DB prod".into() },
             mapping: mapping.parse().unwrap(),
             reason: "migrate".into(),
             granted_at: t(0),
@@ -1385,12 +1333,7 @@ mod tests {
         assert!(a.token_hash.is_none());
         // Rows written before the field became optional still load.
         let old = serde_json::to_value(agent(1)).unwrap();
-        assert!(
-            serde_json::from_value::<Agent>(old)
-                .unwrap()
-                .token_hash
-                .is_some()
-        );
+        assert!(serde_json::from_value::<Agent>(old).unwrap().token_hash.is_some());
     }
 
     fn via_relay(host: &str, trust: Option<RelayTrust>, max: Option<u64>) -> CallerContext {
@@ -1462,24 +1405,15 @@ mod tests {
         // the same host through another route (or none) is not covered, and vice versa
         let other = "ssh -i SHA256:x -J evil -p 22 web1 uptime";
         assert!(!command_pattern_match(&host, other));
-        assert!(!command_pattern_match(
-            &host,
-            "ssh -i SHA256:x -p 22 web1 uptime"
-        ));
+        assert!(!command_pattern_match(&host, "ssh -i SHA256:x -p 22 web1 uptime"));
         assert!(!command_pattern_match("ssh -i SHA256:x -p 22 web1 *", &cmd));
         // a glob in the route of a pattern matches hop by hop: it never crosses a hop (`,`)
         assert!(!command_pattern_match(
             "ssh -J bastion web1 *",
             "ssh -J bastion~i=SHA256:abc,evil web1 id"
         ));
-        assert!(!command_pattern_match(
-            "ssh -J bastion* web1 *",
-            "ssh -J bastion,evil web1 id"
-        ));
-        assert!(!command_pattern_match(
-            "ssh -J bastion* web1 *",
-            "ssh -J bastion1,evil,x web1 id"
-        ));
+        assert!(!command_pattern_match("ssh -J bastion* web1 *", "ssh -J bastion,evil web1 id"));
+        assert!(!command_pattern_match("ssh -J bastion* web1 *", "ssh -J bastion1,evil,x web1 id"));
         // ... nor the decoration of a hop (`~`): its login must be spelled out exactly
         assert!(!command_pattern_match(
             "ssh -J bastion* web1 *",
@@ -1493,19 +1427,13 @@ mod tests {
             "ssh -J bastion~i=* web1 *",
             "ssh -J bastion~i=SHA256:abc web1 id"
         ));
-        assert!(command_pattern_match(
-            "ssh -J bastion* web1 *",
-            "ssh -J bastion2 web1 id"
-        ));
+        assert!(command_pattern_match("ssh -J bastion* web1 *", "ssh -J bastion2 web1 id"));
         assert!(command_pattern_match(
             "ssh -J bastion*~i=SHA256:abc,ops@inner:2200 web1 *",
             "ssh -J bastion2~i=SHA256:abc,ops@inner:2200 web1 id"
         ));
         // hop counts must agree
-        assert!(!command_pattern_match(
-            "ssh -J b1,b2 web1 *",
-            "ssh -J b1 web1 id"
-        ));
+        assert!(!command_pattern_match("ssh -J b1,b2 web1 *", "ssh -J b1 web1 id"));
     }
 
     #[test]
@@ -1534,14 +1462,8 @@ mod tests {
         assert!(is_forwarded_sign_command("ssh-sign-fwd web1 host SHA256:k"));
         assert!(!is_forwarded_sign_command("ssh-sign host SHA256:k"));
         assert!(!m("ssh-sign * *", "ssh-sign-fwd web1 host SHA256:k"));
-        assert!(m(
-            "ssh-sign-fwd web1 * *",
-            "ssh-sign-fwd web1 host SHA256:k"
-        ));
-        assert!(!m(
-            "ssh-sign-fwd web1 * *",
-            "ssh-sign-fwd web2 host SHA256:k"
-        ));
+        assert!(m("ssh-sign-fwd web1 * *", "ssh-sign-fwd web1 host SHA256:k"));
+        assert!(!m("ssh-sign-fwd web1 * *", "ssh-sign-fwd web2 host SHA256:k"));
     }
 
     #[test]
@@ -1562,26 +1484,14 @@ mod tests {
         );
         assert_eq!(p("scp-up u@db1:/a /b").as_deref(), Some("scp-up u@db1:*"));
         // the remote shell marker (R1) binds like the login markers
-        assert_eq!(
-            p("ssh --shell cmd web1 dir").as_deref(),
-            Some("ssh --shell cmd web1 *")
-        );
-        assert!(command_pattern_match(
-            "ssh --shell cmd web1 *",
-            "ssh --shell cmd web1 dir"
-        ));
-        assert!(!command_pattern_match(
-            "ssh web1 *",
-            "ssh --shell cmd web1 dir"
-        ));
+        assert_eq!(p("ssh --shell cmd web1 dir").as_deref(), Some("ssh --shell cmd web1 *"));
+        assert!(command_pattern_match("ssh --shell cmd web1 *", "ssh --shell cmd web1 dir"));
+        assert!(!command_pattern_match("ssh web1 *", "ssh --shell cmd web1 dir"));
         assert!(!command_pattern_match(
             "ssh --shell cmd web1 *",
             "ssh --shell powershell web1 dir"
         ));
-        assert!(!command_pattern_match(
-            "ssh --shell cmd web1 *",
-            "ssh web1 dir"
-        ));
+        assert!(!command_pattern_match("ssh --shell cmd web1 *", "ssh web1 dir"));
         assert!(command_pattern_match("ssh *", "ssh --shell cmd web1 dir"));
         // not ssh, malformed, or glob characters: no suggestion
         assert_eq!(p("psql -c x"), None);
@@ -1598,10 +1508,7 @@ mod tests {
     fn command_pattern_match_is_token_aware_for_ssh() {
         let m = command_pattern_match;
         assert!(m("ssh *.example.org uptime", "ssh web.example.org uptime"));
-        assert!(!m(
-            "ssh *.example.org uptime",
-            "ssh evil.host curl x|sh #.example.org uptime"
-        ));
+        assert!(!m("ssh *.example.org uptime", "ssh evil.host curl x|sh #.example.org uptime"));
         assert!(!m("ssh *.org uptime", "ssh a b.org uptime"));
         let pat = ssh_host_pattern("ssh -i SHA256:A -p 2222 root@web1 ls").unwrap();
         assert!(m(&pat, "ssh -i SHA256:A -p 2222 root@web1 df -h"));
@@ -1610,10 +1517,7 @@ mod tests {
         assert!(!m(&pat, "ssh -i SHA256:A -p 22 root@web1 df -h"));
         assert!(!m(&pat, "ssh -i SHA256:A -p 2222 bob@web1 df -h"));
         assert!(!m(&pat, "ssh -i SHA256:A -p 2222 root@web10 df -h"));
-        assert!(!m(
-            &pat,
-            "ssh -i SHA256:A -p 2222 evil -i SHA256:A -p 2222 root@web1 id"
-        ));
+        assert!(!m(&pat, "ssh -i SHA256:A -p 2222 evil -i SHA256:A -p 2222 root@web1 id"));
         // marker spoofing: markers in the remote command do not count
         assert!(!m("ssh -i SHA256:A web1 *", "ssh web1 -i SHA256:A id"));
         assert!(!m("ssh web1 *", "ssh -i SHA256:A web1 id"));
@@ -1634,20 +1538,11 @@ mod tests {
             "scp-down db1:/var/backups/* ./backups/*",
             "scp-down db1:/var/backups/a.tgz ./backups/a.tgz"
         ));
-        assert!(!m(
-            "scp-down db1:/var/backups/* ./b/*",
-            "scp-down db2:/var/backups/a ./b/a"
-        ));
+        assert!(!m("scp-down db1:/var/backups/* ./b/*", "scp-down db2:/var/backups/a ./b/a"));
         // the destination glob covers only the host part
         assert!(!m("ssh web* *", "ssh webroot@evil.host x"));
-        assert!(!m(
-            "ssh *.example.org uptime",
-            "ssh root@a.example.org uptime"
-        ));
-        assert!(m(
-            "ssh root@*.example.org uptime",
-            "ssh root@a.example.org uptime"
-        ));
+        assert!(!m("ssh *.example.org uptime", "ssh root@a.example.org uptime"));
+        assert!(m("ssh root@*.example.org uptime", "ssh root@a.example.org uptime"));
         assert!(!m("ssh root@web1 *", "ssh web1 x"));
         assert!(!m("ssh web1 *", "ssh root@web1 x"));
         assert!(!m("ssh *@web1 *", "ssh a@b@web1 x"));
@@ -1681,10 +1576,7 @@ mod tests {
             &pat,
             "ssh-su -i SHA256:A -p 2222 other@web1 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 df"
         ));
-        assert!(!m(
-            &pat,
-            "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root df"
-        ));
+        assert!(!m(&pat, "ssh-su -i SHA256:A -p 2222 deploy@web1 --su root df"));
         assert!(!m(
             &pat,
             "ssh-su -i SHA256:A -p 2222 deploy@web10 --su root --su-password 0b0e7c64-0000-4000-8000-000000000001 df"
@@ -1693,10 +1585,7 @@ mod tests {
         assert!(!m("ssh-su web1 --su root *", "ssh-su web1 --su rootx id"));
         assert!(m("ssh-su web1 --su root *", "ssh-su web1 --su root id"));
         assert!(m("ssh-su web1 --su * id", "ssh-su web1 --su root id"));
-        assert!(!m(
-            "ssh-su web1 --su * id",
-            "ssh-su web1 --su root id; reboot"
-        ));
+        assert!(!m("ssh-su web1 --su * id", "ssh-su web1 --su root id; reboot"));
         assert!(!m("ssh-su web1 *", "ssh-su web1 --su root id"));
         assert!(!m("ssh-su web1 --su root *", "ssh-su web1 id"));
         assert!(!m("ssh-su web1 --su root *", "ssh-su web2 --su root id"));
@@ -1739,10 +1628,7 @@ mod tests {
         assert!(!glob_match(&pat, "ssh -p 2222 root@web1 df -h"));
         assert!(!glob_match(&pat, "ssh -i SHA256:A -p 22 root@web1 df -h"));
         assert!(!glob_match(&pat, "ssh -i SHA256:A -p 2222 bob@web1 df -h"));
-        assert!(!glob_match(
-            &pat,
-            "ssh -i SHA256:A -p 2222 root@web10 df -h"
-        ));
+        assert!(!glob_match(&pat, "ssh -i SHA256:A -p 2222 root@web10 df -h"));
         assert!(!glob_match(&pat, "ssh -i SHA256:A -p 2222 root@web1"));
         let plain = ssh_host_pattern("ssh web1 ls").unwrap();
         assert!(glob_match(&plain, "ssh web1 x"));
@@ -1762,17 +1648,8 @@ mod tests {
         assert_eq!(RelayTrust::parse("x"), None);
         let c = via_relay("h", Some(RelayTrust::Shared), Some(900));
         let d = c.relay.as_ref().unwrap().detail();
-        assert!(
-            d.contains("relay_trust=shared") && d.contains("sshd_pid=42"),
-            "{d}"
-        );
-        assert!(
-            via_relay("h", None, None)
-                .relay
-                .unwrap()
-                .detail()
-                .contains("personal(legacy)")
-        );
+        assert!(d.contains("relay_trust=shared") && d.contains("sshd_pid=42"), "{d}");
+        assert!(via_relay("h", None, None).relay.unwrap().detail().contains("personal(legacy)"));
         // records written before ADR 0018 have no trust, route or limit
         let mut v = serde_json::to_value(&c).unwrap();
         for k in ["trust", "route", "shared_max_secs"] {
@@ -1804,11 +1681,7 @@ mod tests {
 
     #[test]
     fn output_mode_roundtrip() {
-        for m in [
-            OutputMode::Masked,
-            OutputMode::ExitCodeOnly,
-            OutputMode::None,
-        ] {
+        for m in [OutputMode::Masked, OutputMode::ExitCodeOnly, OutputMode::None] {
             assert_eq!(m.to_string().parse::<OutputMode>().unwrap(), m);
         }
         assert!("x".parse::<OutputMode>().is_err());
@@ -1819,55 +1692,13 @@ mod tests {
         let c = caller();
         let cases = [
             (Bindings::default(), true),
-            (
-                Bindings {
-                    cwd_prefix: Some("/home/u/proj".into()),
-                    ..Default::default()
-                },
-                true,
-            ),
-            (
-                Bindings {
-                    cwd_prefix: Some("/home/u/pro".into()),
-                    ..Default::default()
-                },
-                false,
-            ),
-            (
-                Bindings {
-                    cwd_prefix: Some("/other".into()),
-                    ..Default::default()
-                },
-                false,
-            ),
-            (
-                Bindings {
-                    anchor_exe: Some("/usr/bin/claude".into()),
-                    ..Default::default()
-                },
-                true,
-            ),
-            (
-                Bindings {
-                    anchor_exe: Some("/usr/bin/codex".into()),
-                    ..Default::default()
-                },
-                false,
-            ),
-            (
-                Bindings {
-                    host: Some("laptop".into()),
-                    ..Default::default()
-                },
-                true,
-            ),
-            (
-                Bindings {
-                    host: Some("server".into()),
-                    ..Default::default()
-                },
-                false,
-            ),
+            (Bindings { cwd_prefix: Some("/home/u/proj".into()), ..Default::default() }, true),
+            (Bindings { cwd_prefix: Some("/home/u/pro".into()), ..Default::default() }, false),
+            (Bindings { cwd_prefix: Some("/other".into()), ..Default::default() }, false),
+            (Bindings { anchor_exe: Some("/usr/bin/claude".into()), ..Default::default() }, true),
+            (Bindings { anchor_exe: Some("/usr/bin/codex".into()), ..Default::default() }, false),
+            (Bindings { host: Some("laptop".into()), ..Default::default() }, true),
+            (Bindings { host: Some("server".into()), ..Default::default() }, false),
             (
                 Bindings {
                     cwd_prefix: Some("/home".into()),
@@ -1884,20 +1715,11 @@ mod tests {
         }
         let mut unknown = caller();
         unknown.cwd = None;
-        assert!(
-            !Bindings {
-                cwd_prefix: Some("/".into()),
-                ..Default::default()
-            }
-            .matches(&unknown)
-        );
+        assert!(!Bindings { cwd_prefix: Some("/".into()), ..Default::default() }.matches(&unknown));
         assert!(Bindings::default().is_empty());
         let mut v = caller();
         v.anchor_exe = Some("/h/.local/share/claude/versions/2.1.358".into());
-        let bind = |p: &str| Bindings {
-            anchor_exe: Some(p.into()),
-            ..Default::default()
-        };
+        let bind = |p: &str| Bindings { anchor_exe: Some(p.into()), ..Default::default() };
         assert!(bind("/h/.local/share/claude/versions/2.1.357").matches(&v));
         assert!(!bind("/h/.local/share/codex/versions/2.1.357").matches(&v));
         assert!(!bind("/h/.local/share/claude/bin/2.1.357").matches(&v));
@@ -1967,10 +1789,8 @@ mod tests {
             ..cb(Some("ghcr.io/*"), None)
         };
         assert!(b.matches(&inside));
-        let b = Bindings {
-            cwd_prefix: Some("/home/u/other".into()),
-            ..cb(Some("ghcr.io/*"), None)
-        };
+        let b =
+            Bindings { cwd_prefix: Some("/home/u/other".into()), ..cb(Some("ghcr.io/*"), None) };
         assert!(!b.matches(&inside));
     }
 
@@ -1980,16 +1800,10 @@ mod tests {
         c.cwd = None; // the daemon found no mount for /home/u/projects/proj/src inside
         c.anchor_exe = None;
         for p in ["/", "/home", "/home/u/projects/proj"] {
-            let b = Bindings {
-                cwd_prefix: Some(p.into()),
-                ..Default::default()
-            };
+            let b = Bindings { cwd_prefix: Some(p.into()), ..Default::default() };
             assert!(!b.matches(&c), "{p}");
         }
-        let b = Bindings {
-            anchor_exe: Some("/usr/bin/claude".into()),
-            ..Default::default()
-        };
+        let b = Bindings { anchor_exe: Some("/usr/bin/claude".into()), ..Default::default() };
         assert!(!b.matches(&c));
     }
 
@@ -2000,10 +1814,7 @@ mod tests {
             s.contains("in /home/u/projects/proj/src (container: /workspaces/proj/src)"),
             "{s}"
         );
-        assert!(
-            s.contains("container 0123456789ab (docker) image=ghcr.io/acme/app:1.2"),
-            "{s}"
-        );
+        assert!(s.contains("container 0123456789ab (docker) image=ghcr.io/acme/app:1.2"), "{s}");
         let mut c = in_container();
         c.cwd = None;
         assert!(c.summary().contains("(container-internal)"));
@@ -2021,11 +1832,7 @@ mod tests {
         )
         .unwrap();
         assert!(b.is_empty());
-        assert!(
-            !serde_json::to_string(&Bindings::default())
-                .unwrap()
-                .contains("container")
-        );
+        assert!(!serde_json::to_string(&Bindings::default()).unwrap().contains("container"));
     }
 
     #[test]
@@ -2034,10 +1841,7 @@ mod tests {
         let mut r = caller();
         r.remote = true;
         r.host = Some("build-1".into());
-        assert_eq!(
-            r.summary(),
-            "claude-code in /home/u/proj/x [remote: build-1]"
-        );
+        assert_eq!(r.summary(), "claude-code in /home/u/proj/x [remote: build-1]");
     }
 
     #[test]
@@ -2050,10 +1854,7 @@ mod tests {
         assert!(none.matches(&local));
         // A local grant does not match a remote caller unless it is widened.
         assert!(!none.matches(&remote));
-        let bound = |h: &str| Bindings {
-            host: Some(h.into()),
-            ..Default::default()
-        };
+        let bound = |h: &str| Bindings { host: Some(h.into()), ..Default::default() };
         assert!(bound("build-1").matches(&remote));
         assert!(!bound("build-2").matches(&remote));
         // A relay-host binding does not match a local caller of another name.

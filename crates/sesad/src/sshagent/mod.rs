@@ -49,17 +49,12 @@ const NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Mapping of every ssh signature request / grant.
 pub fn sign_mapping() -> Mapping {
-    "SSH_SIGN=ssh.sign"
-        .parse()
-        .unwrap_or_else(|_| unreachable!("constant mapping"))
+    "SSH_SIGN=ssh.sign".parse().unwrap_or_else(|_| unreachable!("constant mapping"))
 }
 
 fn word_or_dash(s: Option<&str>) -> String {
     s.map(|s| {
-        s.chars()
-            .filter(|c| !c.is_control() && !c.is_whitespace())
-            .take(255)
-            .collect::<String>()
+        s.chars().filter(|c| !c.is_control() && !c.is_whitespace()).take(255).collect::<String>()
     })
     .filter(|s| !s.is_empty())
     .unwrap_or_else(|| "-".to_owned())
@@ -110,21 +105,12 @@ pub struct SshState {
 
 impl SshState {
     pub fn socket(&self) -> Option<PathBuf> {
-        self.listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|l| l.socket.clone())
+        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.socket.clone())
     }
 
     /// Stops the listener and removes the socket.
     pub fn stop(&self) {
-        if let Some(l) = self
-            .listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(l) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
             l.task.abort();
             let _ = std::fs::remove_file(&l.socket);
         }
@@ -176,11 +162,7 @@ struct Conn {
 impl Conn {
     /// Host name of the relay when this client sits behind one (ADR 0022).
     fn remote_host(&self) -> Option<String> {
-        self.caller
-            .relay
-            .as_ref()
-            .filter(|_| self.caller.remote)
-            .map(|r| r.relay_host.clone())
+        self.caller.relay.as_ref().filter(|_| self.caller.remote).map(|r| r.relay_host.clone())
     }
 }
 
@@ -207,10 +189,8 @@ impl Inner {
         };
         let me = self.clone();
         let task = tokio::spawn(serve(me, listener));
-        *self.ssh.listening.lock().unwrap_or_else(|e| e.into_inner()) = Some(Listening {
-            socket: path.clone(),
-            task,
-        });
+        *self.ssh.listening.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Listening { socket: path.clone(), task });
         tracing::info!(socket = %path.display(), "ssh-agent listening");
     }
 
@@ -230,23 +210,13 @@ impl Inner {
                 return Some(k.info.clone());
             }
         }
-        let vals = backend
-            .read_fields(it.id, &[FieldSelector::SshPublicKey])
-            .await
-            .ok()?;
+        let vals = backend.read_fields(it.id, &[FieldSelector::SshPublicKey]).await.ok()?;
         let text = secrecy::ExposeSecret::expose_secret(&vals.first()?.1);
         let info = keys::parse_public(text).ok()?;
-        self.ssh
-            .cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                (account.clone(), it.id),
-                CachedKey {
-                    revision: it.revision,
-                    info: info.clone(),
-                },
-            );
+        self.ssh.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            (account.clone(), it.id),
+            CachedKey { revision: it.revision, info: info.clone() },
+        );
         Some(info)
     }
 
@@ -293,12 +263,8 @@ impl Inner {
         let cfg = self.cfg();
         let mode = mode_override.unwrap_or(cfg.ssh_agent.expose);
         let granted = self.ssh_granted_items();
-        let listed: Vec<ItemRefInput> = cfg
-            .ssh_agent
-            .keys
-            .iter()
-            .filter_map(|k| k.parse().ok())
-            .collect();
+        let listed: Vec<ItemRefInput> =
+            cfg.ssh_agent.keys.iter().filter_map(|k| k.parse().ok()).collect();
         let mut out = Vec::new();
         let mut locked = Vec::new();
         for (id, entry) in self.accounts.all() {
@@ -360,17 +326,14 @@ impl Inner {
     pub(crate) fn ssh_unlock_notice(&self, account: &AccountId, why: &str) {
         let mut n = self.ssh.notices.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
-        if n.get(account)
-            .is_some_and(|t| now.saturating_duration_since(*t) < NOTICE_INTERVAL)
-        {
+        if n.get(account).is_some_and(|t| now.saturating_duration_since(*t) < NOTICE_INTERVAL) {
             return;
         }
         n.insert(account.clone(), now);
         drop(n);
-        let _ = self.events.send(Event::UnlockNeeded {
-            account: account.clone(),
-            reason: why.to_owned(),
-        });
+        let _ = self
+            .events
+            .send(Event::UnlockNeeded { account: account.clone(), reason: why.to_owned() });
     }
 
     /// Accounts that are locked and would contribute identities (cached keys or `list` mode).
@@ -399,8 +362,7 @@ impl Inner {
     /// over IPC: no token, no key).
     /// Behind a relay each relay host has its own, host-bound one (`ssh client@<host>`).
     async fn ssh_client_agent(&self, relay_host: Option<&str>) -> Option<Agent> {
-        self.pseudo_agent(SSH_CLIENT_TYPE, SSH_CLIENT_NAME, relay_host)
-            .await
+        self.pseudo_agent(SSH_CLIENT_TYPE, SSH_CLIENT_NAME, relay_host).await
     }
 
     // ---------------------------------------------------------------- info
@@ -414,10 +376,7 @@ impl Inner {
         let cfg = self.cfg();
         let (ids, _) = self.ssh_identities(None, true).await;
         let granted = self.ssh_granted_items();
-        let socket = self
-            .ssh
-            .socket()
-            .unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket));
+        let socket = self.ssh.socket().unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket));
         Response::SshAgentInfo {
             enabled: cfg.ssh_agent.enabled,
             running: self.ssh.socket().is_some(),
@@ -462,10 +421,7 @@ impl Inner {
                 i.host.as_deref().unwrap_or("-"),
                 i.host_key.as_deref().unwrap_or("-"),
                 i.data_kind,
-                i.namespace
-                    .as_deref()
-                    .map(|n| format!(" namespace={n}"))
-                    .unwrap_or_default(),
+                i.namespace.as_deref().map(|n| format!(" namespace={n}")).unwrap_or_default(),
                 i.forwarded_via
                     .as_deref()
                     .map(|v| format!(" forwarded=true via={}", word_or_dash(Some(v))))
@@ -474,11 +430,7 @@ impl Inner {
                     .as_deref()
                     .map(|r| format!(
                         " remote={r}{}",
-                        if i.host_reported {
-                            " host_reported=true"
-                        } else {
-                            ""
-                        }
+                        if i.host_reported { " host_reported=true" } else { "" }
                     ))
                     .unwrap_or_default()
             ),
@@ -529,11 +481,7 @@ impl Inner {
                 .iter()
                 .find(|b| b.session_id == *session_id)
                 .map_or((None, None, None), |b| {
-                    (
-                        Some(b.host_key.clone()),
-                        Some(b.host_key_fp.clone()),
-                        Some(b.forwarded),
-                    )
+                    (Some(b.host_key.clone()), Some(b.host_key_fp.clone()), Some(b.forwarded))
                 }),
             _ => (None, None, None),
         };
@@ -544,10 +492,7 @@ impl Inner {
         let cmd_candidates = if conn.fwd.is_some() {
             Vec::new()
         } else {
-            conn.chain
-                .first()
-                .map(|p| known_hosts::candidates(&p.cmdline))
-                .unwrap_or_default()
+            conn.chain.first().map(|p| known_hosts::candidates(&p.cmdline)).unwrap_or_default()
         };
         let mut host = host_key.as_ref().and_then(|hk| {
             let files = if cfg.ssh_agent.known_hosts.is_empty() {
@@ -573,11 +518,7 @@ impl Inner {
             Some(f) => forwarded_sign_command(&f.via, host.as_deref(), host_key_fp.as_deref()),
             None => sign_command(host.as_deref(), host_key_fp.as_deref()),
         };
-        let forwarded = if conn.fwd.is_some() {
-            Some(true)
-        } else {
-            forwarded
-        };
+        let forwarded = if conn.fwd.is_some() { Some(true) } else { forwarded };
         let info = SshSignInfo {
             forwarded_via: conn.fwd.as_ref().map(|f| f.via.clone()),
             forwarded_via_verified: conn.fwd.as_ref().is_some_and(|f| f.via_verified),
@@ -648,15 +589,11 @@ impl Inner {
             sesa_core::policy::renew(&mut agent, now);
             let _ = self.store.put_agent(&agent);
         }
-        let grants = self
-            .store
-            .grants_for_agent(agent.id)
-            .map_err(|e| e.to_string())?;
+        let grants = self.store.grants_for_agent(agent.id).map_err(|e| e.to_string())?;
         let policy = cfg.policy.clone();
         let mut decision = policy.evaluate(now, true, &agent, &grants, &req, &ident.resolved);
-        if let Decision::NeedApproval {
-            why: sesa_core::policy::ApprovalReason::LeaseExpired,
-        } = decision
+        if let Decision::NeedApproval { why: sesa_core::policy::ApprovalReason::LeaseExpired } =
+            decision
         {
             let mut probe = agent.clone();
             sesa_core::policy::renew(&mut probe, now);
@@ -670,20 +607,15 @@ impl Inner {
         // fresh confirmation of this use (I1).
         let mut confirm = None;
         if let Decision::Allow { grant_id } = decision
-            && let Some(ci) = self
-                .confirm_needed(&ident.backend, ident.summary.id, grant_id)
-                .await
+            && let Some(ci) = self.confirm_needed(&ident.backend, ident.summary.id, grant_id).await
         {
             confirm = Some(ci);
-            decision = Decision::NeedApproval {
-                why: sesa_core::policy::ApprovalReason::ConfirmUse,
-            };
+            decision =
+                Decision::NeedApproval { why: sesa_core::policy::ApprovalReason::ConfirmUse };
         }
         match decision {
             Decision::Allow { grant_id } => {
-                let r = self
-                    .ssh_finish(&ident, agent, grant_id, data, flags, &req, &info)
-                    .await;
+                let r = self.ssh_finish(&ident, agent, grant_id, data, flags, &req, &info).await;
                 drop(op);
                 r
             }
@@ -720,8 +652,7 @@ impl Inner {
                     item_hosts: Vec::new(),
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
-                self.ssh_after_approval(id, &ident, agent.id, data, flags, &req, &info)
-                    .await
+                self.ssh_after_approval(id, &ident, agent.id, data, flags, &req, &info).await
             }
         }
     }
@@ -744,14 +675,7 @@ impl Inner {
         let outcome = crate::broker::wait_outcome(rx).await;
         let grant_id = match outcome {
             Outcome::Denied => {
-                self.ssh_audit(
-                    Some(agent_id),
-                    None,
-                    Some(name),
-                    &req.caller,
-                    Some(info),
-                    "denied",
-                );
+                self.ssh_audit(Some(agent_id), None, Some(name), &req.caller, Some(info), "denied");
                 return Err("denied by approver".into());
             }
             Outcome::TimedOut => {
@@ -785,18 +709,13 @@ impl Inner {
             },
             None => {
                 let grants = self.store.grants_for_agent(agent.id).unwrap_or_default();
-                match self
-                    .cfg()
-                    .policy
-                    .evaluate(now, true, &agent, &grants, req, &ident.resolved)
-                {
+                match self.cfg().policy.evaluate(now, true, &agent, &grants, req, &ident.resolved) {
                     Decision::Allow { grant_id } => grant_id,
                     _ => return Err("not allowed after approval".into()),
                 }
             }
         };
-        self.ssh_finish(ident, agent, gid, data, flags, req, info)
-            .await
+        self.ssh_finish(ident, agent, gid, data, flags, req, info).await
     }
 
     /// Reads the private key, signs, records the use. Caller holds `op_lock`.
@@ -859,12 +778,7 @@ impl Inner {
         };
         let now = self.clock.now();
         sesa_core::policy::apply_access(&mut agent, &mut grant, now);
-        if self
-            .store
-            .put_agent(&agent)
-            .and_then(|()| self.store.put_grant(&grant))
-            .is_err()
-        {
+        if self.store.put_agent(&agent).and_then(|()| self.store.put_grant(&grant)).is_err() {
             return fail(self, "cannot record the use");
         }
         self.ssh_audit(
@@ -876,10 +790,8 @@ impl Inner {
             "signed",
         );
         if grant.status == sesa_core::model::GrantStatus::Consumed {
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: grant.id,
-                status: grant.status,
-            });
+            let _ =
+                self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
         }
         Ok(signature)
     }
@@ -931,12 +843,7 @@ async fn run_connection(
     chain: Vec<ProcessInfo>,
     fwd: Option<FwdCtx>,
 ) {
-    let mut conn = Conn {
-        caller,
-        chain,
-        binds: Vec::new(),
-        fwd,
-    };
+    let mut conn = Conn { caller, chain, binds: Vec::new(), fwd };
     loop {
         let frame = match wire::read_frame(stream).await {
             Ok(Some(f)) => f,
@@ -991,17 +898,15 @@ async fn handle(inner: &Arc<Inner>, conn: &mut Conn, frame: &[u8]) -> Vec<u8> {
                 .collect();
             wire::identities_answer(&list)
         }
-        Message::SignRequest {
-            key_blob,
-            data,
-            flags,
-        } => match inner.ssh_sign(conn, &key_blob, &data, flags).await {
-            Ok(sig) => wire::sign_response(&sig),
-            Err(e) => {
-                tracing::debug!("ssh-agent: sign refused: {e}");
-                failure
+        Message::SignRequest { key_blob, data, flags } => {
+            match inner.ssh_sign(conn, &key_blob, &data, flags).await {
+                Ok(sig) => wire::sign_response(&sig),
+                Err(e) => {
+                    tracing::debug!("ssh-agent: sign refused: {e}");
+                    failure
+                }
             }
-        },
+        }
         Message::Extension { name, body } => match name.as_str() {
             wire::SESSION_BIND => {
                 // Recorded when well-formed and verifiable; never an error for the client.

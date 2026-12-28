@@ -50,20 +50,14 @@ impl ExecCommand {
 
 /// Quotes one word for a POSIX shell.
 pub fn shell_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c))
-    {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c)) {
         return s.to_owned();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 pub fn shell_join(argv: &[String]) -> String {
-    argv.iter()
-        .map(|a| shell_quote(a))
-        .collect::<Vec<_>>()
-        .join(" ")
+    argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
 }
 
 /// How the value is taken from the command's standard output.
@@ -216,10 +210,7 @@ impl ExecSpec {
 impl ExecSpec {
     /// The shell that runs a command string.
     fn shell(&self) -> Result<Shell, ExecError> {
-        self.shell
-            .clone()
-            .unwrap_or_else(shell::default_shell)
-            .map_err(ExecError::Usage)
+        self.shell.clone().unwrap_or_else(shell::default_shell).map_err(ExecError::Usage)
     }
 
     /// Capture-only run: no secret is injected; the command's output is stored as new secrets
@@ -320,10 +311,7 @@ pub enum ExecError {
     #[error(transparent)]
     Client(#[from] crate::Error),
     #[error("cannot run `{program}`: {source}")]
-    Spawn {
-        program: String,
-        source: std::io::Error,
-    },
+    Spawn { program: String, source: std::io::Error },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     /// Invalid combination or refused command line (exit code 2 in the CLI); never contains
@@ -341,11 +329,9 @@ impl ExecError {
 
     pub fn spawn_exit_code(&self) -> Option<u8> {
         match self {
-            Self::Spawn { source, .. } => Some(if source.kind() == std::io::ErrorKind::NotFound {
-                127
-            } else {
-                126
-            }),
+            Self::Spawn { source, .. } => {
+                Some(if source.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 })
+            }
             _ => None,
         }
     }
@@ -375,20 +361,14 @@ pub fn sshpass_password_argument(command: &ExecCommand) -> bool {
                     return true;
                 }
                 // Options with a separate argument.
-                j += if matches!(o.as_str(), "-f" | "-d" | "-P") {
-                    2
-                } else {
-                    1
-                };
+                j += if matches!(o.as_str(), "-f" | "-d" | "-P") { 2 } else { 1 };
             }
         }
         false
     }
     match command {
         ExecCommand::Argv(a) => {
-            scan(a)
-                || a.iter()
-                    .any(|w| w.contains(char::is_whitespace) && scan(&words_of(w)))
+            scan(a) || a.iter().any(|w| w.contains(char::is_whitespace) && scan(&words_of(w)))
         }
         ExecCommand::Shell(s) => scan(&words_of(s)),
     }
@@ -430,14 +410,10 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
             ));
         }
         if spec.pty {
-            return Err(ExecError::Usage(
-                "capturing secrets cannot be combined with --pty".into(),
-            ));
+            return Err(ExecError::Usage("capturing secrets cannot be combined with --pty".into()));
         }
         if !spec.mask {
-            return Err(ExecError::Usage(
-                "capturing secrets always masks the output".into(),
-            ));
+            return Err(ExecError::Usage("capturing secrets always masks the output".into()));
         }
         for c in &spec.capture_secrets {
             if let Extract::Regex(re) = &c.extract
@@ -601,9 +577,8 @@ pub async fn run_with_secrets(
                     // staged only when there is something to stage (see execute_su_staged)
                     su_job = Some((pairs, remote_files));
                 } else {
-                    let (argv, payload) = plan
-                        .build_with_files(&pairs, &remote_files)
-                        .map_err(ExecError::Usage)?;
+                    let (argv, payload) =
+                        plan.build_with_files(&pairs, &remote_files).map_err(ExecError::Usage)?;
                     spec.command = ExecCommand::Argv(argv);
                     inj.stdin = payload;
                 }
@@ -779,11 +754,8 @@ impl Injection {
         if let Some(pw) = spec.ssh.as_ref().and_then(|p| p.sshpass.as_ref()) {
             extra_mask.push(pw.expose().to_owned());
         }
-        if let Some(pw) = spec
-            .ssh
-            .as_ref()
-            .and_then(|p| p.su.as_ref())
-            .and_then(|s| s.password.as_ref())
+        if let Some(pw) =
+            spec.ssh.as_ref().and_then(|p| p.su.as_ref()).and_then(|s| s.password.as_ref())
         {
             extra_mask.push(pw.expose().to_owned());
         }
@@ -818,12 +790,7 @@ impl Injection {
             },
         )
         .map_err(|e| ExecError::Usage(e.to_string()))?;
-        Ok(Self {
-            env_values,
-            files,
-            extra_mask,
-            stdin: None,
-        })
+        Ok(Self { env_values, files, extra_mask, stdin: None })
     }
 
     /// Windows: Git Bash (MSYS) rewrites values that start with `/` when it starts a native
@@ -908,13 +875,9 @@ async fn run_capture_only(client: &Client, spec: ExecSpec) -> Result<ExecResult,
     };
     let command = spec.command.display();
     let approval = if spec.wait {
-        client
-            .capture_command_blocking(command, cwd, names, spec.reason.clone())
-            .await?
+        client.capture_command_blocking(command, cwd, names, spec.reason.clone()).await?
     } else {
-        client
-            .capture_command(command, cwd, names, spec.reason.clone(), false)
-            .await?
+        client.capture_command(command, cwd, names, spec.reason.clone(), false).await?
     };
     match approval {
         crate::CaptureApproval::Pending { request_id } => Ok(ExecResult::Pending { request_id }),
@@ -1032,9 +995,7 @@ pub(crate) fn apply_spawn_env(cmd: &mut tokio::process::Command, spec: &ExecSpec
         }
     }
     if spec.env_clear_tokens {
-        cmd.env_remove(ENV_TOKEN)
-            .env_remove(ENV_TOKEN_FILE)
-            .env_remove(ENV_AGENT);
+        cmd.env_remove(ENV_TOKEN).env_remove(ENV_TOKEN_FILE).env_remove(ENV_AGENT);
         for v in &spec.env_remove_extra {
             cmd.env_remove(v);
         }
@@ -1049,17 +1010,9 @@ async fn execute(
     sigs: &mut Signals,
 ) -> Result<ExecOutcome, ExecError> {
     let make_masker = || {
-        if spec.mask {
-            Masker::new(inj.mask_values())
-        } else {
-            Masker::new(std::iter::empty())
-        }
+        if spec.mask { Masker::new(inj.mask_values()) } else { Masker::new(std::iter::empty()) }
     };
-    let unmasked_short = if spec.mask {
-        make_masker().skipped_short()
-    } else {
-        0
-    };
+    let unmasked_short = if spec.mask { make_masker().skipped_short() } else { 0 };
     // A signal during the approval, fetch_password or rendering is queued: stop before the
     // command exists (the caller removes files and links, the exit code is 128 + n).
     if let Some(n) = sigs.pending() {
@@ -1087,11 +1040,8 @@ async fn execute(
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
     let new_group = spec.capture || spec.timeout.is_some();
-    let (mut child, _group) =
-        crate::sys::spawn(&mut cmd, new_group).map_err(|source| ExecError::Spawn {
-            program: name,
-            source,
-        })?;
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, new_group)
+        .map_err(|source| ExecError::Spawn { program: name, source })?;
     if let (Some(payload), Some(mut si)) = (inj.stdin.as_ref(), child.stdin.take()) {
         // The bootstrap is small; a broken pipe (ssh failed early) is reported by its exit code.
         let data = payload.to_vec();
@@ -1102,28 +1052,14 @@ async fn execute(
             drop(data);
         });
     }
-    let cap = if spec.capture && show {
-        spec.max_output
-    } else {
-        0
-    };
+    let cap = if spec.capture && show { spec.max_output } else { 0 };
     let mut pumps = Vec::new();
     if !inherit_out {
         if let Some(o) = child.stdout.take() {
-            pumps.push(tokio::spawn(pump(
-                o,
-                sink(spec, show, false),
-                make_masker(),
-                cap,
-            )));
+            pumps.push(tokio::spawn(pump(o, sink(spec, show, false), make_masker(), cap)));
         }
         if let Some(e) = child.stderr.take() {
-            pumps.push(tokio::spawn(pump(
-                e,
-                sink(spec, show, true),
-                make_masker(),
-                cap,
-            )));
+            pumps.push(tokio::spawn(pump(e, sink(spec, show, true), make_masker(), cap)));
         }
     }
     let pid = child.id();
@@ -1138,17 +1074,10 @@ async fn execute(
             bufs.push(Vec::new());
         }
     }
-    let text = |i: usize| {
-        bufs.get(i)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default()
-    };
+    let text =
+        |i: usize| bufs.get(i).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let raw = exit_code(status);
-    let exit_code = if mode == OutputMode::None {
-        i32::from(raw != 0)
-    } else {
-        raw
-    };
+    let exit_code = if mode == OutputMode::None { i32::from(raw != 0) } else { raw };
     Ok(ExecOutcome {
         grant_id,
         grants: Vec::new(),
@@ -1182,37 +1111,20 @@ async fn execute_su(
         return Err(ExecError::Usage("internal: no su plan".into()));
     };
     let make_masker = || {
-        if spec.mask {
-            Masker::new(inj.mask_values())
-        } else {
-            Masker::new(std::iter::empty())
-        }
+        if spec.mask { Masker::new(inj.mask_values()) } else { Masker::new(std::iter::empty()) }
     };
-    let unmasked_short = if spec.mask {
-        make_masker().skipped_short()
-    } else {
-        0
-    };
+    let unmasked_short = if spec.mask { make_masker().skipped_short() } else { 0 };
     if let Some(n) = sigs.pending() {
         return Ok(interrupted_outcome(grant_id, mode, n));
     }
     let (mut cmd, name) = make_command(spec)?;
     cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (mut child, _group) =
-        crate::sys::spawn(&mut cmd, true).map_err(|source| ExecError::Spawn {
-            program: name,
-            source,
-        })?;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
+        .map_err(|source| ExecError::Spawn { program: name, source })?;
     let pid = child.id();
     let show = mode == OutputMode::Masked;
-    let cap = if spec.capture && show {
-        spec.max_output
-    } else {
-        0
-    };
+    let cap = if spec.capture && show { spec.max_output } else { 0 };
     let (Some(stdin), Some(out), Some(err)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -1237,12 +1149,7 @@ async fn execute_su(
         .await
     });
     let pumps = [
-        tokio::spawn(pump(
-            filtered_r,
-            sink(spec, show, false),
-            make_masker(),
-            cap,
-        )),
+        tokio::spawn(pump(filtered_r, sink(spec, show, false), make_masker(), cap)),
         tokio::spawn(pump(err, sink(spec, show, true), make_masker(), cap)),
     ];
     let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
@@ -1263,22 +1170,15 @@ async fn execute_su(
     if let Some(f) = driven.failure {
         return Err(ExecError::Usage(f.message(&su.user)));
     }
-    let text = |i: usize| {
-        bufs.get(i)
-            .map(|b| String::from_utf8_lossy(b).into_owned())
-            .unwrap_or_default()
-    };
+    let text =
+        |i: usize| bufs.get(i).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
     let raw = exit_code(status);
     Ok(ExecOutcome {
         grant_id,
         grants: Vec::new(),
         item_name: None,
         warnings: Vec::new(),
-        exit_code: if mode == OutputMode::None {
-            i32::from(raw != 0)
-        } else {
-            raw
-        },
+        exit_code: if mode == OutputMode::None { i32::from(raw != 0) } else { raw },
         unmasked_exit_code: raw,
         stdout: text(0),
         stderr: text(1),
@@ -1311,11 +1211,8 @@ async fn execute_capturing(
     inj.apply(&mut cmd);
     cmd.kill_on_drop(true).stdin(Stdio::null());
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, _group) =
-        crate::sys::spawn(&mut cmd, true).map_err(|source| ExecError::Spawn {
-            program: name,
-            source,
-        })?;
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
+        .map_err(|source| ExecError::Spawn { program: name, source })?;
     let read_all = |r: Option<Box<dyn AsyncRead + Unpin + Send>>, cap: usize| {
         tokio::spawn(async move {
             let mut kept = Vec::new();
@@ -1338,18 +1235,9 @@ async fn execute_capturing(
             (kept, over)
         })
     };
-    let so = child
-        .stdout
-        .take()
-        .map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
-    let se = child
-        .stderr
-        .take()
-        .map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
-    let (h_out, h_err) = (
-        read_all(so, MAX_CAPTURE_STDOUT),
-        read_all(se, MAX_CAPTURE_STDOUT),
-    );
+    let so = child.stdout.take().map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let se = child.stderr.take().map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let (h_out, h_err) = (read_all(so, MAX_CAPTURE_STDOUT), read_all(se, MAX_CAPTURE_STDOUT));
     let pid = child.id();
     let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;
     let join = |h: tokio::task::JoinHandle<(Vec<u8>, bool)>| async move {
@@ -1366,9 +1254,8 @@ async fn execute_capturing(
     let mut captured = Vec::new();
     let mut capture_error = None;
     if timed_out || raw_code != 0 {
-        capture_error = Some(format!(
-            "the command failed (exit code {raw_code}); nothing was stored"
-        ));
+        capture_error =
+            Some(format!("the command failed (exit code {raw_code}); nothing was stored"));
     } else if out_over {
         capture_error = Some("the command output is too large; nothing was stored".into());
     } else {
@@ -1409,20 +1296,16 @@ async fn execute_capturing(
                     item_name: r.item_name,
                 }),
                 Err(e) => {
-                    capture_error = Some(format!(
-                        "storing capture #{} failed: {e}",
-                        captured.len() + 1
-                    ));
+                    capture_error =
+                        Some(format!("storing capture #{} failed: {e}", captured.len() + 1));
                     break;
                 }
             }
         }
     }
     let mask_all = |raw: &[u8]| -> (String, bool) {
-        let mut m = Masker::new(
-            inj.mask_values()
-                .chain(captured_values.iter().map(String::as_str)),
-        );
+        let mut m =
+            Masker::new(inj.mask_values().chain(captured_values.iter().map(String::as_str)));
         let mut masked = m.feed(raw);
         masked.extend(m.finish());
         let cut = masked.len() > spec.max_output;
@@ -1430,26 +1313,14 @@ async fn execute_capturing(
         (String::from_utf8_lossy(&masked).into_owned(), cut)
     };
     let show = mode == OutputMode::Masked;
-    let (stdout, t1) = if show {
-        mask_all(&out_raw)
-    } else {
-        (String::new(), false)
-    };
-    let (stderr, t2) = if show {
-        mask_all(&err_raw)
-    } else {
-        (String::new(), false)
-    };
+    let (stdout, t1) = if show { mask_all(&out_raw) } else { (String::new(), false) };
+    let (stderr, t2) = if show { mask_all(&err_raw) } else { (String::new(), false) };
     out_raw.zeroize();
     err_raw.zeroize();
     for v in &mut captured_values {
         v.zeroize();
     }
-    let exit_code = if mode == OutputMode::None {
-        i32::from(raw_code != 0)
-    } else {
-        raw_code
-    };
+    let exit_code = if mode == OutputMode::None { i32::from(raw_code != 0) } else { raw_code };
     Ok(ExecOutcome {
         grant_id,
         grants: Vec::new(),
@@ -1489,34 +1360,22 @@ async fn execute_pty(
             shell.argv(s).map_err(ExecError::Usage)?
         }
     };
-    let mut env: Vec<(String, String)> = inj
-        .env_values
-        .iter()
-        .map(|(k, v)| (k.clone(), v.expose().to_owned()))
-        .collect();
+    let mut env: Vec<(String, String)> =
+        inj.env_values.iter().map(|(k, v)| (k.clone(), v.expose().to_owned())).collect();
     env.extend(
-        inj.files
-            .placeholders()
-            .into_iter()
-            .map(|(n, p)| (n, p.to_string_lossy().into_owned())),
+        inj.files.placeholders().into_iter().map(|(n, p)| (n, p.to_string_lossy().into_owned())),
     );
     env.push((ENV_RUN_DEPTH.to_owned(), "1".to_owned()));
     if let Some((k, v)) = inj.msys_env() {
         env.push((k.to_owned(), v));
     }
-    if let Some((k, v)) = spec
-        .ssh
-        .as_ref()
-        .and_then(|p| crate::ssh_exec::route_shell_env(&p.prefix))
+    if let Some((k, v)) =
+        spec.ssh.as_ref().and_then(|p| crate::ssh_exec::route_shell_env(&p.prefix))
     {
         env.push((k.to_owned(), v.to_owned()));
     }
     let env_remove = if spec.env_clear_tokens {
-        let mut v = vec![
-            ENV_TOKEN.to_owned(),
-            ENV_TOKEN_FILE.to_owned(),
-            ENV_AGENT.to_owned(),
-        ];
+        let mut v = vec![ENV_TOKEN.to_owned(), ENV_TOKEN_FILE.to_owned(), ENV_AGENT.to_owned()];
         v.extend(spec.env_remove_extra.iter().cloned());
         v
     } else {
@@ -1541,14 +1400,10 @@ async fn execute_pty(
         },
         &mut sigs.s,
         move |chunk, out| {
-            m1.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .feed_into(chunk, out);
+            m1.lock().unwrap_or_else(|e| e.into_inner()).feed_into(chunk, out);
         },
         move |out| {
-            m2.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .finish_into(out);
+            m2.lock().unwrap_or_else(|e| e.into_inner()).finish_into(out);
         },
     )
     .await
@@ -1624,11 +1479,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 #[cfg(unix)]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .map(|c| c & 0xff)
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1)
+    status.code().map(|c| c & 0xff).or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1)
 }
 
 /// Handlers for SIGINT, SIGTERM and SIGHUP while a command runs: they are forwarded to the
@@ -1675,11 +1526,7 @@ impl Signals {
         if group {
             watch_after_run();
         }
-        Ok(Self {
-            s,
-            group,
-            fired: None,
-        })
+        Ok(Self { s, group, fired: None })
     }
 
     /// A signal that arrived since [`Signals::install`] and was not handled yet (consumed).
@@ -1731,18 +1578,12 @@ impl Drop for Signals {
 fn watch_after_run() {
     use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::signal::unix::{SignalKind, signal};
-    static SPAWNED: [AtomicBool; 3] = [
-        AtomicBool::new(false),
-        AtomicBool::new(false),
-        AtomicBool::new(false),
-    ];
-    for (i, (kind, n)) in [
-        (SignalKind::interrupt(), 2),
-        (SignalKind::terminate(), 15),
-        (SignalKind::hangup(), 1),
-    ]
-    .into_iter()
-    .enumerate()
+    static SPAWNED: [AtomicBool; 3] =
+        [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+    for (i, (kind, n)) in
+        [(SignalKind::interrupt(), 2), (SignalKind::terminate(), 15), (SignalKind::hangup(), 1)]
+            .into_iter()
+            .enumerate()
     {
         if SPAWNED[i].swap(true, Ordering::SeqCst) {
             continue;
@@ -2071,9 +1912,7 @@ mod pump_tests {
         });
         let mut m = Masker::new([SECRET, "another/dummy+value==", "p4ssw0rd-for-tests-only"]);
         let t = std::time::Instant::now();
-        let (b, _) = pump_with(rx, Sink::Capture, &mut m, usize::MAX)
-            .await
-            .unwrap();
+        let (b, _) = pump_with(rx, Sink::Capture, &mut m, usize::MAX).await.unwrap();
         writer.await.unwrap();
         let rate = TOTAL as f64 / f64::from(1 << 20) / t.elapsed().as_secs_f64();
         println!("pump (capture, masked): {rate:.0} MiB/s, {} bytes", b.len());
@@ -2120,18 +1959,13 @@ fn ancestor_is_sesa_run_or_mcp() -> bool {
 
 #[cfg(windows)]
 fn is_sesa_binary(exe: &std::path::Path) -> bool {
-    exe.file_name()
-        .is_some_and(|n| n.eq_ignore_ascii_case("sesa.exe"))
+    exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("sesa.exe"))
 }
 
 /// The first argument that is not an option names the subcommand.
 #[cfg(windows)]
 fn runs_commands(cmdline: &[String]) -> bool {
-    cmdline
-        .iter()
-        .skip(1)
-        .find(|a| !a.starts_with('-'))
-        .is_some_and(|a| a == "run" || a == "mcp")
+    cmdline.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| a == "run" || a == "mcp")
 }
 
 #[cfg(unix)]
@@ -2156,8 +1990,7 @@ fn is_sesa_run_or_mcp(pid: u32) -> bool {
         return false;
     }
     // The first argument that is not an option names the subcommand.
-    args.find(|a| !a.starts_with(b"-"))
-        .is_some_and(|a| a == b"run" || a == b"mcp")
+    args.find(|a| !a.starts_with(b"-")).is_some_and(|a| a == b"run" || a == b"mcp")
 }
 
 #[cfg(test)]
@@ -2170,32 +2003,16 @@ mod argv_tests {
 
     #[test]
     fn sshpass_p_is_detected() {
-        assert!(sshpass_password_argument(&argv(&[
-            "sshpass", "-p", "x", "ssh", "h"
-        ])));
-        assert!(sshpass_password_argument(&argv(&[
-            "/usr/bin/sshpass",
-            "-pSECRET",
-            "ssh"
-        ])));
+        assert!(sshpass_password_argument(&argv(&["sshpass", "-p", "x", "ssh", "h"])));
+        assert!(sshpass_password_argument(&argv(&["/usr/bin/sshpass", "-pSECRET", "ssh"])));
         assert!(sshpass_password_argument(&ExecCommand::Shell(
             "cd /tmp && sshpass -p 'x' ssh host".into()
         )));
-        assert!(sshpass_password_argument(&argv(&[
-            "sh",
-            "-c",
-            "sshpass -p x ssh h"
-        ])));
-        assert!(!sshpass_password_argument(&argv(&[
-            "sshpass", "-e", "ssh", "-p", "22", "h"
-        ])));
-        assert!(!sshpass_password_argument(&argv(&[
-            "sshpass", "-f", "-p", "ssh"
-        ])));
+        assert!(sshpass_password_argument(&argv(&["sh", "-c", "sshpass -p x ssh h"])));
+        assert!(!sshpass_password_argument(&argv(&["sshpass", "-e", "ssh", "-p", "22", "h"])));
+        assert!(!sshpass_password_argument(&argv(&["sshpass", "-f", "-p", "ssh"])));
         assert!(!sshpass_password_argument(&argv(&["ssh", "-p", "22", "h"])));
-        assert!(!sshpass_password_argument(&ExecCommand::Shell(
-            "sshpass -e ssh -p 22 h".into()
-        )));
+        assert!(!sshpass_password_argument(&ExecCommand::Shell("sshpass -e ssh -p 22 h".into())));
     }
 
     #[cfg(windows)]
@@ -2234,9 +2051,7 @@ mod job_tests {
         let inj = Injection::prepare(&spec, Vec::new(), &[]).unwrap();
         let mut sigs = Signals::install(true).unwrap();
         let nil = GrantId::from_uuid(uuid::Uuid::nil());
-        execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs)
-            .await
-            .unwrap()
+        execute(&spec, nil, &inj, OutputMode::Masked, &mut sigs).await.unwrap()
     }
 
     #[tokio::test]
@@ -2266,14 +2081,8 @@ mod capture_tests {
     #[test]
     fn extraction_modes() {
         let out = b"tok_abcdef123\nsecond line\n";
-        assert_eq!(
-            extract_value(&Extract::FirstLine, out).as_deref(),
-            Some("tok_abcdef123")
-        );
-        assert_eq!(
-            extract_value(&Extract::Stdout, b"abcdef\n\n").as_deref(),
-            Some("abcdef")
-        );
+        assert_eq!(extract_value(&Extract::FirstLine, out).as_deref(), Some("tok_abcdef123"));
+        assert_eq!(extract_value(&Extract::Stdout, b"abcdef\n\n").as_deref(), Some("abcdef"));
         assert_eq!(
             extract_value(
                 &Extract::Regex(r#""token":\s*"(\w+)""#.into()),
@@ -2494,11 +2303,7 @@ mod signal_tests {
     fn ignored_signals_stay_ignored() {
         let exe = std::env::current_exe().unwrap();
         let st = std::process::Command::new(exe)
-            .args([
-                "--exact",
-                "exec::signal_tests::ignored_child",
-                "--nocapture",
-            ])
+            .args(["--exact", "exec::signal_tests::ignored_child", "--nocapture"])
             .env("SESA_TEST_SIGHUP_IGNORED", "1")
             .status()
             .unwrap();
@@ -2512,10 +2317,7 @@ mod signal_tests {
         }
         sesa_pty::keep_ignored(libc::SIGHUP);
         let sigs = Signals::install(true).unwrap();
-        assert!(
-            sesa_pty::signal_ignored(libc::SIGHUP),
-            "handler overrode SIG_IGN"
-        );
+        assert!(sesa_pty::signal_ignored(libc::SIGHUP), "handler overrode SIG_IGN");
         // would kill this process if the ignored signal were raised with the default action
         crate::sys::raise_default(libc::SIGHUP);
         // SAFETY: SIGHUP is ignored.

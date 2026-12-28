@@ -38,23 +38,14 @@ impl ExeId {
         };
         #[cfg(windows)]
         let (ino, mtime, mtime_nsec) = {
-            let t = m
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
+            let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
             (
                 sesa_platform::windows::file_identity(path).ok()?.1,
                 i64::try_from(t.as_secs()).ok()?,
                 i64::from(t.subsec_nanos()),
             )
         };
-        Some(Self {
-            ino,
-            mtime,
-            mtime_nsec,
-            len: m.len(),
-        })
+        Some(Self { ino, mtime, mtime_nsec, len: m.len() })
     }
 }
 
@@ -114,11 +105,8 @@ pub fn restart_command(pid: u32, exe: &Path, args: &[String]) -> (String, Vec<Os
 /// until `pid` has exited.
 #[cfg(windows)]
 pub fn restart_command(pid: u32, exe: &Path, args: &[String]) -> (String, Vec<OsString>) {
-    let mut v: Vec<OsString> = args
-        .iter()
-        .filter(|a| !a.starts_with("--wait-pid="))
-        .map(OsString::from)
-        .collect();
+    let mut v: Vec<OsString> =
+        args.iter().filter(|a| !a.starts_with("--wait-pid=")).map(OsString::from).collect();
     v.push(format!("--wait-pid={pid}").into());
     (exe.display().to_string(), v)
 }
@@ -207,16 +195,9 @@ pub fn app_self_status(core: Ctx) -> SelfStatus {
     let start = START.get();
     let now = start.and_then(|s| ExeId::of(&s.path));
     SelfStatus {
-        replaced: exe_replaced(
-            start.and_then(|s| s.id.as_ref()),
-            now.as_ref(),
-            link_deleted(),
-        ),
+        replaced: exe_replaced(start.and_then(|s| s.id.as_ref()), now.as_ref(), link_deleted()),
         tray_missing: tray_missing(TRAY_CREATED.load(Ordering::SeqCst), watcher_present()),
-        tray_dismissed: load_prefs(&core.paths.state_dir)
-            .dismissed
-            .iter()
-            .any(|n| n == "tray"),
+        tray_dismissed: load_prefs(&core.paths.state_dir).dismissed.iter().any(|n| n == "tray"),
     }
 }
 
@@ -360,26 +341,15 @@ mod tests {
     use super::*;
 
     fn id(ino: u64, m: i64) -> ExeId {
-        ExeId {
-            ino,
-            mtime: m,
-            mtime_nsec: 0,
-            len: 10,
-        }
+        ExeId { ino, mtime: m, mtime_nsec: 0, len: 10 }
     }
 
     #[test]
     fn replaced_executable_is_detected() {
         let a = id(1, 100);
         assert!(!exe_replaced(Some(&a), Some(&a), false));
-        assert!(
-            exe_replaced(Some(&a), Some(&id(2, 100)), false),
-            "new inode"
-        );
-        assert!(
-            exe_replaced(Some(&a), Some(&id(1, 200)), false),
-            "new mtime"
-        );
+        assert!(exe_replaced(Some(&a), Some(&id(2, 100)), false), "new inode");
+        assert!(exe_replaced(Some(&a), Some(&id(1, 200)), false), "new mtime");
         assert!(exe_replaced(Some(&a), Some(&a), true), "image deleted");
         assert!(!exe_replaced(Some(&a), None, false), "file briefly missing");
         assert!(!exe_replaced(None, None, false));
@@ -401,11 +371,8 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn restart_waits_for_the_old_process() {
-        let (prog, a) = restart_command(
-            42,
-            Path::new("/home/u/bin/sesa-gui"),
-            &["--background".into()],
-        );
+        let (prog, a) =
+            restart_command(42, Path::new("/home/u/bin/sesa-gui"), &["--background".into()]);
         assert_eq!(prog, "sh");
         let a: Vec<String> = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
         assert!(a[1].contains("kill -0 42") && a[1].contains("exec \"$@\""));

@@ -43,12 +43,10 @@ fn unavailable(e: impl std::fmt::Display) -> AuthFail {
 fn thread<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<T>> {
-    std::thread::Builder::new()
-        .name("sesad-hello".into())
-        .spawn(move || {
-            crate::hardening::protect_thread();
-            f()
-        })
+    std::thread::Builder::new().name("sesad-hello".into()).spawn(move || {
+        crate::hardening::protect_thread();
+        f()
+    })
 }
 
 /// Whether the user can be asked (Hello configured, not disabled by policy).
@@ -66,10 +64,7 @@ pub(crate) fn availability() -> Availability {
     };
     let state = thread(query)
         .map_err(|e| e.to_string())
-        .and_then(|t| {
-            t.join()
-                .map_err(|_| "the Windows Hello check failed".to_owned())
-        })
+        .and_then(|t| t.join().map_err(|_| "the Windows Hello check failed".to_owned()))
         .and_then(|r| r.map_err(|e| format!("Windows Hello cannot be used: {e}")));
     let state = match state {
         Ok(s) => s,
@@ -210,6 +205,5 @@ async fn request(message: String) -> Result<(), AuthFail> {
         let _ = tx.send(ask(&message, &cancel));
     })
     .map_err(unavailable)?;
-    rx.await
-        .unwrap_or_else(|_| Err(unavailable("the verification thread ended")))
+    rx.await.unwrap_or_else(|_| Err(unavailable("the verification thread ended")))
 }

@@ -28,20 +28,12 @@ struct Report {
 
 impl Report {
     fn new(ctx: &Ctx, dry: bool) -> Self {
-        Self {
-            json: ctx.json,
-            dry,
-            steps: Vec::new(),
-        }
+        Self { json: ctx.json, dry, steps: Vec::new() }
     }
 
     /// `state`: `done`, `planned` (dry run), `skipped` or `warning`.
     fn step(&mut self, id: &str, state: &str, title: &str, detail: Option<&str>) {
-        let state = if self.dry && state == "done" {
-            "planned"
-        } else {
-            state
-        };
+        let state = if self.dry && state == "done" { "planned" } else { state };
         if !self.json {
             let tag = match state {
                 "planned" => "plan",
@@ -56,8 +48,7 @@ impl Report {
                 }
             }
         }
-        self.steps
-            .push(json!({"id": id, "state": state, "title": title, "detail": detail}));
+        self.steps.push(json!({"id": id, "state": state, "title": title, "detail": detail}));
     }
 }
 
@@ -72,10 +63,7 @@ fn confirm(ctx: &Ctx, c: &RemoteCommon, prompt: &str) -> Res<bool> {
     if !ctx.interactive() {
         return Ok(false);
     }
-    Ok(dialoguer::Confirm::new()
-        .with_prompt(prompt)
-        .default(false)
-        .interact()?)
+    Ok(dialoguer::Confirm::new().with_prompt(prompt).default(false).interact()?)
 }
 
 fn transport(ctx: &Ctx, host: &str, cfg: Option<&Path>) -> RealSsh {
@@ -89,8 +77,7 @@ fn transport(ctx: &Ctx, host: &str, cfg: Option<&Path>) -> RealSsh {
 fn valid_token(s: &str, what: &str) -> Res<()> {
     let ok = !s.is_empty()
         && !s.starts_with('-')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'));
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'));
     if ok {
         Ok(())
     } else {
@@ -101,9 +88,7 @@ fn valid_token(s: &str, what: &str) -> Res<()> {
 }
 
 fn short_ver(v: &Option<String>) -> Option<String> {
-    v.as_deref()
-        .and_then(|s| s.split_whitespace().last())
-        .map(str::to_owned)
+    v.as_deref().and_then(|s| s.split_whitespace().last()).map(str::to_owned)
 }
 
 // ---------------------------------------------------------------- local ssh files
@@ -123,14 +108,8 @@ fn ssh_files(opt: Option<&Path>) -> Res<SshFiles> {
         }
     };
     let config = sesa_platform::fs::canonicalize(&config).unwrap_or(config);
-    let dir = config
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-    Ok(SshFiles {
-        managed: dir.join("config.d/sesa"),
-        config,
-        default_config,
-    })
+    let dir = config.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    Ok(SshFiles { managed: dir.join("config.d/sesa"), config, default_config })
 }
 
 fn read_opt(p: &Path) -> Res<Option<String>> {
@@ -158,20 +137,14 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Res<Option<PathBuf>> {
         }
         #[cfg(windows)]
         let _ = md;
-        let name = p
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        let b = p.with_file_name(format!(
-            "{name}.sesa-bak-{}",
-            Utc::now().format("%Y%m%d%H%M%S")
-        ));
+        let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let b = p.with_file_name(format!("{name}.sesa-bak-{}", Utc::now().format("%Y%m%d%H%M%S")));
         std::fs::copy(p, &b)?;
         backup = Some(b);
     }
     let tmp = p.with_file_name(format!(
         ".{}.sesa-tmp",
-        p.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     ));
     #[cfg(unix)]
     {
@@ -204,9 +177,7 @@ fn control_dir(sf: &SshFiles) -> Option<PathBuf> {
 // ---------------------------------------------------------------- daemon access
 
 async fn approver(ctx: &Ctx) -> Option<Client> {
-    Client::connect_approver(&ctx.paths.socket, &ctx.paths.state_dir, ClientKind::Cli)
-        .await
-        .ok()
+    Client::connect_approver(&ctx.paths.socket, &ctx.paths.state_dir, ClientKind::Cli).await.ok()
 }
 
 /// What the local daemon told about the relays.
@@ -248,14 +219,14 @@ fn classify(r: Result<Vec<sesa_client::proto::RelayReport>, sesa_client::Error>)
     use sesa_client::Error as E;
     match r {
         Ok(v) => Daemon::Running(v),
-        Err(E::Server {
-            code: sesa_client::proto::ErrorCode::PresenceRequired,
-            ..
-        }) => Daemon::PresenceRequired,
-        Err(E::Server {
-            code: sesa_client::proto::ErrorCode::Forbidden,
-            message,
-        }) if message.starts_with(crate::ctx::CLI_DISABLED) => Daemon::CliDisabled,
+        Err(E::Server { code: sesa_client::proto::ErrorCode::PresenceRequired, .. }) => {
+            Daemon::PresenceRequired
+        }
+        Err(E::Server { code: sesa_client::proto::ErrorCode::Forbidden, message })
+            if message.starts_with(crate::ctx::CLI_DISABLED) =>
+        {
+            Daemon::CliDisabled
+        }
         Err(_) => Daemon::NotRunning,
     }
 }
@@ -301,9 +272,8 @@ fn q(s: &str) -> String {
 
 /// `upstream`: the socket of a stdio link; without it the forward of the ssh session is used.
 fn pair_script(bin_dir: &str, upstream: Option<&str>) -> String {
-    let up = upstream.map_or_else(String::new, |u| {
-        format!("SESA_UPSTREAM={}; export SESA_UPSTREAM\n", q(u))
-    });
+    let up = upstream
+        .map_or_else(String::new, |u| format!("SESA_UPSTREAM={}; export SESA_UPSTREAM\n", q(u)));
     format!(
         "PATH={}:\"$PATH\"; export PATH\n{up}echo '@@pair'\nsesa --json relay pair\necho \"@@pair_exit=$?\"\necho '@@status'\nsesa --json relay status\n",
         bin_dir_q(bin_dir)
@@ -314,12 +284,7 @@ fn pair_script(bin_dir: &str, upstream: Option<&str>) -> String {
 
 /// Whether the links of this desktop go over `sesa link-stdio` (always on Windows).
 fn stdio_links(ctx: &Ctx) -> bool {
-    ctx.paths
-        .config
-        .as_ref()
-        .map(|c| c.ssh_forward.link)
-        .unwrap_or_default()
-        .effective()
+    ctx.paths.config.as_ref().map(|c| c.ssh_forward.link).unwrap_or_default().effective()
         == LinkMode::Stdio
 }
 
@@ -338,15 +303,7 @@ async fn link_approver(ctx: &Ctx) -> Res<Client> {
 /// Asks the daemon for the link and waits until it is up. A new or changed link needs a
 /// presence check (or a Windows Hello confirmation); on a terminal it is asked for here.
 async fn open_link(ctx: &Ctx, c: &Client, r: &Remote, fwd: &str) -> Res<String> {
-    let set = || {
-        c.remote_link_set(
-            &r.name,
-            &r.ssh_host,
-            r.ssh_config.as_deref(),
-            &r.bin_dir,
-            fwd,
-        )
-    };
+    let set = || c.remote_link_set(&r.name, &r.ssh_host, r.ssh_config.as_deref(), &r.bin_dir, fwd);
     let mut info = match set().await {
         Err(sesa_client::Error::Server {
             code: sesa_client::proto::ErrorCode::PresenceRequired,
@@ -389,17 +346,11 @@ async fn link_states(ctx: &Ctx) -> Vec<RemoteLinkInfo> {
 }
 
 fn status_script(bin_dir: &str) -> String {
-    format!(
-        "PATH={}:\"$PATH\"; export PATH\nsesa --json relay status\n",
-        bin_dir_q(bin_dir)
-    )
+    format!("PATH={}:\"$PATH\"; export PATH\nsesa --json relay status\n", bin_dir_q(bin_dir))
 }
 
 fn prune_script(bin_dir: &str) -> String {
-    format!(
-        "PATH={}:\"$PATH\"; export PATH\nsesa --json relay prune\n",
-        bin_dir_q(bin_dir)
-    )
+    format!("PATH={}:\"$PATH\"; export PATH\nsesa --json relay prune\n", bin_dir_q(bin_dir))
 }
 
 /// Bin dirs are absolute paths from the probe (no variables left); quote them anyway.
@@ -421,15 +372,10 @@ struct PairResult {
 }
 
 fn row_of_session(status: &Value) -> Option<&Value> {
-    status
-        .get("desktops")?
-        .as_array()?
-        .iter()
-        .find(|r| r["this_session"] == true)
-        .or_else(|| {
-            let rows = status.get("desktops")?.as_array()?;
-            if rows.len() == 1 { rows.first() } else { None }
-        })
+    status.get("desktops")?.as_array()?.iter().find(|r| r["this_session"] == true).or_else(|| {
+        let rows = status.get("desktops")?.as_array()?;
+        if rows.len() == 1 { rows.first() } else { None }
+    })
 }
 
 fn parse_pair(out: &str) -> Res<PairResult> {
@@ -507,10 +453,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         ))
     })?;
     if p.os != "Linux" {
-        return Err(err(format!(
-            "{host} runs {} (only Linux is supported)",
-            p.os
-        )));
+        return Err(err(format!("{host} runs {} (only Linux is supported)", p.os)));
     }
     let mut detail = format!(
         "user {}, {} {}, bin dir {}\nsesa: {}, sesad: {}",
@@ -522,10 +465,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         p.sesad_version.as_deref().unwrap_or("not installed"),
     );
     let mut sshd_warning: Option<String> = None;
-    match (
-        &p.sshd_streamlocalbindunlink,
-        &p.sshd_allowstreamlocalforwarding,
-    ) {
+    match (&p.sshd_streamlocalbindunlink, &p.sshd_allowstreamlocalforwarding) {
         (None, None) => {
             detail.push_str("\nsshd settings are not readable (non-root)");
             sshd_warning = Some(
@@ -559,9 +499,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     match (&src, a.no_install) {
         (_, true) => {
             if p.sesad_version.is_none() && p.sesa_in_path.is_none() {
-                return Err(err(
-                    "sesa is not installed on the host and --no-install was given",
-                ));
+                return Err(err("sesa is not installed on the host and --no-install was given"));
             }
             rep.step("install", "skipped", "binaries: --no-install", None);
         }
@@ -580,12 +518,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         (Ok(s), false) => {
             let rel = ver::relation(p.sesad_version.as_deref(), &s.version);
             let sha_diff = s.files.iter().any(|(n, _, sha)| {
-                (if *n == "sesa" {
-                    &p.sesa_sha
-                } else {
-                    &p.sesad_sha
-                })
-                .as_deref()
+                (if *n == "sesa" { &p.sesa_sha } else { &p.sesad_sha }).as_deref()
                     != Some(sha.as_str())
             });
             do_install = rel != ver::Relation::Newer && (rel.needs_upgrade() || sha_diff);
@@ -596,10 +529,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
                         p.arch
                     )));
                 }
-                let q = format!(
-                    "Install sesa and sesad {} on {host} in {}?",
-                    s.version, p.bin_dir
-                );
+                let q = format!("Install sesa and sesad {} on {host} in {}?", s.version, p.bin_dir);
                 if !(a.install || confirm(ctx, c, &q)? || c.dry_run) {
                     return Err(err(
                         "binaries need to be installed or updated: pass --install (or --yes), or use --no-install",
@@ -628,24 +558,17 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     safe_remote_path(&cfg_file).map_err(err)?;
     let cfg_text = read_opt(&sf.config)?;
     let managed_text = read_opt(&sf.managed)?;
-    let has_block = managed_text
-        .as_deref()
-        .is_some_and(|t| sshconf::hosts(t).contains(&host));
+    let has_block = managed_text.as_deref().is_some_and(|t| sshconf::hosts(t).contains(&host));
     // The directory of the multiplexing sockets, when the new block uses it.
     let mut control: Option<PathBuf> = None;
     let (managed_new, cfg_new) = if stdio {
         // The daemon holds the link: no forward in the ssh configuration (one left from an
         // earlier setup goes).
-        let m = managed_text
-            .as_deref()
-            .filter(|_| has_block)
-            .map(|t| sshconf::remove(t, &host).0);
+        let m = managed_text.as_deref().filter(|_| has_block).map(|t| sshconf::remove(t, &host).0);
         (m, None)
     } else {
         // Connection multiplexing: one connection (and one forward) per host for all terminals.
-        let user_control = cfg_text
-            .as_deref()
-            .and_then(|t| sshconf::find_user_control(t, &host));
+        let user_control = cfg_text.as_deref().and_then(|t| sshconf::find_user_control(t, &host));
         let control_dir = control_dir(&sf);
         let control_path = if user_control.is_some() {
             None
@@ -673,9 +596,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             local_socket: ctx.paths.socket.display().to_string(),
             control_path,
         };
-        let own_forward = cfg_text
-            .as_deref()
-            .and_then(|t| sshconf::find_user_forward(t, &host));
+        let own_forward = cfg_text.as_deref().and_then(|t| sshconf::find_user_forward(t, &host));
         if block.control_path.is_some() {
             control.clone_from(&control_dir);
         }
@@ -693,10 +614,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             let m = sshconf::upsert(managed_text.as_deref().unwrap_or(""), &block);
             let inc = sshconf::include_line(&sf.managed, sf.default_config);
             let cfg_new = sshconf::ensure_include(cfg_text.as_deref().unwrap_or(""), &inc);
-            (
-                (managed_text.as_deref() != Some(m.as_str())).then_some(m),
-                cfg_new,
-            )
+            ((managed_text.as_deref() != Some(m.as_str())).then_some(m), cfg_new)
         }
     };
     if let Some(m) = &managed_new {
@@ -713,11 +631,8 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         );
     }
     if let Some(n) = &cfg_new {
-        let d = diff::unified(
-            &sf.config.display().to_string(),
-            cfg_text.as_deref().unwrap_or(""),
-            n,
-        );
+        let d =
+            diff::unified(&sf.config.display().to_string(), cfg_text.as_deref().unwrap_or(""), n);
         rep.step(
             "ssh_include",
             "done",
@@ -732,10 +647,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             && !confirm(
                 ctx,
                 c,
-                &format!(
-                    "Modify {} as shown above (a backup is kept)?",
-                    sf.config.display()
-                ),
+                &format!("Modify {} as shown above (a backup is kept)?", sf.config.display()),
             )?
         {
             return Err(err(format!(
@@ -781,11 +693,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
                 rep.step(
                     "install",
                     "done",
-                    &format!(
-                        "copy the static binaries {} from {}",
-                        s.version,
-                        s.dir.display()
-                    ),
+                    &format!("copy the static binaries {} from {}", s.version, s.dir.display()),
                     Some(&list.join("\n")),
                 );
             }
@@ -835,10 +743,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         rep.step(
             "record",
             "done",
-            &format!(
-                "record {name} in {}",
-                super::store::path(&ctx.paths.state_dir).display()
-            ),
+            &format!("record {name} in {}", super::store::path(&ctx.paths.state_dir).display()),
             None,
         );
         let mut plan = json!({"dry_run": true, "name": name, "host": host});
@@ -867,32 +772,16 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         );
     }
     let o = t
-        .script(&format!(
-            "mkdir -p -m 700 {d} && chmod 700 {d}",
-            d = q(&fwd_resolved)
-        ))
+        .script(&format!("mkdir -p -m 700 {d} && chmod 700 {d}", d = q(&fwd_resolved)))
         .map_err(err)?;
     if !o.ok() {
-        return Err(err(format!(
-            "cannot prepare {fwd_resolved} on {host}: {}",
-            o.stderr
-        )));
+        return Err(err(format!("cannot prepare {fwd_resolved} on {host}: {}", o.stderr)));
     }
-    rep.step(
-        "remote_dir",
-        "done",
-        &format!("forward directory {fwd_resolved} (0700)"),
-        None,
-    );
+    rep.step("remote_dir", "done", &format!("forward directory {fwd_resolved} (0700)"), None);
     if cfg_changed {
         write_remote_config(&t, &p, &cfg_file, &new_cfg)?;
         let d = diff::unified(&cfg_file, &cur_cfg, &new_cfg);
-        rep.step(
-            "remote_config",
-            "done",
-            &format!("updated {cfg_file} on {host}"),
-            Some(&d),
-        );
+        rep.step("remote_config", "done", &format!("updated {cfg_file} on {host}"), Some(&d));
     } else {
         rep.step(
             "remote_config",
@@ -969,11 +858,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         (None, None)
     };
     if !ctx.json {
-        let or_cli = if ctx.gui_only() {
-            ""
-        } else {
-            ", or `sesa approve`"
-        };
+        let or_cli = if ctx.gui_only() { "" } else { ", or `sesa approve`" };
         eprintln!(
             "Pairing: approve the relay on this desktop (GUI Approvals page{or_cli}). Compare the fingerprint shown below."
         );
@@ -1003,15 +888,9 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         &if pr.already {
             "relay was already paired".to_owned()
         } else {
-            format!(
-                "paired the relay ({})",
-                pr.relay_id.as_deref().unwrap_or("?")
-            )
+            format!("paired the relay ({})", pr.relay_id.as_deref().unwrap_or("?"))
         },
-        pr.trust
-            .as_deref()
-            .map(|t| format!("trust: {t}"))
-            .as_deref(),
+        pr.trust.as_deref().map(|t| format!("trust: {t}")).as_deref(),
     );
 
     // 5b. The pairing session is over: its forward socket may be left behind (sshd without
@@ -1021,28 +900,18 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             let removed: Vec<String> = serde_json::from_str::<Value>(o.stdout.trim())
                 .ok()
                 .and_then(|v| {
-                    v["removed"].as_array().map(|a| {
-                        a.iter()
-                            .filter_map(|x| x.as_str().map(str::to_owned))
-                            .collect()
-                    })
+                    v["removed"]
+                        .as_array()
+                        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
                 })
                 .unwrap_or_default();
             if removed.is_empty() {
-                rep.step(
-                    "prune",
-                    "skipped",
-                    "no stale forward sockets on the host",
-                    None,
-                );
+                rep.step("prune", "skipped", "no stale forward sockets on the host", None);
             } else {
                 rep.step(
                     "prune",
                     "done",
-                    &format!(
-                        "removed {} stale forward socket(s) on {host}",
-                        removed.len()
-                    ),
+                    &format!("removed {} stale forward socket(s) on {host}", removed.len()),
                     Some(&removed.join("\n")),
                 );
             }
@@ -1107,9 +976,7 @@ fn finish_add(ctx: &Ctx, rep: &Report, base: &Value) -> Res<u8> {
 
 fn write_remote_config(t: &dyn Transport, p: &Probe, cfg_file: &str, content: &str) -> Res<()> {
     let tmp = format!("{cfg_file}.sesa-new");
-    let o = t
-        .script(&format!("mkdir -p -m 700 {}", q(&p.config_dir)))
-        .map_err(err)?;
+    let o = t.script(&format!("mkdir -p -m 700 {}", q(&p.config_dir))).map_err(err)?;
     if !o.ok() {
         return Err(err(format!("cannot create {}: {}", p.config_dir, o.stderr)));
     }
@@ -1121,11 +988,7 @@ fn write_remote_config(t: &dyn Transport, p: &Probe, cfg_file: &str, content: &s
         ts = Utc::now().format("%Y%m%d%H%M%S")
     );
     let o = t.script(&script).map_err(err)?;
-    if o.ok() {
-        Ok(())
-    } else {
-        Err(err(format!("cannot write {cfg_file}: {}", o.stderr)))
-    }
+    if o.ok() { Ok(()) } else { Err(err(format!("cannot write {cfg_file}: {}", o.stderr))) }
 }
 
 // ---------------------------------------------------------------- list / status
@@ -1207,11 +1070,7 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
             format!(
                 "{}{}",
                 s("version"),
-                if r["upgrade_available"] == true {
-                    " (upgrade)"
-                } else {
-                    ""
-                }
+                if r["upgrade_available"] == true { " (upgrade)" } else { "" }
             ),
             match r["paired"].as_bool() {
                 Some(true) => s("trust"),
@@ -1234,11 +1093,7 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
 pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
     let store = Store::load(&ctx.paths.state_dir).map_err(err)?;
     let recs: Vec<&Remote> = match &name {
-        Some(n) => vec![
-            store
-                .get(n)
-                .ok_or_else(|| err(format!("no remote named {n}")))?,
-        ],
+        Some(n) => vec![store.get(n).ok_or_else(|| err(format!("no remote named {n}")))?],
         None => store.remotes.iter().collect(),
     };
     let inst = installable().unwrap_or_else(sesa_core::version::current);
@@ -1248,20 +1103,15 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
         let t = transport(ctx, &r.ssh_host, r.ssh_config.as_deref());
         let mut v = json!({"name": r.name, "ssh_host": r.ssh_host, "local_version": inst});
         if r.link.is_some() {
-            let l = link_states(ctx)
-                .await
-                .into_iter()
-                .find(|l| l.name == r.name);
+            let l = link_states(ctx).await.into_iter().find(|l| l.name == r.name);
             v["link"] = json!(l);
         }
         match t.script(&status_script(&r.bin_dir)) {
             Ok(o) if o.code != 255 => {
                 let st: Value = serde_json::from_str(o.stdout.trim()).unwrap_or(Value::Null);
                 let rows = st["desktops"].as_array().cloned().unwrap_or_default();
-                let mine = rows
-                    .iter()
-                    .find(|d| d["relay_id"].as_str() == r.relay_id.as_deref())
-                    .cloned();
+                let mine =
+                    rows.iter().find(|d| d["relay_id"].as_str() == r.relay_id.as_deref()).cloned();
                 let pv = probe::probe(&t, &r.bin_dir).ok();
                 let rv = pv.as_ref().and_then(|p| short_ver(&p.sesad_version));
                 v["reachable"] = json!(true);
@@ -1306,34 +1156,19 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
                 } else if let Some(l) = v.get("link") {
                     format!(
                         "not open (link of sesad: {}{})",
-                        l["state"]
-                            .as_str()
-                            .unwrap_or("unknown, is the daemon running?"),
-                        l["last_error"]
-                            .as_str()
-                            .map(|e| format!(": {e}"))
-                            .unwrap_or_default()
+                        l["state"].as_str().unwrap_or("unknown, is the daemon running?"),
+                        l["last_error"].as_str().map(|e| format!(": {e}")).unwrap_or_default()
                     )
                 } else {
                     "not open (no ssh session with the forward)".to_owned()
                 },
-                if v["paired"] == true {
-                    "paired"
-                } else {
-                    "NOT paired"
-                },
-                v["trust"]
-                    .as_str()
-                    .map(|t| format!("({t})"))
-                    .unwrap_or_default(),
+                if v["paired"] == true { "paired" } else { "NOT paired" },
+                v["trust"].as_str().map(|t| format!("({t})")).unwrap_or_default(),
             );
             if let Some(a) = v["stale_forwards"].as_array().filter(|a| !a.is_empty()) {
                 println!(
                     "  stale forward sockets on the host ({}): the relay removes them within 10 s, or run `sesa relay prune` there; if this repeats set `StreamLocalBindUnlink yes` in sshd_config",
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
                 );
             }
         } else {
@@ -1361,30 +1196,19 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
     let mut rep = Report::new(ctx, c.dry_run);
     let mut results = Vec::new();
     for n in names {
-        let r = store
-            .get(&n)
-            .cloned()
-            .ok_or_else(|| err(format!("no remote named {n}")))?;
+        let r = store.get(&n).cloned().ok_or_else(|| err(format!("no remote named {n}")))?;
         let t = transport(ctx, &r.ssh_host, r.ssh_config.as_deref());
         let p = probe::probe(&t, &r.bin_dir).map_err(|e| err(format!("{n}: {e}")))?;
         let rel = ver::relation(p.sesad_version.as_deref(), &src.version);
         let sha_diff = src.files.iter().any(|(nm, _, sha)| {
-            (if *nm == "sesa" {
-                &p.sesa_sha
-            } else {
-                &p.sesad_sha
-            })
-            .as_deref()
+            (if *nm == "sesa" { &p.sesa_sha } else { &p.sesad_sha }).as_deref()
                 != Some(sha.as_str())
         });
         if rel == ver::Relation::Newer || !(rel.needs_upgrade() || sha_diff) {
             rep.step(
                 "upgrade",
                 "skipped",
-                &format!(
-                    "{n}: already current ({})",
-                    p.sesad_version.as_deref().unwrap_or("?")
-                ),
+                &format!("{n}: already current ({})", p.sesad_version.as_deref().unwrap_or("?")),
                 None,
             );
             results.push(
@@ -1401,20 +1225,13 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
             rep.step(
                 "upgrade",
                 "done",
-                &format!(
-                    "{title} (copy binaries to {}, restart the relay)",
-                    p.bin_dir
-                ),
+                &format!("{title} (copy binaries to {}, restart the relay)", p.bin_dir),
                 None,
             );
             results.push(json!({"name": n, "upgraded": false, "planned": true}));
             continue;
         }
-        if !confirm(
-            ctx,
-            c,
-            &format!("Upgrade {title}? The relay on the host is restarted."),
-        )? {
+        if !confirm(ctx, c, &format!("Upgrade {title}? The relay on the host is restarted."))? {
             return Err(err("not confirmed (use --yes)"));
         }
         probe::install(&t, &p.bin_dir, &src).map_err(|e| err(format!("{n}: {e}")))?;
@@ -1439,12 +1256,7 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
         upd.version = Some(src.version.clone());
         store.upsert(upd);
         store.save(&ctx.paths.state_dir).map_err(err)?;
-        rep.step(
-            "upgrade",
-            "done",
-            &format!("{title}: done, relay restarted"),
-            None,
-        );
+        rep.step("upgrade", "done", &format!("{title}: done, relay restarted"), None);
         results.push(json!({"name": n, "upgraded": true, "version": src.version}));
     }
     if ctx.json {
@@ -1460,10 +1272,8 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
 pub async fn remove(ctx: &Ctx, a: RemoteRemoveArgs) -> Res<u8> {
     let c = &a.common;
     let mut store = Store::load(&ctx.paths.state_dir).map_err(err)?;
-    let r = store
-        .get(&a.name)
-        .cloned()
-        .ok_or_else(|| err(format!("no remote named {}", a.name)))?;
+    let r =
+        store.get(&a.name).cloned().ok_or_else(|| err(format!("no remote named {}", a.name)))?;
     let mut rep = Report::new(ctx, c.dry_run);
     let sf = ssh_files(c.ssh_config.as_deref().or(r.ssh_config.as_deref()))?;
 
@@ -1508,12 +1318,7 @@ pub async fn remove(ctx: &Ctx, a: RemoteRemoveArgs) -> Res<u8> {
                     Some(&d),
                 );
             } else {
-                rep.step(
-                    "ssh_managed",
-                    "skipped",
-                    "no managed ssh block for this host",
-                    None,
-                );
+                rep.step("ssh_managed", "skipped", "no managed ssh block for this host", None);
             }
         }
         None => rep.step("ssh_managed", "skipped", "no managed ssh config file", None),
@@ -1582,25 +1387,13 @@ pub async fn remove(ctx: &Ctx, a: RemoteRemoveArgs) -> Res<u8> {
         store.remove(&a.name);
         store.save(&ctx.paths.state_dir).map_err(err)?;
     }
-    rep.step(
-        "record",
-        "done",
-        &format!("removed the record {}", a.name),
-        None,
-    );
+    rep.step("record", "done", &format!("removed the record {}", a.name), None);
     if ctx.json {
         return print_json(
             &json!({"status": "ok", "name": a.name, "dry_run": c.dry_run, "revoked": revoked, "steps": rep.steps}),
         );
     }
-    println!(
-        "{}",
-        if c.dry_run {
-            "dry run: nothing was changed"
-        } else {
-            "removed"
-        }
-    );
+    println!("{}", if c.dry_run { "dry run: nothing was changed" } else { "removed" });
     Ok(EXIT_OK)
 }
 
@@ -1613,10 +1406,7 @@ fn uninstall_remote(
 ) -> Res<()> {
     let o = t.script(&status_script(&r.bin_dir)).map_err(err)?;
     if o.code == 255 {
-        return Err(err(format!(
-            "{} is not reachable: {}",
-            r.ssh_host, o.stderr
-        )));
+        return Err(err(format!("{} is not reachable: {}", r.ssh_host, o.stderr)));
     }
     let st: Value = serde_json::from_str(o.stdout.trim()).unwrap_or(Value::Null);
     let rows = st["desktops"].as_array().cloned().unwrap_or_default();
@@ -1647,12 +1437,7 @@ fn uninstall_remote(
         return Ok(());
     }
     if !confirm(ctx, c, &q2)? {
-        rep.step(
-            "uninstall",
-            "skipped",
-            "remote uninstall not confirmed",
-            None,
-        );
+        rep.step("uninstall", "skipped", "remote uninstall not confirmed", None);
         return Ok(());
     }
     let mut script = String::new();
@@ -1662,10 +1447,7 @@ fn uninstall_remote(
     }
     if others == 0 {
         let cfg_dir = key.as_deref().and_then(|k| {
-            Path::new(k)
-                .parent()
-                .and_then(Path::parent)
-                .map(|p| p.display().to_string())
+            Path::new(k).parent().and_then(Path::parent).map(|p| p.display().to_string())
         });
         script.push_str(probe::RESTART_RELAY);
         safe_remote_path(&r.bin_dir).map_err(err)?;
@@ -1680,10 +1462,7 @@ fn uninstall_remote(
         // Config: drop the [relay] section (with a backup).
         if let Some(cd) = &cfg_dir {
             let file = format!("{cd}/config.toml");
-            let cur = t
-                .script(&format!("cat {} 2>/dev/null", q(&file)))
-                .map_err(err)?
-                .stdout;
+            let cur = t.script(&format!("cat {} 2>/dev/null", q(&file))).map_err(err)?.stdout;
             let new = rconfig::remove_relay(&cur);
             if new != cur {
                 write_remote_config_raw(t, &file, &new)?;
@@ -1699,11 +1478,7 @@ fn uninstall_remote(
         "done",
         &format!(
             "removed the relay key{} on {}",
-            if others == 0 {
-                ", binaries and relay config"
-            } else {
-                ""
-            },
+            if others == 0 { ", binaries and relay config" } else { "" },
             r.ssh_host
         ),
         None,
@@ -1739,17 +1514,11 @@ mod tests {
             methods: Vec::new(),
             session: None,
         };
-        assert!(matches!(
-            refused_without_asking(&p),
-            Some(Daemon::PresenceRequired)
-        ));
+        assert!(matches!(refused_without_asking(&p), Some(Daemon::PresenceRequired)));
         p.presence_off = true;
         assert!(refused_without_asking(&p).is_none());
         p.cli_enabled = false;
-        assert!(matches!(
-            refused_without_asking(&p),
-            Some(Daemon::CliDisabled)
-        ));
+        assert!(matches!(refused_without_asking(&p), Some(Daemon::CliDisabled)));
     }
 
     #[test]
@@ -1803,18 +1572,11 @@ mod tests {
         let b = write_local(&p, "new\n", 0o600).unwrap().unwrap();
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "old\n");
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "new\n");
-        assert_eq!(
-            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o640);
         let n = d.path().join("config.d/sesa");
         assert!(write_local(&n, "x", 0o600).unwrap().is_none());
         assert_eq!(
-            std::fs::metadata(n.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
+            std::fs::metadata(n.parent().unwrap()).unwrap().permissions().mode() & 0o777,
             0o700
         );
     }

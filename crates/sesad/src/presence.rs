@@ -192,10 +192,7 @@ pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> 
         return false;
     };
     let members = line.split(':').nth(3).unwrap_or("");
-    members
-        .split(',')
-        .filter(|m| !m.is_empty())
-        .all(|m| Some(m) == owner_name)
+    members.split(',').filter(|m| !m.is_empty()).all(|m| Some(m) == owner_name)
 }
 
 #[cfg(unix)]
@@ -225,10 +222,9 @@ pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
 /// True if a `/proc/<pid>/environ` blob contains one of [`LD_VARS`].
 pub fn has_ld_env(environ: &[u8]) -> bool {
     environ.split(|b| *b == 0).any(|kv| {
-        LD_VARS.iter().any(|v| {
-            kv.strip_prefix(v.as_bytes())
-                .is_some_and(|rest| rest.first() == Some(&b'='))
-        })
+        LD_VARS
+            .iter()
+            .any(|v| kv.strip_prefix(v.as_bytes()).is_some_and(|rest| rest.first() == Some(&b'=')))
     })
 }
 
@@ -255,11 +251,7 @@ pub fn classify_gui(
     // `metadata` follows the magic link: the file the process really runs (even if it was
     // replaced on disk since).
     let exe = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|e| {
-        if is_denied(&e) {
-            NotGui::ProcInaccessible
-        } else {
-            NotGui::OtherExecutable
-        }
+        if is_denied(&e) { NotGui::ProcInaccessible } else { NotGui::OtherExecutable }
     })?;
     let mut saw_candidate = false;
     for c in candidates {
@@ -293,11 +285,7 @@ pub fn classify_gui(
         }
         return Ok((exe.dev(), exe.ino()));
     }
-    Err(if saw_candidate {
-        NotGui::OtherExecutable
-    } else {
-        NotGui::NoGuiBinary
-    })
+    Err(if saw_candidate { NotGui::OtherExecutable } else { NotGui::NoGuiBinary })
 }
 
 /// Identity of the executable the process `pid` runs ([`crate::os::file_identity`]).
@@ -458,11 +446,7 @@ impl Sessions {
         self.failures.retain(|t| *t > from);
         if self.failures.len() >= MAX_FAILURES {
             let oldest = self.failures.first().copied().unwrap_or(now);
-            Some(
-                (oldest + Duration::seconds(FAILURE_WINDOW_SECS) - now)
-                    .num_seconds()
-                    .max(1),
-            )
+            Some((oldest + Duration::seconds(FAILURE_WINDOW_SECS) - now).num_seconds().max(1))
         } else {
             None
         }
@@ -564,14 +548,7 @@ impl Inner {
         if t.start_ticks != ac.start_ticks || t.tty_nr == 0 {
             return None;
         }
-        Some((
-            TermId {
-                uid: conn.caller.uid,
-                sid: t.sid,
-                tty_nr: t.tty_nr,
-            },
-            t,
-        ))
+        Some((TermId { uid: conn.caller.uid, sid: t.sid, tty_nr: t.tty_nr }, t))
     }
 
     /// Gate for every approver request except the presence requests. `Err` carries the answer.
@@ -629,9 +606,7 @@ impl Inner {
         if ok || login_on_tty {
             Ok(())
         } else {
-            Err(presence_required(
-                "presence required: run `sesa approver unlock` on this terminal",
-            ))
+            Err(presence_required("presence required: run `sesa approver unlock` on this terminal"))
         }
     }
 
@@ -643,13 +618,8 @@ impl Inner {
 
     fn audit_closed(&self, s: &Session, why: EndReason) {
         let mut ev = self.ev(AuditKind::ApproverSessionClosed);
-        ev.detail = Some(format!(
-            "method={} tty={} pid={}: {}",
-            s.label,
-            s.tty,
-            s.pid,
-            why.as_str()
-        ));
+        ev.detail =
+            Some(format!("method={} tty={} pid={}: {}", s.label, s.tty, s.pid, why.as_str()));
         self.audit.record(ev);
     }
 
@@ -684,16 +654,12 @@ impl Inner {
                     }
                     any
                 }
-                PresenceMethod::Polkit => self
-                    .quick
-                    .auth
-                    .check_available(sesa_core::config::QuickMethod::Polkit)
-                    .is_ok(),
-                PresenceMethod::Fprint => self
-                    .quick
-                    .auth
-                    .check_available(sesa_core::config::QuickMethod::Fprint)
-                    .is_ok(),
+                PresenceMethod::Polkit => {
+                    self.quick.auth.check_available(sesa_core::config::QuickMethod::Polkit).is_ok()
+                }
+                PresenceMethod::Fprint => {
+                    self.quick.auth.check_available(sesa_core::config::QuickMethod::Fprint).is_ok()
+                }
             };
             if ok {
                 out.push(*m);
@@ -723,9 +689,7 @@ impl Inner {
             return err(ErrorCode::Forbidden, "approvers only");
         };
         self.sweep_sessions();
-        Response::ApproverPresence {
-            info: self.presence_info(conn, &ac).await,
-        }
+        Response::ApproverPresence { info: self.presence_info(conn, &ac).await }
     }
 
     /// `ApproverLock`: ends the session of the caller's terminal.
@@ -739,9 +703,7 @@ impl Inner {
                 self.audit_closed(&s, EndReason::Locked);
             }
         }
-        Response::ApproverPresence {
-            info: self.presence_info(conn, &ac).await,
-        }
+        Response::ApproverPresence { info: self.presence_info(conn, &ac).await }
     }
 
     /// Checks that the caller is a CLI process on a real terminal; returns its terminal.
@@ -803,10 +765,7 @@ impl Inner {
         let ok = g.open(s);
         drop(g);
         if !ok {
-            return Err(err(
-                ErrorCode::RateLimited,
-                "too many open approver sessions",
-            ));
+            return Err(err(ErrorCode::RateLimited, "too many open approver sessions"));
         }
         let mut ev = self.ev(AuditKind::ApproverSessionOpened);
         ev.detail = Some(detail);
@@ -842,10 +801,7 @@ impl Inner {
         let cfg = self.cfg();
         if matches!(ac.class, Class::Cli) {
             if !cfg.approver.cli {
-                return err(
-                    ErrorCode::Forbidden,
-                    "the CLI approver is disabled; use the sesa GUI",
-                );
+                return err(ErrorCode::Forbidden, "the CLI approver is disabled; use the sesa GUI");
             }
             if cfg.approver.cli_presence == CliPresence::Required
                 && let Err(e) = self.unlock_cli(conn, &ac, method, secret, account).await
@@ -853,9 +809,7 @@ impl Inner {
                 return e;
             }
         }
-        Response::ApproverPresence {
-            info: self.presence_info(conn, &ac).await,
-        }
+        Response::ApproverPresence { info: self.presence_info(conn, &ac).await }
     }
 
     async fn unlock_cli(
@@ -885,9 +839,7 @@ impl Inner {
             ));
         }
         let secret = secret.map(|s| SecretString::from(s.expose().to_owned()));
-        let verdict = self
-            .verify_presence(method, secret, account, conn.local_peer())
-            .await?;
+        let verdict = self.verify_presence(method, secret, account, conn.local_peer()).await?;
         if let Err(msg) = verdict {
             self.presence.lock().fail(self.clock.now());
             self.deny(conn, &format!("method={} failed", method.as_str()));
@@ -920,10 +872,7 @@ impl Inner {
             }
             PresenceMethod::Password => {
                 let Some(pw) = secret else {
-                    return Err(err(
-                        ErrorCode::BadRequest,
-                        "the master password is required",
-                    ));
+                    return Err(err(ErrorCode::BadRequest, "the master password is required"));
                 };
                 let mut tried = false;
                 for (id, e) in self.accounts.all() {
@@ -985,13 +934,7 @@ impl Inner {
         let cfg = self.cfg();
         let now = self.clock.now();
         self.sweep_sessions();
-        let sessions = self
-            .presence
-            .lock()
-            .list(now)
-            .into_iter()
-            .map(Session::info)
-            .collect();
+        let sessions = self.presence.lock().list(now).into_iter().map(Session::info).collect();
         ApproverReport {
             cli_enabled: cfg.approver.cli,
             presence_off: cfg.approver.cli_presence == CliPresence::Off,
@@ -1034,11 +977,7 @@ mod tests {
     }
 
     fn term(sid: u32, tty: u64) -> TermId {
-        TermId {
-            uid: 1000,
-            sid,
-            tty_nr: tty,
-        }
+        TermId { uid: 1000, sid, tty_nr: tty }
     }
 
     fn session(t: TermId, life: i64, idle: i64) -> Session {
@@ -1243,15 +1182,9 @@ mod tests {
     #[test]
     fn private_groups() {
         let grp = "root:x:0:\nusers:x:100:alice,bob\nalice:x:1000:\nteam:x:1001:alice\nshared:x:1002:alice,carol\n";
-        assert!(
-            group_is_private(1000, Some("alice"), grp),
-            "empty member list"
-        );
+        assert!(group_is_private(1000, Some("alice"), grp), "empty member list");
         assert!(group_is_private(1001, Some("alice"), grp), "only the owner");
-        assert!(
-            !group_is_private(1002, Some("alice"), grp),
-            "another member"
-        );
+        assert!(!group_is_private(1002, Some("alice"), grp), "another member");
         assert!(!group_is_private(100, Some("alice"), grp));
         assert!(!group_is_private(4242, Some("alice"), grp), "unknown group");
         let pw = "root:x:0:0::/root:/bin/sh\nalice:x:1000:1000::/home/alice:/bin/sh\n";
@@ -1275,17 +1208,10 @@ mod tests {
         let g = std::fs::metadata(&f).unwrap().gid();
         let private = group_is_private(
             g,
-            user_name(
-                own,
-                &std::fs::read_to_string("/etc/passwd").unwrap_or_default(),
-            )
-            .as_deref(),
+            user_name(own, &std::fs::read_to_string("/etc/passwd").unwrap_or_default()).as_deref(),
             &std::fs::read_to_string("/etc/group").unwrap_or_default(),
         );
-        assert_eq!(
-            writable_by_others(&std::fs::metadata(&f).unwrap(), own),
-            !private
-        );
+        assert_eq!(writable_by_others(&std::fs::metadata(&f).unwrap(), own), !private);
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o757)).unwrap();
         assert!(writable_by_others(&std::fs::metadata(&f).unwrap(), own));
     }

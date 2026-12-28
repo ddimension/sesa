@@ -281,11 +281,7 @@ impl Lexer<'_> {
                 if self.peek(0) == Some('\n') {
                     self.pos += 1;
                 }
-                let line = if strip_tabs {
-                    line.trim_start_matches('\t')
-                } else {
-                    line.as_str()
-                };
+                let line = if strip_tabs { line.trim_start_matches('\t') } else { line.as_str() };
                 if line == delim {
                     break;
                 }
@@ -391,14 +387,7 @@ mod tests {
     fn splits_on_operators() {
         assert_eq!(
             words("a b | c && d; e || f & g"),
-            vec![
-                vec!["a", "b"],
-                vec!["c"],
-                vec!["d"],
-                vec!["e"],
-                vec!["f"],
-                vec!["g"]
-            ]
+            vec![vec!["a", "b"], vec!["c"], vec!["d"], vec!["e"], vec!["f"], vec!["g"]]
         );
         let s = parse("a | b");
         assert!(!s[0].piped_in && s[1].piped_in);
@@ -407,10 +396,7 @@ mod tests {
 
     #[test]
     fn quotes_and_escapes() {
-        assert_eq!(
-            words("echo 'a b' \"c d\" e\\ f"),
-            vec![vec!["echo", "a b", "c d", "e f"]]
-        );
+        assert_eq!(words("echo 'a b' \"c d\" e\\ f"), vec![vec!["echo", "a b", "c d", "e f"]]);
         assert_eq!(
             words("echo '$X' \"$X\" \\$X"),
             vec![vec![
@@ -429,10 +415,7 @@ mod tests {
         assert!(w.contains(&vec!["curl".to_owned(), "x".to_owned()]));
         assert!(w.contains(&vec!["id".to_owned()]));
         let w = words("echo \"$(curl -d a b)\"");
-        assert!(
-            w.iter()
-                .any(|s| s.first().map(String::as_str) == Some("curl"))
-        );
+        assert!(w.iter().any(|s| s.first().map(String::as_str) == Some("curl")));
     }
 
     #[test]

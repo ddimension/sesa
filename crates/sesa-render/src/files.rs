@@ -78,11 +78,7 @@ impl FileMode {
 
     /// `memfd` where the kernel has it (Linux), else `tmpfs`.
     pub fn platform_default() -> Self {
-        if cfg!(target_os = "linux") {
-            Self::Memfd
-        } else {
-            Self::Tmpfs
-        }
+        if cfg!(target_os = "linux") { Self::Memfd } else { Self::Tmpfs }
     }
 }
 
@@ -109,11 +105,7 @@ pub struct FileOptions {
 
 impl Default for FileOptions {
     fn default() -> Self {
-        Self {
-            mode: FileMode::platform_default(),
-            max_reads: 1,
-            runtime_dir: None,
-        }
+        Self { mode: FileMode::platform_default(), max_reads: 1, runtime_dir: None }
     }
 }
 
@@ -150,8 +142,7 @@ fn plain_file_name(n: &str) -> bool {
         && n.len() <= 128
         && n != "."
         && n != ".."
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 /// True for a name that Windows reads as a device (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`,
@@ -293,14 +284,8 @@ impl FileDelivery {
     }
 
     fn entry_path(&self, it: &FileItem<'_>) -> Result<PathBuf> {
-        let dir = self
-            .dir
-            .as_ref()
-            .ok_or_else(|| RenderError::Msg("no file dir".into()))?;
-        let fname = it
-            .file_name
-            .filter(|n| plain_file_name(n))
-            .unwrap_or(it.name);
+        let dir = self.dir.as_ref().ok_or_else(|| RenderError::Msg("no file dir".into()))?;
+        let fname = it.file_name.filter(|n| plain_file_name(n)).unwrap_or(it.name);
         check_file_name(fname)?;
         Ok(dir.join(fname))
     }
@@ -332,10 +317,7 @@ impl FileDelivery {
         // SAFETY: plain fcntl on our own descriptor.
         let rc = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_ADD_SEALS, seals) };
         if rc < 0 {
-            return e(format!(
-                "cannot seal memfd: {}",
-                std::io::Error::last_os_error().kind()
-            ));
+            return e(format!("cannot seal memfd: {}", std::io::Error::last_os_error().kind()));
         }
         let path = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
         self.files.push((it.name.to_owned(), path));
@@ -366,10 +348,7 @@ impl FileDelivery {
             .map_err(|_| RenderError::Msg("invalid fifo path".into()))?;
         // SAFETY: valid NUL-terminated path.
         if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } != 0 {
-            return e(format!(
-                "cannot create fifo: {}",
-                std::io::Error::last_os_error().kind()
-            ));
+            return e(format!("cannot create fifo: {}", std::io::Error::last_os_error().kind()));
         }
         let stop = Arc::new(AtomicBool::new(false));
         let data = zeroize::Zeroizing::new(it.content.to_vec());
@@ -379,11 +358,7 @@ impl FileDelivery {
             .spawn(move || serve_fifo(&p2, &data, max_reads, &s2))
             .map_err(|x| RenderError::Msg(format!("cannot start fifo writer: {}", x.kind())))?;
         self.files.push((it.name.to_owned(), path.clone()));
-        self.fifos.push(Fifo {
-            path,
-            stop,
-            thread: Some(thread),
-        });
+        self.fifos.push(Fifo { path, stop, thread: Some(thread) });
         Ok(())
     }
 
@@ -447,12 +422,8 @@ fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
     let mut served = 0;
     while served < max_reads && !stop.load(Ordering::SeqCst) {
         // SAFETY: valid path; O_NONBLOCK makes the open fail with ENXIO while nobody reads.
-        let fd = unsafe {
-            libc::open(
-                c.as_ptr(),
-                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        };
+        let fd =
+            unsafe { libc::open(c.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC) };
         if fd < 0 {
             std::thread::sleep(Duration::from_millis(5));
             continue;
@@ -468,11 +439,7 @@ fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
             let err = std::io::Error::last_os_error();
             match err.raw_os_error() {
                 Some(libc::EAGAIN) => {
-                    let mut p = libc::pollfd {
-                        fd,
-                        events: libc::POLLOUT,
-                        revents: 0,
-                    };
+                    let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
                     // SAFETY: one valid pollfd.
                     unsafe { libc::poll(&raw mut p, 1, 20) };
                 }
@@ -514,11 +481,7 @@ mod tests {
         let (_, path) = d.placeholders().remove(0);
         let fds = d.inherit_fds();
         let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(script)
-            .env(env, &path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+        c.arg("-c").arg(script).env(env, &path).stdout(Stdio::piped()).stderr(Stdio::null());
         // SAFETY: only fcntl between fork and exec.
         unsafe {
             c.pre_exec(move || clear_cloexec(&fds));
@@ -528,11 +491,7 @@ mod tests {
     }
 
     fn opts(mode: FileMode, rt: &Path) -> FileOptions {
-        FileOptions {
-            mode,
-            max_reads: 1,
-            runtime_dir: Some(rt.to_path_buf()),
-        }
+        FileOptions { mode, max_reads: 1, runtime_dir: Some(rt.to_path_buf()) }
     }
 
     #[cfg(target_os = "linux")]
@@ -540,11 +499,7 @@ mod tests {
     fn memfd_is_sealed_and_readable_in_the_child() {
         let rt = tempfile::tempdir().unwrap();
         let d = FileDelivery::create(
-            &[FileItem {
-                name: "CERT",
-                content: BIN,
-                file_name: None,
-            }],
+            &[FileItem { name: "CERT", content: BIN, file_name: None }],
             &opts(FileMode::Memfd, rt.path()),
         )
         .unwrap();
@@ -571,10 +526,7 @@ mod tests {
         let fl = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert!(fl & libc::FD_CLOEXEC != 0);
         let mut c = Command::new("sh");
-        c.arg("-c")
-            .arg(r#"cat "$P""#)
-            .env("P", &d.placeholders()[0].1)
-            .stderr(Stdio::null());
+        c.arg("-c").arg(r#"cat "$P""#).env("P", &d.placeholders()[0].1).stderr(Stdio::null());
         assert!(!c.output().unwrap().status.success());
     }
 
@@ -582,26 +534,16 @@ mod tests {
     fn tmpfs_file_perms_content_and_cleanup() {
         let rt = tempfile::tempdir().unwrap();
         let mut d = FileDelivery::create(
-            &[FileItem {
-                name: "CERT",
-                content: BIN,
-                file_name: Some("client.pem"),
-            }],
+            &[FileItem { name: "CERT", content: BIN, file_name: Some("client.pem") }],
             &opts(FileMode::Tmpfs, rt.path()),
         )
         .unwrap();
         let path = d.placeholders()[0].1.clone();
         assert!(path.ends_with("client.pem"));
         assert_eq!(fs::read(&path).unwrap(), BIN);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         let dir = path.parent().unwrap().to_path_buf();
-        assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         d.cleanup();
         assert!(!path.exists() && !dir.exists());
         d.cleanup(); // idempotent
@@ -612,11 +554,7 @@ mod tests {
         let rt = tempfile::tempdir().unwrap();
         let path = {
             let d = FileDelivery::create(
-                &[FileItem {
-                    name: "X",
-                    content: b"abc",
-                    file_name: None,
-                }],
+                &[FileItem { name: "X", content: b"abc", file_name: None }],
                 &opts(FileMode::Tmpfs, rt.path()),
             )
             .unwrap();
@@ -635,11 +573,7 @@ mod tests {
     fn fifo_serves_exactly_one_read_by_default() {
         let rt = tempfile::tempdir().unwrap();
         let d = FileDelivery::create(
-            &[FileItem {
-                name: "CERT",
-                content: BIN,
-                file_name: None,
-            }],
+            &[FileItem { name: "CERT", content: BIN, file_name: None }],
             &opts(FileMode::Fifo, rt.path()),
         )
         .unwrap();
@@ -664,15 +598,9 @@ mod tests {
         let big: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let mut o = opts(FileMode::Fifo, rt.path());
         o.max_reads = 2;
-        let d = FileDelivery::create(
-            &[FileItem {
-                name: "BIG",
-                content: &big,
-                file_name: None,
-            }],
-            &o,
-        )
-        .unwrap();
+        let d =
+            FileDelivery::create(&[FileItem { name: "BIG", content: &big, file_name: None }], &o)
+                .unwrap();
         let path = d.placeholders()[0].1.clone();
         assert_eq!(fs::read(&path).unwrap(), big);
         assert_eq!(fs::read(&path).unwrap(), big);
@@ -684,11 +612,7 @@ mod tests {
         let start = std::time::Instant::now();
         let dir = {
             let d = FileDelivery::create(
-                &[FileItem {
-                    name: "CERT",
-                    content: BIN,
-                    file_name: None,
-                }],
+                &[FileItem { name: "CERT", content: BIN, file_name: None }],
                 &opts(FileMode::Fifo, rt.path()),
             )
             .unwrap();
@@ -701,11 +625,7 @@ mod tests {
     #[test]
     fn duplicate_names_and_bad_runtime_dir_are_refused() {
         let rt = tempfile::tempdir().unwrap();
-        let it = |n| FileItem {
-            name: n,
-            content: b"x",
-            file_name: None,
-        };
+        let it = |n| FileItem { name: n, content: b"x", file_name: None };
         assert!(
             FileDelivery::create(&[it("A"), it("A")], &opts(FileMode::Tmpfs, rt.path())).is_err()
         );
@@ -720,38 +640,19 @@ mod windows_tests {
     use super::*;
 
     fn opts(mode: FileMode, rt: &Path) -> FileOptions {
-        FileOptions {
-            mode,
-            max_reads: 1,
-            runtime_dir: Some(rt.to_path_buf()),
-        }
+        FileOptions { mode, max_reads: 1, runtime_dir: Some(rt.to_path_buf()) }
     }
 
     fn item(name: &str) -> FileItem<'_> {
-        FileItem {
-            name,
-            content: b"dummy\x00content",
-            file_name: Some("client.pem"),
-        }
+        FileItem { name, content: b"dummy\x00content", file_name: Some("client.pem") }
     }
 
     #[test]
     fn device_names_are_recognized() {
-        for bad in [
-            "CON",
-            "con",
-            "Nul.txt",
-            "AUX.tar.gz",
-            "prn.",
-            "COM1",
-            "lpt9.cfg",
-            "NUL .x",
-        ] {
+        for bad in ["CON", "con", "Nul.txt", "AUX.tar.gz", "prn.", "COM1", "lpt9.cfg", "NUL .x"] {
             assert!(reserved_device_name(bad), "{bad}");
         }
-        for good in [
-            "CONFIG", "com0", "com10", "lpt", "null", "a.nul", ".con", "console",
-        ] {
+        for good in ["CONFIG", "com0", "com10", "lpt", "null", "a.nul", ".con", "console"] {
             assert!(!reserved_device_name(good), "{good}");
         }
     }

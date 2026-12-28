@@ -60,13 +60,8 @@ pub fn available(config_file: &Path, state_dir: &Path, current: &str) -> Option<
         return None;
     }
     let state = load_state(state_dir);
-    let version = state
-        .latest
-        .filter(|v| release_key(v).is_some() && is_newer(v, current))?;
-    Some(Release {
-        version,
-        notes: state.notes,
-    })
+    let version = state.latest.filter(|v| release_key(v).is_some() && is_newer(v, current))?;
+    Some(Release { version, notes: state.notes })
 }
 
 /// Parses the manifest; the version must be `x.y.z` (it becomes part of the release link).
@@ -124,10 +119,7 @@ mod tests {
     fn available_needs_a_newer_release_and_the_opt_in() {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
-        let state = State {
-            latest: Some("0.4.1".to_owned()),
-            ..State::default()
-        };
+        let state = State { latest: Some("0.4.1".to_owned()), ..State::default() };
         save_state(dir.path(), &state).unwrap();
         assert_eq!(load_state(dir.path()), state);
         // no config file: the default is on

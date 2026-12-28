@@ -34,11 +34,7 @@ pub fn endpoint(ctx: &Ctx) -> Res<(bool, PathBuf, bool)> {
         let s = cfg.relay_vault_socket(&ctx.paths.socket);
         return Ok((s.is_some(), cfg.vault_socket(&ctx.paths.socket), true));
     }
-    Ok((
-        cfg.vault_api.enabled,
-        cfg.vault_socket(&ctx.paths.socket),
-        false,
-    ))
+    Ok((cfg.vault_api.enabled, cfg.vault_socket(&ctx.paths.socket), false))
 }
 
 fn not_enabled(relay: bool) -> CliError {
@@ -61,20 +57,13 @@ pub async fn issue(
     }
     let c = ctx.agent(t).await?;
     match c.call(Request::VaultToken { ttl_secs: ttl }).await? {
-        Response::VaultToken {
-            token, ttl_secs, ..
-        } => Ok((token, ttl_secs, sock)),
-        r => Err(CliError::err(format!(
-            "unexpected answer: {}",
-            r.type_name()
-        ))),
+        Response::VaultToken { token, ttl_secs, .. } => Ok((token, ttl_secs, sock)),
+        r => Err(CliError::err(format!("unexpected answer: {}", r.type_name()))),
     }
 }
 
 async fn token_cmd(ctx: &Ctx, ttl: Option<String>, t: &TokenArg) -> Res<u8> {
-    let ttl = ttl
-        .map(|s| sesa_core::duration::parse_secs(&s))
-        .transpose()?;
+    let ttl = ttl.map(|s| sesa_core::duration::parse_secs(&s)).transpose()?;
     let (token, ttl, sock) = issue(ctx, ttl, t).await?;
     if std::io::stdout().is_terminal() {
         eprintln!(
@@ -87,10 +76,7 @@ async fn token_cmd(ctx: &Ctx, ttl: Option<String>, t: &TokenArg) -> Res<u8> {
             "sesa: token valid for {ttl}s; tools on Windows cannot open the daemon's pipe: use `sesa run --vault -- CMD`"
         );
     } else {
-        eprintln!(
-            "sesa: token valid for {ttl}s; VAULT_ADDR=unix://{}",
-            sock.display()
-        );
+        eprintln!("sesa: token valid for {ttl}s; VAULT_ADDR=unix://{}", sock.display());
     }
     println!("{}", token.expose());
     Ok(EXIT_OK)
@@ -130,17 +116,13 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
             Ok(b) => Some(b),
             Err(e) => {
                 revoke(ctx, a, &token).await;
-                return Err(CliError::err(format!(
-                    "cannot open the loopback bridge: {e}"
-                )));
+                return Err(CliError::err(format!("cannot open the loopback bridge: {e}")));
             }
         }
     } else {
         None
     };
-    let addr = bridge
-        .as_ref()
-        .map_or_else(|| format!("unix://{}", sock.display()), Bridge::url);
+    let addr = bridge.as_ref().map_or_else(|| format!("unix://{}", sock.display()), Bridge::url);
     let mut cmd = tokio::process::Command::new(&a.command[0]);
     cmd.args(&a.command[1..])
         .env("VAULT_ADDR", addr)
@@ -164,11 +146,7 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
         Err(e) => {
             revoke(ctx, a, &token).await;
             return Err(CliError::new(
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    127
-                } else {
-                    126
-                },
+                if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 },
                 format!("cannot run {}: {e}", a.command[0]),
             ));
         }
@@ -184,10 +162,9 @@ pub async fn run_vault(ctx: &Ctx, a: &RunArgs) -> Res<u8> {
 async fn wait(child: &mut tokio::process::Child, pid: Option<u32>) -> u8 {
     use std::os::unix::process::ExitStatusExt;
     use tokio::signal::unix::{SignalKind, signal};
-    let (Ok(mut int), Ok(mut term)) = (
-        signal(SignalKind::interrupt()),
-        signal(SignalKind::terminate()),
-    ) else {
+    let (Ok(mut int), Ok(mut term)) =
+        (signal(SignalKind::interrupt()), signal(SignalKind::terminate()))
+    else {
         return child.wait().await.map_or(1, code);
     };
     loop {

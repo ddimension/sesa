@@ -84,11 +84,7 @@ pub fn detect_root(inp: &RootInputs) -> Result<Detected, RootError> {
         .find_map(|(s, d)| d.as_ref().map(|d| (s, d)))
         .ok_or(RootError::Unknown)?;
     let (root, workdir) = normalize_root_and_workdir(dir, inp.home.as_deref())?;
-    Ok(Detected {
-        root,
-        workdir,
-        source,
-    })
+    Ok(Detected { root, workdir, source })
 }
 
 /// Canonicalizes `dir`, climbs to the git root (walk up for `.git`), lifts a linked worktree
@@ -122,9 +118,8 @@ fn normalize_root_and_workdir(
     // a linked worktree inside the repository (Claude Code `.claude/worktrees/<name>`) is the
     // same project as its main working tree: same pairing, name, grants and `.sesa/`
     // a lifted main tree that is refused ($HOME, `/`) falls back to the worktree itself
-    let root = main_worktree(&workdir)
-        .filter(|m| refuse(m).is_none())
-        .unwrap_or_else(|| workdir.clone());
+    let root =
+        main_worktree(&workdir).filter(|m| refuse(m).is_none()).unwrap_or_else(|| workdir.clone());
     if let Some(why) = refuse(&root) {
         return Err(RootError::Refused(root, why));
     }
@@ -133,9 +128,7 @@ fn normalize_root_and_workdir(
 
 /// Nearest ancestor (including `dir`) that contains `.git` (directory or file).
 pub fn git_root(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .find(|d| d.join(".git").exists())
-        .map(Path::to_path_buf)
+    dir.ancestors().find(|d| d.join(".git").exists()).map(Path::to_path_buf)
 }
 
 /// The main working tree of the linked worktree `root` when `root` lies inside it: its `.git`
@@ -243,10 +236,7 @@ pub fn anchor_of(pid: u32) -> AnchorInfo {
     let chain = process_chain(pid);
     let rules = AnchorRule::defaults();
     match find_anchor(&chain, &rules).and_then(|i| chain.get(i)) {
-        Some(p) => AnchorInfo {
-            label: anchor_label(p, &rules),
-            cwd: p.cwd.clone(),
-        },
+        Some(p) => AnchorInfo { label: anchor_label(p, &rules), cwd: p.cwd.clone() },
         None => AnchorInfo::default(),
     }
 }
@@ -265,9 +255,7 @@ pub fn agent_type_for_label(label: Option<&str>) -> &'static str {
 /// Directory name as `[a-z0-9-]`, at most 32 characters.
 pub fn slug(root: &Path) -> String {
     sesa_core::grant_field::normalize_name(
-        &root
-            .file_name()
-            .map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned()),
+        &root.file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned()),
     )
 }
 
@@ -282,22 +270,12 @@ pub fn path_hash4(root: &Path) -> String {
 pub fn derive_name(agent_type: &str, root: &Path, config_dir: &Path) -> String {
     let base = format!("{agent_type}@{}", slug(root));
     let taken_by_other = |name: &str| {
-        key_path(config_dir, name)
-            .ok()
-            .filter(|p| p.exists())
-            .is_some_and(|p| {
-                AgentKey::load(&p)
-                    .ok()
-                    .and_then(|k| k.project().map(Path::to_path_buf))
-                    .as_deref()
-                    != Some(root)
-            })
+        key_path(config_dir, name).ok().filter(|p| p.exists()).is_some_and(|p| {
+            AgentKey::load(&p).ok().and_then(|k| k.project().map(Path::to_path_buf)).as_deref()
+                != Some(root)
+        })
     };
-    if taken_by_other(&base) {
-        format!("{base}-{}", path_hash4(root))
-    } else {
-        base
-    }
+    if taken_by_other(&base) { format!("{base}-{}", path_hash4(root)) } else { base }
 }
 
 /// One used access, recorded in the project file (no values). The grant id is a reusable
@@ -405,12 +383,7 @@ impl ProjectFile {
     ) {
         let targets: Vec<String> = mapping
             .iter()
-            .map(|m| {
-                m.split_once('=')
-                    .map_or(m.as_str(), |(t, _)| t)
-                    .trim()
-                    .to_owned()
-            })
+            .map(|m| m.split_once('=').map_or(m.as_str(), |(t, _)| t).trim().to_owned())
             .collect();
         let entry = AccessEntry {
             grant_id: Some(grant_id),
@@ -422,18 +395,10 @@ impl ProjectFile {
             command_pattern: command_pattern.map(str::to_owned),
             last_used: now,
         };
-        match self
-            .access
-            .iter_mut()
-            .find(|e| e.grant_id == Some(grant_id))
-        {
+        match self.access.iter_mut().find(|e| e.grant_id == Some(grant_id)) {
             Some(e) => {
                 let (account, instance) = (e.account.take(), e.instance.take());
-                *e = AccessEntry {
-                    account,
-                    instance,
-                    ..entry
-                };
+                *e = AccessEntry { account, instance, ..entry };
             }
             None => self.access.push(entry),
         }
@@ -442,21 +407,13 @@ impl ProjectFile {
 
 /// Splits `A=password,B=field:x` into entries.
 pub fn split_mapping(mapping: &str) -> Vec<String> {
-    mapping
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .collect()
+    mapping.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
 fn gitignore_has_entry(root: &Path) -> bool {
     std::fs::read_to_string(root.join(".gitignore")).is_ok_and(|t| {
         t.lines().map(str::trim).any(|l| {
-            matches!(
-                l,
-                ".sesa" | ".sesa/" | "/.sesa" | "/.sesa/" | ".sesa/*" | "/.sesa/*"
-            )
+            matches!(l, ".sesa" | ".sesa/" | "/.sesa" | "/.sesa/" | ".sesa/*" | "/.sesa/*")
         })
     })
 }
@@ -527,11 +484,7 @@ pub fn lookup(config_dir: &Path, root: &Path, agent_type: &str) -> Pairing {
             .and_then(|p| AgentKey::load(p).ok())
             .is_some_and(|k| k.agent_id() == Some(pf.agent_id));
         if let (true, Some(key_file)) = (ok, key) {
-            return Pairing::Paired {
-                name: pf.name,
-                agent_id: pf.agent_id,
-                key_file,
-            };
+            return Pairing::Paired { name: pf.name, agent_id: pf.agent_id, key_file };
         }
         return Pairing::Unpaired {
             name: derive_name(agent_type, root, config_dir),
@@ -541,10 +494,7 @@ pub fn lookup(config_dir: &Path, root: &Path, agent_type: &str) -> Pairing {
             )),
         };
     }
-    Pairing::Unpaired {
-        name: derive_name(agent_type, root, config_dir),
-        note: None,
-    }
+    Pairing::Unpaired { name: derive_name(agent_type, root, config_dir), note: None }
 }
 
 #[cfg(test)]
@@ -580,23 +530,14 @@ mod tests {
         };
         let (a, b, c, d) = (mk("a"), mk("b"), mk("c"), mk("d"));
         let r = |i| detect_root(&i).unwrap();
-        assert_eq!(
-            r(inputs(Some(&a), Some(&b), Some(&c), Some(&d))).source,
-            RootSource::Explicit
-        );
+        assert_eq!(r(inputs(Some(&a), Some(&b), Some(&c), Some(&d))).source, RootSource::Explicit);
         let x = r(inputs(None, Some(&b), Some(&c), Some(&d)));
-        assert_eq!(
-            (x.root.clone(), x.source),
-            (b.clone(), RootSource::McpRoots)
-        );
+        assert_eq!((x.root.clone(), x.source), (b.clone(), RootSource::McpRoots));
         let x = r(inputs(None, None, Some(&c), Some(&d)));
         assert_eq!((x.root, x.source), (c.clone(), RootSource::AnchorCwd));
         let x = r(inputs(None, None, None, Some(&d)));
         assert_eq!((x.root, x.source), (d.clone(), RootSource::OwnCwd));
-        assert_eq!(
-            detect_root(&inputs(None, None, None, None)),
-            Err(RootError::Unknown)
-        );
+        assert_eq!(detect_root(&inputs(None, None, None, None)), Err(RootError::Unknown));
         // git root walk: a subdirectory of a repo resolves to the repo
         std::fs::create_dir(a.join(".git")).unwrap();
         std::fs::create_dir_all(a.join("src/deep")).unwrap();
@@ -621,10 +562,7 @@ mod tests {
         std::fs::create_dir_all(wt.join("src")).unwrap();
         std::fs::write(
             wt.join(".git"),
-            format!(
-                "gitdir: {}\n",
-                main.join(".git/worktrees/bold-oak").display()
-            ),
+            format!("gitdir: {}\n", main.join(".git/worktrees/bold-oak").display()),
         )
         .unwrap();
         std::fs::write(main.join(".git/worktrees/bold-oak/commondir"), "../..\n").unwrap();
@@ -635,16 +573,11 @@ mod tests {
         .unwrap();
         assert_eq!(normalize_root(&wt.join("src"), None).unwrap(), main);
         assert_eq!(normalize_root(&wt, None).unwrap(), main);
-        let d = detect_root(&RootInputs {
-            own_cwd: Some(wt.join("src")),
-            ..Default::default()
-        })
-        .unwrap();
+        let d = detect_root(&RootInputs { own_cwd: Some(wt.join("src")), ..Default::default() })
+            .unwrap();
         assert_eq!((d.root, d.workdir), (main.clone(), wt.clone()));
         // a worktree outside the repository stays its own project (relative gitdir)
-        let other = sesa_platform::fs::canonicalize(t.path())
-            .unwrap()
-            .join("elsewhere");
+        let other = sesa_platform::fs::canonicalize(t.path()).unwrap().join("elsewhere");
         std::fs::create_dir_all(main.join(".git/worktrees/w2")).unwrap();
         std::fs::create_dir_all(&other).unwrap();
         std::fs::write(main.join(".git/worktrees/w2/commondir"), "../..").unwrap();
@@ -662,20 +595,12 @@ mod tests {
         std::fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
         assert_eq!(normalize_root(&sub, None).unwrap(), sub);
         // a worktree of a bare repository stays where it is
-        let bare = sesa_platform::fs::canonicalize(t.path())
-            .unwrap()
-            .join("bare.git");
+        let bare = sesa_platform::fs::canonicalize(t.path()).unwrap().join("bare.git");
         std::fs::create_dir_all(bare.join("worktrees/w")).unwrap();
         std::fs::write(bare.join("worktrees/w/commondir"), "../..").unwrap();
-        let bw = sesa_platform::fs::canonicalize(t.path())
-            .unwrap()
-            .join("bw");
+        let bw = sesa_platform::fs::canonicalize(t.path()).unwrap().join("bw");
         std::fs::create_dir_all(&bw).unwrap();
-        std::fs::write(
-            bw.join(".git"),
-            format!("gitdir: {}/worktrees/w", bare.display()),
-        )
-        .unwrap();
+        std::fs::write(bw.join(".git"), format!("gitdir: {}/worktrees/w", bare.display())).unwrap();
         assert_eq!(normalize_root(&bw, None).unwrap(), bw);
         // a broken pointer: unchanged
         std::fs::write(bw.join(".git"), "gitdir: /nonexistent/x").unwrap();
@@ -720,9 +645,7 @@ mod tests {
     #[test]
     fn relative_back_pointer_is_resolved_against_the_git_dir() {
         let t = dirs();
-        let main = sesa_platform::fs::canonicalize(t.path())
-            .unwrap()
-            .join("repo");
+        let main = sesa_platform::fs::canonicalize(t.path()).unwrap().join("repo");
         std::fs::create_dir_all(main.join(".git/worktrees/w")).unwrap();
         let wt = main.join(".claude/worktrees/w");
         std::fs::create_dir_all(&wt).unwrap();
@@ -732,11 +655,8 @@ mod tests {
         )
         .unwrap();
         std::fs::write(main.join(".git/worktrees/w/commondir"), "../..\n").unwrap();
-        std::fs::write(
-            main.join(".git/worktrees/w/gitdir"),
-            "../../../.claude/worktrees/w/.git\n",
-        )
-        .unwrap();
+        std::fs::write(main.join(".git/worktrees/w/gitdir"), "../../../.claude/worktrees/w/.git\n")
+            .unwrap();
         assert_eq!(main_worktree(&wt), Some(main));
     }
 
@@ -766,10 +686,7 @@ mod tests {
     fn refuses_root_and_home() {
         let t = dirs();
         let home = sesa_platform::fs::canonicalize(t.path()).unwrap();
-        assert!(matches!(
-            normalize_root(Path::new("/"), None),
-            Err(RootError::Refused(..))
-        ));
+        assert!(matches!(normalize_root(Path::new("/"), None), Err(RootError::Refused(..))));
         assert!(matches!(
             normalize_root(&home, Some(&home)),
             Err(RootError::Refused(_, "the home directory"))
@@ -796,20 +713,14 @@ mod tests {
     #[test]
     fn windows_file_url_paths() {
         let p = |u: &str| file_url_decode(u).and_then(|d| windows_drive_path(&d));
-        assert_eq!(
-            p("file:///C:/Users/me/my%20proj").as_deref(),
-            Some("C:\\Users\\me\\my proj")
-        );
+        assert_eq!(p("file:///C:/Users/me/my%20proj").as_deref(), Some("C:\\Users\\me\\my proj"));
         assert_eq!(p("file:///c%3A/work").as_deref(), Some("c:\\work"));
         assert_eq!(p("file:///D:").as_deref(), Some("D:\\"));
         assert_eq!(p("file:///home/u"), None);
         assert_eq!(p("file:///C:x"), None);
         assert_eq!(p("file://server/share/x"), None);
         #[cfg(windows)]
-        assert_eq!(
-            file_url_to_path("file:///C:/Users/me"),
-            Some(PathBuf::from("C:\\Users\\me"))
-        );
+        assert_eq!(file_url_to_path("file:///C:/Users/me"), Some(PathBuf::from("C:\\Users\\me")));
     }
 
     #[test]
@@ -843,12 +754,7 @@ mod tests {
     #[cfg(unix)]
     fn git_repo() -> tempfile::TempDir {
         let t = dirs();
-        let ok = Command::new("git")
-            .args(["init", "-q"])
-            .arg(t.path())
-            .status()
-            .unwrap()
-            .success();
+        let ok = Command::new("git").args(["init", "-q"]).arg(t.path()).status().unwrap().success();
         assert!(ok);
         t
     }
@@ -864,33 +770,21 @@ mod tests {
         let s = std::fs::read_to_string(t.path().join(".gitignore")).unwrap();
         assert_eq!(s, "target\n.sesa/\n");
         assert!(!ensure_gitignore(t.path()).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(".gitignore")).unwrap(),
-            s
-        );
+        assert_eq!(std::fs::read_to_string(t.path().join(".gitignore")).unwrap(), s);
         // with trailing newline
         let t = git_repo();
         std::fs::write(t.path().join(".gitignore"), "a\n").unwrap();
         ensure_gitignore(t.path()).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(".gitignore")).unwrap(),
-            "a\n.sesa/\n"
-        );
+        assert_eq!(std::fs::read_to_string(t.path().join(".gitignore")).unwrap(), "a\n.sesa/\n");
         // missing file is created
         let t = git_repo();
         assert!(ensure_gitignore(t.path()).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(".gitignore")).unwrap(),
-            ".sesa/\n"
-        );
+        assert_eq!(std::fs::read_to_string(t.path().join(".gitignore")).unwrap(), ".sesa/\n");
         // already ignored through a different pattern: untouched
         let t = git_repo();
         std::fs::write(t.path().join(".gitignore"), ".sesa*\n").unwrap();
         assert!(!ensure_gitignore(t.path()).unwrap());
-        assert_eq!(
-            std::fs::read_to_string(t.path().join(".gitignore")).unwrap(),
-            ".sesa*\n"
-        );
+        assert_eq!(std::fs::read_to_string(t.path().join(".gitignore")).unwrap(), ".sesa*\n");
         // not a git repository: nothing happens
         let t = dirs();
         assert!(!ensure_gitignore(t.path()).unwrap());
@@ -924,10 +818,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let p = ProjectFile::path(t.path());
-            assert_eq!(
-                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-                0o644
-            );
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
         }
         assert_eq!(ProjectFile::load(t.path()).unwrap(), pf);
     }
@@ -971,10 +862,7 @@ mod tests {
         let root = dirs();
         let cfg = dirs();
         let r = root.path();
-        assert!(matches!(
-            lookup(cfg.path(), r, "codex"),
-            Pairing::Unpaired { note: None, .. }
-        ));
+        assert!(matches!(lookup(cfg.path(), r, "codex"), Pairing::Unpaired { note: None, .. }));
         let id = AgentId::new();
         let pf = ProjectFile {
             name: "codex@x".into(),
@@ -987,27 +875,18 @@ mod tests {
         };
         pf.save(r).unwrap();
         // project file without key: re-pair
-        assert!(matches!(
-            lookup(cfg.path(), r, "codex"),
-            Pairing::Unpaired { note: Some(_), .. }
-        ));
+        assert!(matches!(lookup(cfg.path(), r, "codex"), Pairing::Unpaired { note: Some(_), .. }));
         AgentKey::generate()
             .with_agent_id(id)
             .with_project(r.into())
             .save(&key_path(cfg.path(), "codex@x").unwrap())
             .unwrap();
-        assert!(matches!(
-            lookup(cfg.path(), r, "codex"),
-            Pairing::Paired { .. }
-        ));
+        assert!(matches!(lookup(cfg.path(), r, "codex"), Pairing::Paired { .. }));
         // key of another agent id does not match
         AgentKey::generate()
             .with_agent_id(AgentId::new())
             .save(&key_path(cfg.path(), "codex@x").unwrap())
             .unwrap();
-        assert!(matches!(
-            lookup(cfg.path(), r, "codex"),
-            Pairing::Unpaired { .. }
-        ));
+        assert!(matches!(lookup(cfg.path(), r, "codex"), Pairing::Unpaired { .. }));
     }
 }

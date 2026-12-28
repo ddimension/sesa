@@ -26,33 +26,25 @@ fn cfg(extra: &str) -> String {
 async fn world(extra: &str) -> H {
     let h = H::start(&cfg(extra), MockFactory::new().unlocked()).await;
     let b = h.factory.backend(&alice()).expect("backend");
-    b.add_item(MockItem::login("registry", "dummy-user", PW).with_uri(
-        "https://registry.example.org",
-        Some(sesa_core::secret::UriMatch::Host),
-    ));
     b.add_item(
-        MockItem::login("registry two", "dummy-user2", "dummy-pw-other").with_uri(
-            "https://other.example.net",
-            Some(sesa_core::secret::UriMatch::Host),
-        ),
+        MockItem::login("registry", "dummy-user", PW)
+            .with_uri("https://registry.example.org", Some(sesa_core::secret::UriMatch::Host)),
     );
     b.add_item(
-        MockItem::login("hub", "hubuser", "dummy-hub-pass").with_uri(
-            "https://index.docker.io",
-            Some(sesa_core::secret::UriMatch::Host),
-        ),
+        MockItem::login("registry two", "dummy-user2", "dummy-pw-other")
+            .with_uri("https://other.example.net", Some(sesa_core::secret::UriMatch::Host)),
     );
     b.add_item(
-        MockItem::login("git host", "gituser", "dummy-git-pass").with_uri(
-            "https://git.example.org",
-            Some(sesa_core::secret::UriMatch::Host),
-        ),
+        MockItem::login("hub", "hubuser", "dummy-hub-pass")
+            .with_uri("https://index.docker.io", Some(sesa_core::secret::UriMatch::Host)),
     );
     b.add_item(
-        MockItem::login("git host b", "otheruser", "dummy-git-pass-b").with_uri(
-            "https://git.example.org",
-            Some(sesa_core::secret::UriMatch::Host),
-        ),
+        MockItem::login("git host", "gituser", "dummy-git-pass")
+            .with_uri("https://git.example.org", Some(sesa_core::secret::UriMatch::Host)),
+    );
+    b.add_item(
+        MockItem::login("git host b", "otheruser", "dummy-git-pass-b")
+            .with_uri("https://git.example.org", Some(sesa_core::secret::UriMatch::Host)),
     );
     b.add_item(MockItem::login("deploy", "deployer", "unused").with_custom(
         "deploy_token",
@@ -66,13 +58,7 @@ async fn helper(h: &H, kind: HelperKind) -> Client {
     let (c, reply) =
         Client::connect(h.daemon.socket_path(), ClientAuth::Helper { helper: kind }).await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Helper,
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Helper, .. })),
         "{reply:?}"
     );
     c
@@ -92,14 +78,8 @@ fn req(kind: HelperKind, op: HelperOp, target: &str) -> Request {
 }
 
 fn store_req(kind: HelperKind, target: &str, user: &str, secret: &str) -> Request {
-    let Request::HelperCredential {
-        helper,
-        op: _,
-        target,
-        protocol,
-        path,
-        ..
-    } = req(kind, HelperOp::Store, target)
+    let Request::HelperCredential { helper, op: _, target, protocol, path, .. } =
+        req(kind, HelperOp::Store, target)
     else {
         unreachable!()
     };
@@ -163,8 +143,7 @@ async fn get_approved(h: &H, ap: &mut Client, kind: HelperKind, target: &str) ->
     let mut c = helper(h, kind).await;
     let id = c.send(req(kind, HelperOp::Get, target)).await;
     let p = next_helper_pending(ap).await;
-    ap.decide(p.id, true, GrantDuration::For(8 * 3600), Some(3600))
-        .await;
+    ap.decide(p.id, true, GrantDuration::For(8 * 3600), Some(3600)).await;
     c.recv(id).await
 }
 
@@ -174,11 +153,7 @@ async fn get_needs_approval_then_grant_serves_and_pseudo_agent_is_created() {
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Docker).await;
     let id = c
-        .send(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "https://registry.example.org:443/v2/",
-        ))
+        .send(req(HelperKind::Docker, HelperOp::Get, "https://registry.example.org:443/v2/"))
         .await;
     let p = next_helper_pending(&mut ap).await;
     assert_eq!(p.agent_name, "docker client");
@@ -186,29 +161,18 @@ async fn get_needs_approval_then_grant_serves_and_pseudo_agent_is_created() {
     assert_eq!(info.helper, HelperKind::Docker);
     assert_eq!(info.target, "registry.example.org");
     assert_eq!(info.command, "docker-credential get registry.example.org");
-    let PendingKind::Access { mapping, mode, .. } = &p.kind else {
-        panic!()
-    };
+    let PendingKind::Access { mapping, mode, .. } = &p.kind else { panic!() };
     assert_eq!(mapping.to_string(), "USERNAME=username, SECRET=password");
     assert_eq!(*mode, sesa_core::model::AccessMode::Exec);
-    ap.decide(p.id, true, GrantDuration::For(8 * 3600), Some(3600))
-        .await;
+    ap.decide(p.id, true, GrantDuration::For(8 * 3600), Some(3600)).await;
     let r = c.recv(id).await;
     assert_eq!(found(&r), ("dummy-user".into(), PW.into()));
     // The grant now serves without a new approval (also from a fresh helper process).
     let mut c2 = helper(&h, HelperKind::Docker).await;
-    let r = c2
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let r = c2.call(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     assert_eq!(found(&r).1, PW);
     // The pseudo agent exists and is listed.
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     assert!(agents.iter().any(|a| a.display_name == "docker client"));
 }
 
@@ -217,24 +181,12 @@ async fn denied_and_unknown_registry() {
     let h = world("").await;
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Docker).await;
-    let id = c
-        .send(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let id = c.send(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     let p = next_helper_pending(&mut ap).await;
     ap.decide(p.id, false, GrantDuration::Once, None).await;
     assert!(matches!(c.recv(id).await, Response::AccessDenied { .. }));
     // No item matches: a plain "not found", no approval.
-    let r = c
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "nothing.example.invalid",
-        ))
-        .await;
+    let r = c.call(req(HelperKind::Docker, HelperOp::Get, "nothing.example.invalid")).await;
     assert_eq!(outcome(&r), HelperOutcome::NotFound);
 }
 
@@ -242,13 +194,7 @@ async fn denied_and_unknown_registry() {
 async fn docker_hub_aliases_resolve_to_one_target() {
     let h = world("").await;
     let mut ap = h.approver().await;
-    let r = get_approved(
-        &h,
-        &mut ap,
-        HelperKind::Docker,
-        "https://index.docker.io/v1/",
-    )
-    .await;
+    let r = get_approved(&h, &mut ap, HelperKind::Docker, "https://index.docker.io/v1/").await;
     assert_eq!(found(&r).0, "hubuser");
     let mut c = helper(&h, HelperKind::Docker).await;
     for alias in ["docker.io", "registry-1.docker.io", "index.docker.io"] {
@@ -262,13 +208,7 @@ async fn command_pattern_binds_a_grant_to_registries() {
     let h = world("").await;
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Docker).await;
-    let id = c
-        .send(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let id = c.send(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     let p = next_helper_pending(&mut ap).await;
     ap.decide_restricted(
         p.id,
@@ -278,17 +218,9 @@ async fn command_pattern_binds_a_grant_to_registries() {
     .await;
     assert_eq!(found(&c.recv(id).await).1, PW);
     // Same registry: served; a different registry (other item) needs its own approval.
-    let r = c
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org:443",
-        ))
-        .await;
+    let r = c.call(req(HelperKind::Docker, HelperOp::Get, "registry.example.org:443")).await;
     assert_eq!(found(&r).1, PW);
-    let id = c
-        .send(req(HelperKind::Docker, HelperOp::Get, "other.example.net"))
-        .await;
+    let id = c.send(req(HelperKind::Docker, HelperOp::Get, "other.example.net")).await;
     let p = next_helper_pending(&mut ap).await;
     assert_eq!(helper_of(&p).target, "other.example.net");
     ap.decide(p.id, false, GrantDuration::Once, None).await;
@@ -306,13 +238,7 @@ secret = "field:deploy_token"
 "#;
     let h = world(extra).await;
     let mut ap = h.approver().await;
-    let r = get_approved(
-        &h,
-        &mut ap,
-        HelperKind::Docker,
-        "registry.corp.example:5000",
-    )
-    .await;
+    let r = get_approved(&h, &mut ap, HelperKind::Docker, "registry.corp.example:5000").await;
     assert_eq!(found(&r), ("<token>".into(), TOKEN.into()));
 }
 
@@ -322,13 +248,8 @@ async fn git_get_username_filter_and_protocol() {
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Git).await;
     // Two items match the host; git names a user: only that item is asked for.
-    let Request::HelperCredential {
-        helper: k,
-        op,
-        target,
-        protocol,
-        ..
-    } = req(HelperKind::Git, HelperOp::Get, "git.example.org")
+    let Request::HelperCredential { helper: k, op, target, protocol, .. } =
+        req(HelperKind::Git, HelperOp::Get, "git.example.org")
     else {
         unreachable!()
     };
@@ -346,24 +267,15 @@ async fn git_get_username_filter_and_protocol() {
     let p = next_helper_pending(&mut ap).await;
     let info = helper_of(&p);
     assert_eq!(p.agent_name, "git client");
-    assert_eq!(
-        info.command,
-        "git-credential get https://git.example.org/group/repo.git"
-    );
+    assert_eq!(info.command, "git-credential get https://git.example.org/group/repo.git");
     assert!(matches!(p.kind, PendingKind::Access { .. }));
-    ap.decide(p.id, true, GrantDuration::For(3600), Some(3600))
-        .await;
-    assert_eq!(
-        found(&c.recv(id).await),
-        ("otheruser".into(), "dummy-git-pass-b".into())
-    );
+    ap.decide(p.id, true, GrantDuration::For(3600), Some(3600)).await;
+    assert_eq!(found(&c.recv(id).await), ("otheruser".into(), "dummy-git-pass-b".into()));
     // A user that no item has: not found, no approval.
     let r = c.call(with_user("nobody")).await;
     assert_eq!(outcome(&r), HelperOutcome::NotFound);
     // Without a user two items match: the approver picks.
-    let id = c
-        .send(req(HelperKind::Git, HelperOp::Get, "git.example.org"))
-        .await;
+    let id = c.send(req(HelperKind::Git, HelperOp::Get, "git.example.org")).await;
     let p = next_helper_pending(&mut ap).await;
     assert!(matches!(p.kind, PendingKind::PickItem { .. }));
     ap.decide(p.id, false, GrantDuration::Once, None).await;
@@ -397,9 +309,7 @@ async fn registered_agent_by_project_and_agent_role_attribution() {
     let cwd = std::env::current_dir().unwrap();
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "Claude".into(),
-        },
+        ClientAuth::Pairing { display_name: "Claude".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -415,38 +325,22 @@ async fn registered_agent_by_project_and_agent_role_attribution() {
     else {
         panic!("pair_start")
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!("pair_wait")
     };
     let mut c = helper(&h, HelperKind::Docker).await;
-    let id = c
-        .send(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let id = c.send(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     let pending = next_helper_pending(&mut ap).await;
     assert_eq!(pending.agent_name, "Claude");
-    ap.decide(pending.id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(pending.id, true, GrantDuration::For(3600), Some(3600)).await;
     assert_eq!(found(&c.recv(id).await).1, PW);
     // Authenticated as that agent (token): the same grant applies, no approval.
     let (mut a, _) = h.connect_agent(token.unwrap().expose()).await;
-    let r = a
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let r = a.call(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     assert_eq!(found(&r).1, PW);
     // No pseudo agent was needed.
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     assert!(!agents.iter().any(|a| a.display_name == "docker client"));
 }
 
@@ -455,23 +349,12 @@ async fn helper_role_may_only_send_helper_requests() {
     let h = world("").await;
     let mut c = helper(&h, HelperKind::Docker).await;
     let r = c.access("registry", "P=password", false).await;
-    assert!(matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
-    ));
-    assert!(matches!(
-        c.call(Request::ListGrants).await,
-        Response::Error { .. }
-    ));
+    assert!(matches!(r, Response::Error { code: ErrorCode::Forbidden, .. }));
+    assert!(matches!(c.call(Request::ListGrants).await, Response::Error { .. }));
 }
 
 async fn inbox(ap: &mut Client) -> Vec<InboxEntry> {
-    let Response::Inbox { entries } = ap.call(Request::InboxList).await else {
-        panic!()
-    };
+    let Response::Inbox { entries } = ap.call(Request::InboxList).await else { panic!() };
     entries
 }
 
@@ -497,32 +380,16 @@ async fn store_goes_to_the_inbox_without_duplicates() {
     assert_eq!(proposal.username.as_deref(), Some("newuser"));
     assert_eq!(proposal.uris[0].uri, "https://new.example.com");
     // Same registry and user again: nothing new.
-    let r = c
-        .call(store_req(
-            HelperKind::Docker,
-            "new.example.com",
-            "newuser",
-            "dummy-changed",
-        ))
-        .await;
+    let r =
+        c.call(store_req(HelperKind::Docker, "new.example.com", "newuser", "dummy-changed")).await;
     assert_eq!(outcome(&r), HelperOutcome::Unchanged);
     assert_eq!(inbox(&mut ap).await.len(), 1);
     // Git origin and URI.
     let mut g = helper(&h, HelperKind::Git).await;
-    let r = g
-        .call(store_req(
-            HelperKind::Git,
-            "git.new.example.com",
-            "gu",
-            "dummy-git-new",
-        ))
-        .await;
+    let r = g.call(store_req(HelperKind::Git, "git.new.example.com", "gu", "dummy-git-new")).await;
     assert_eq!(outcome(&r), HelperOutcome::Stored);
     let e = inbox(&mut ap).await;
-    assert!(
-        e.iter()
-            .any(|x| x.secret.origin == Some(SecretOrigin::GitCredential))
-    );
+    assert!(e.iter().any(|x| x.secret.origin == Some(SecretOrigin::GitCredential)));
     // Import origin.
     let r = c
         .call(Request::HelperCredential {
@@ -552,25 +419,12 @@ async fn store_of_served_credentials_creates_no_inbox_entry() {
     let r = get_approved(&h, &mut ap, HelperKind::Docker, "registry.example.org").await;
     let (u, s) = found(&r);
     let mut c = helper(&h, HelperKind::Docker).await;
-    let r = c
-        .call(store_req(
-            HelperKind::Docker,
-            "registry.example.org",
-            &u,
-            &s,
-        ))
-        .await;
+    let r = c.call(store_req(HelperKind::Docker, "registry.example.org", &u, &s)).await;
     assert_eq!(outcome(&r), HelperOutcome::Unchanged);
     assert!(inbox(&mut ap).await.is_empty());
     // A different secret for the same user is stored.
-    let r = c
-        .call(store_req(
-            HelperKind::Docker,
-            "registry.example.org",
-            &u,
-            "dummy-rotated",
-        ))
-        .await;
+    let r =
+        c.call(store_req(HelperKind::Docker, "registry.example.org", &u, "dummy-rotated")).await;
     assert_eq!(outcome(&r), HelperOutcome::Stored);
 }
 
@@ -579,14 +433,7 @@ async fn store_can_be_refused() {
     let h = world("[credential_helpers]\nstore = \"refuse\"\n").await;
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Docker).await;
-    let r = c
-        .call(store_req(
-            HelperKind::Docker,
-            "x.example.com",
-            "u",
-            "dummy-s",
-        ))
-        .await;
+    let r = c.call(store_req(HelperKind::Docker, "x.example.com", "u", "dummy-s")).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     assert!(inbox(&mut ap).await.is_empty());
 }
@@ -595,30 +442,16 @@ async fn store_can_be_refused() {
 async fn erase_changes_nothing_in_the_vault() {
     let h = world("").await;
     let mut ap = h.approver().await;
-    let Response::Items { items: before } = ap
-        .call(Request::ListItems {
-            account: None,
-            scope_of: None,
-        })
-        .await
+    let Response::Items { items: before } =
+        ap.call(Request::ListItems { account: None, scope_of: None }).await
     else {
         panic!()
     };
     let mut c = helper(&h, HelperKind::Docker).await;
-    let r = c
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Erase,
-            "registry.example.org",
-        ))
-        .await;
+    let r = c.call(req(HelperKind::Docker, HelperOp::Erase, "registry.example.org")).await;
     assert_eq!(outcome(&r), HelperOutcome::Erased);
-    let Response::Items { items: after } = ap
-        .call(Request::ListItems {
-            account: None,
-            scope_of: None,
-        })
-        .await
+    let Response::Items { items: after } =
+        ap.call(Request::ListItems { account: None, scope_of: None }).await
     else {
         panic!()
     };
@@ -643,13 +476,7 @@ async fn list_empty_and_granted() {
         panic!()
     };
     assert!(list.is_empty());
-    let id = c
-        .send(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
+    let id = c.send(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
     let p = next_helper_pending(&mut ap2).await;
     ap2.decide_restricted(
         p.id,
@@ -676,20 +503,11 @@ async fn locked_account_fails_with_a_hint_and_an_unlock_event() {
     let h = H::start(&cfg(""), MockFactory::new()).await;
     let mut ap = h.approver().await;
     let mut c = helper(&h, HelperKind::Docker).await;
-    let r = c
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Get,
-            "registry.example.org",
-        ))
-        .await;
-    let Response::Error { code, message } = r else {
-        panic!("{r:?}")
-    };
+    let r = c.call(req(HelperKind::Docker, HelperOp::Get, "registry.example.org")).await;
+    let Response::Error { code, message } = r else { panic!("{r:?}") };
     assert_eq!(code, ErrorCode::Locked);
     assert!(message.contains("sesa unlock"));
-    ap.event_where(|e| matches!(e, Event::UnlockNeeded { .. }))
-        .await;
+    ap.event_where(|e| matches!(e, Event::UnlockNeeded { .. })).await;
 }
 
 #[tokio::test]
@@ -700,34 +518,15 @@ async fn audit_has_helper_events_and_never_values() {
     let (_, s) = found(&r);
     let mut c = helper(&h, HelperKind::Docker).await;
     let _ = c
-        .call(store_req(
-            HelperKind::Docker,
-            "audit.example.com",
-            "au",
-            "dummy-audit-secret",
-        ))
+        .call(store_req(HelperKind::Docker, "audit.example.com", "au", "dummy-audit-secret"))
         .await;
-    let _ = c
-        .call(req(
-            HelperKind::Docker,
-            HelperOp::Erase,
-            "registry.example.org",
-        ))
-        .await;
-    let Response::Audit { events } = ap.call(Request::AuditTail { n: 200 }).await else {
-        panic!()
-    };
-    let helper_events: Vec<_> = events
-        .iter()
-        .filter(|e| e.kind == AuditKind::CredentialHelper)
-        .collect();
+    let _ = c.call(req(HelperKind::Docker, HelperOp::Erase, "registry.example.org")).await;
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 200 }).await else { panic!() };
+    let helper_events: Vec<_> =
+        events.iter().filter(|e| e.kind == AuditKind::CredentialHelper).collect();
     assert!(helper_events.len() >= 3, "{helper_events:?}");
-    assert!(
-        helper_events
-            .iter()
-            .any(|e| e.detail.as_deref().unwrap_or("").contains("op=get")
-                && e.detail.as_deref().unwrap_or("").contains("outcome=found"))
-    );
+    assert!(helper_events.iter().any(|e| e.detail.as_deref().unwrap_or("").contains("op=get")
+        && e.detail.as_deref().unwrap_or("").contains("outcome=found")));
     let all = serde_json::to_string(&events).unwrap();
     for v in [s.as_str(), "dummy-audit-secret", "dummy-user", TOKEN] {
         assert!(!all.contains(v), "audit leaks a value");

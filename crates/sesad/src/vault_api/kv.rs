@@ -64,13 +64,7 @@ pub fn parse_data_path(rest: &str) -> Result<Target, String> {
     }
     let (scope, item) = match segs.len() {
         4 if segs[2] == "personal" => (VaultScope::Personal, &segs[3]),
-        4 => (
-            VaultScope::Org {
-                org: org_of(&segs[2])?,
-                collection: None,
-            },
-            &segs[3],
-        ),
+        4 => (VaultScope::Org { org: org_of(&segs[2])?, collection: None }, &segs[3]),
         5 => (
             VaultScope::Org {
                 org: org_of(&segs[2])?,
@@ -110,9 +104,7 @@ fn parse_id(text: &str) -> Result<Target, String> {
     let t = text.trim();
     if let Some(r) = t.strip_prefix("vw:") {
         let norm = format!("vw://{}", r.trim_start_matches('/'));
-        let input: ItemRefInput = norm
-            .parse()
-            .map_err(|e| format!("invalid secret id: {e}"))?;
+        let input: ItemRefInput = norm.parse().map_err(|e| format!("invalid secret id: {e}"))?;
         if input.instance.is_none() || input.account.is_none() {
             return Err("invalid secret id: instance and account are required".into());
         }
@@ -156,10 +148,7 @@ pub struct KvField {
 }
 
 fn reserved(key: &str) -> bool {
-    matches!(
-        key,
-        "username" | "password" | "totp" | "uri" | "uris" | "notes"
-    )
+    matches!(key, "username" | "password" | "totp" | "uri" | "uris" | "notes")
 }
 
 /// Key of a selector in the `data` object, `None` for selectors that are never returned.
@@ -175,11 +164,7 @@ fn key_of(sel: &FieldSelector) -> Option<String> {
             if sel.touches_agent_field() {
                 return None;
             }
-            if reserved(n) {
-                format!("field_{n}")
-            } else {
-                n.clone()
-            }
+            if reserved(n) { format!("field_{n}") } else { n.clone() }
         }
         FieldSelector::All
         | FieldSelector::SshSign
@@ -245,11 +230,7 @@ pub fn plan_fields(summary: &ItemSummary, only: Option<&[String]>) -> Result<Vec
         if !mappable(&target, &selector) {
             continue;
         }
-        out.push(KvField {
-            key,
-            target,
-            selector,
-        });
+        out.push(KvField { key, target, selector });
     }
     if out.is_empty() {
         return Err("the item has no readable fields".to_owned());
@@ -259,11 +240,7 @@ pub fn plan_fields(summary: &ItemSummary, only: Option<&[String]>) -> Result<Vec
 
 /// `TARGET=selector,...` for the access request.
 pub fn mapping_string(fields: &[KvField]) -> String {
-    fields
-        .iter()
-        .map(|f| format!("{}={}", f.target, f.selector))
-        .collect::<Vec<_>>()
-        .join(",")
+    fields.iter().map(|f| format!("{}={}", f.target, f.selector)).collect::<Vec<_>>().join(",")
 }
 
 /// The `data.data` object from the delivered `(target, value)` pairs. `uris` is added when the
@@ -414,21 +391,12 @@ mod tests {
         };
         assert_eq!(
             i.scope,
-            Some(VaultScope::Org {
-                org: "Ops".into(),
-                collection: Some("Net".into())
-            })
+            Some(VaultScope::Org { org: "Ops".into(), collection: Some("Net".into()) })
         );
         let Target::Item(i) = parse_data_path("home/alice/org%3AOps/sw1").unwrap() else {
             panic!()
         };
-        assert_eq!(
-            i.scope,
-            Some(VaultScope::Org {
-                org: "Ops".into(),
-                collection: None
-            })
-        );
+        assert_eq!(i.scope, Some(VaultScope::Org { org: "Ops".into(), collection: None }));
         let u = "7c1e0000-0000-4000-8000-000000000001";
         let Target::Item(i) = parse_data_path(&format!("home/alice/personal/{u}")).unwrap() else {
             panic!()
@@ -465,21 +433,13 @@ mod tests {
             format!("id/vw://home/alice/{u}"),
             format!("id/vw:/home/alice/{u}"),
         ] {
-            let Target::Item(i) = parse_data_path(&p).unwrap() else {
-                panic!("{p}")
-            };
+            let Target::Item(i) = parse_data_path(&p).unwrap() else { panic!("{p}") };
             assert_eq!(i.scope, None, "{p}");
             assert_eq!(i.item, ItemKey::Id(Uuid::parse_str(u).unwrap()), "{p}");
             assert_eq!(i.account.unwrap().as_str(), "alice");
         }
-        assert!(matches!(
-            parse_data_path(&format!("id/{u}")).unwrap(),
-            Target::Secret(_)
-        ));
-        assert!(matches!(
-            parse_data_path(&format!("id/secret:{u}")).unwrap(),
-            Target::Secret(_)
-        ));
+        assert!(matches!(parse_data_path(&format!("id/{u}")).unwrap(), Target::Secret(_)));
+        assert!(matches!(parse_data_path(&format!("id/secret:{u}")).unwrap(), Target::Secret(_)));
     }
 
     #[test]
@@ -487,10 +447,7 @@ mod tests {
         assert_eq!(split_mount("sesa/data/a/b"), Some(("data", "a/b")));
         assert_eq!(split_mount("sesa/metadata"), Some(("metadata", "")));
         assert_eq!(split_mount("secret/data/x"), None);
-        assert_eq!(
-            query_param("fields=a%2Cb&x=1", "fields").as_deref(),
-            Some("a,b")
-        );
+        assert_eq!(query_param("fields=a%2Cb&x=1", "fields").as_deref(), Some("a,b"));
         assert_eq!(query_param("x=1", "fields"), None);
         assert_eq!(query_param("fields=a+b", "fields").as_deref(), Some("a b"));
     }
@@ -512,29 +469,9 @@ mod tests {
         ]);
         let f = plan_fields(&s, None).unwrap();
         let keys: Vec<_> = f.iter().map(|f| f.key.as_str()).collect();
-        assert_eq!(
-            keys,
-            [
-                "username",
-                "password",
-                "totp",
-                "uri",
-                "API token",
-                "field_password"
-            ]
-        );
+        assert_eq!(keys, ["username", "password", "totp", "uri", "API token", "field_password"]);
         let targets: Vec<_> = f.iter().map(|f| f.target.as_str()).collect();
-        assert_eq!(
-            targets,
-            [
-                "USERNAME",
-                "PASSWORD",
-                "TOTP",
-                "URI",
-                "API_TOKEN",
-                "FIELD_PASSWORD"
-            ]
-        );
+        assert_eq!(targets, ["USERNAME", "PASSWORD", "TOTP", "URI", "API_TOKEN", "FIELD_PASSWORD"]);
         let m = mapping_string(&f);
         assert!(m.starts_with("USERNAME=username,PASSWORD=password,TOTP=totp,URI=uri,"));
         assert!(m.contains("API_TOKEN=field:\"API token\""));
@@ -561,10 +498,7 @@ mod tests {
         let f = plan_fields(&s, Some(&only(&["uris"]))).unwrap();
         assert_eq!(f.len(), 2);
         // agent fields cannot be asked for either
-        let s2 = item(vec![
-            FieldSelector::Custom("agent_x_1".into()),
-            FieldSelector::Password,
-        ]);
+        let s2 = item(vec![FieldSelector::Custom("agent_x_1".into()), FieldSelector::Password]);
         assert!(plan_fields(&s2, Some(&only(&["agent_x_1"]))).is_err());
         // nothing readable
         assert!(plan_fields(&item(vec![FieldSelector::Notes]), None).is_err());
@@ -584,10 +518,8 @@ mod tests {
         let m = mapping_string(&f).parse::<Mapping>().unwrap();
         assert_eq!(m.entries().len(), 4);
         // targets are unique even when the slugs collide
-        let s = item(vec![
-            FieldSelector::Custom("a b".into()),
-            FieldSelector::Custom("a-b".into()),
-        ]);
+        let s =
+            item(vec![FieldSelector::Custom("a b".into()), FieldSelector::Custom("a-b".into())]);
         let f = plan_fields(&s, None).unwrap();
         assert_eq!(f[0].target, "A_B");
         assert_eq!(f[1].target, "A_B_2");
@@ -602,10 +534,8 @@ mod tests {
             FieldSelector::Uri(1),
         ]);
         let f = plan_fields(&s, None).unwrap();
-        let vals: Vec<(String, String)> = f
-            .iter()
-            .map(|f| (f.target.clone(), format!("v-{}", f.key)))
-            .collect();
+        let vals: Vec<(String, String)> =
+            f.iter().map(|f| (f.target.clone(), format!("v-{}", f.key))).collect();
         let d = build_data(&f, &vals, None);
         assert_eq!(d["username"], "v-username");
         assert_eq!(d["uri"], "v-uri");
@@ -618,10 +548,7 @@ mod tests {
         assert_eq!(doc["data"]["metadata"]["version"], 1);
         assert_eq!(doc["data"]["data"]["password"], "v-password");
         assert_eq!(doc["lease_duration"], 0);
-        assert_eq!(
-            doc["data"]["metadata"]["created_time"],
-            "2023-11-14T22:13:20.000000000Z"
-        );
+        assert_eq!(doc["data"]["metadata"]["created_time"], "2023-11-14T22:13:20.000000000Z");
         let m = metadata_document(s.revision);
         assert_eq!(m["data"]["current_version"], 1);
         assert_eq!(mount_entry()["options"]["version"], "2");

@@ -82,10 +82,7 @@ pub fn redirect_target(authorize_url: &str) -> Result<RedirectTarget, String> {
             PORTS.end()
         ));
     }
-    Ok(RedirectTarget {
-        port,
-        path: r.path().to_owned(),
-    })
+    Ok(RedirectTarget { port, path: r.path().to_owned() })
 }
 
 /// "You can close this window" page.
@@ -127,21 +124,12 @@ mod tests {
     fn query_parsing_and_check() {
         assert_eq!(
             parse_query("code=a%20b&state=xyz"),
-            Callback::Code {
-                code: "a b".into(),
-                state: "xyz".into()
-            }
+            Callback::Code { code: "a b".into(), state: "xyz".into() }
         );
         assert_eq!(check(parse_query("code=c&state=s"), "s").unwrap(), "c");
+        assert!(check(parse_query("code=c&state=evil"), "s").unwrap_err().contains("mismatch"));
         assert!(
-            check(parse_query("code=c&state=evil"), "s")
-                .unwrap_err()
-                .contains("mismatch")
-        );
-        assert!(
-            check(parse_query("error=access_denied"), "s")
-                .unwrap_err()
-                .contains("access_denied")
+            check(parse_query("error=access_denied"), "s").unwrap_err().contains("access_denied")
         );
         assert!(check(parse_query("state=s"), "s").is_err());
         assert!(check(parse_query(""), "s").is_err());
@@ -156,15 +144,9 @@ mod tests {
         };
         assert_eq!(
             ok("http%3A%2F%2Flocalhost%3A8066").unwrap(),
-            RedirectTarget {
-                port: 8066,
-                path: "/".into()
-            }
+            RedirectTarget { port: 8066, path: "/".into() }
         );
-        assert_eq!(
-            ok("http%3A%2F%2F127.0.0.1%3A8065%2Fcb").unwrap().path,
-            "/cb"
-        );
+        assert_eq!(ok("http%3A%2F%2F127.0.0.1%3A8065%2Fcb").unwrap().path, "/cb");
         assert!(ok("http%3A%2F%2Flocalhost%3A22").is_err());
         assert!(ok("http%3A%2F%2Fevil.example%3A8065").is_err());
         assert!(ok("https%3A%2F%2Flocalhost%3A8065").is_err());

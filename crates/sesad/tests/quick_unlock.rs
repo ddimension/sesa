@@ -48,12 +48,8 @@ async fn set_pin(ap: &mut Client, pin: &str) -> Response {
 }
 
 async fn quick(ap: &mut Client, pin: Option<&str>) -> QuickUnlockOutcome {
-    let Response::QuickUnlock { outcome } = ap
-        .call(Request::QuickUnlock {
-            account: alice(),
-            pin: pin.map(SecretValue::new),
-        })
-        .await
+    let Response::QuickUnlock { outcome } =
+        ap.call(Request::QuickUnlock { account: alice(), pin: pin.map(SecretValue::new) }).await
     else {
         panic!("quick_unlock")
     };
@@ -61,13 +57,7 @@ async fn quick(ap: &mut Client, pin: Option<&str>) -> QuickUnlockOutcome {
 }
 
 fn count(h: &H, c: Call) -> usize {
-    h.factory
-        .backend(&alice())
-        .unwrap()
-        .calls()
-        .iter()
-        .filter(|x| **x == c)
-        .count()
+    h.factory.backend(&alice()).unwrap().calls().iter().filter(|x| **x == c).count()
 }
 
 #[tokio::test]
@@ -81,20 +71,14 @@ async fn pin_quick_unlock_without_login() {
     assert_eq!(q.method, QuickMethod::Pin);
     assert!(matches!(
         set_pin(&mut ap, "12").await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     assert_eq!(set_pin(&mut ap, "1234").await, Response::Ok);
     assert!(status(&mut ap).await.quick_unlock.unwrap().available);
     assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
     let st = status(&mut ap).await;
     assert_eq!(st.status, BackendStatus::Locked);
-    assert!(
-        st.quick_unlock.unwrap().available,
-        "locked (quick unlock available)"
-    );
+    assert!(st.quick_unlock.unwrap().available, "locked (quick unlock available)");
     // wrong PIN counts down, nothing unlocks
     assert_eq!(
         quick(&mut ap, Some("0000")).await,
@@ -102,21 +86,11 @@ async fn pin_quick_unlock_without_login() {
     );
     assert_eq!(status(&mut ap).await.status, BackendStatus::Locked);
     assert!(matches!(
-        ap.call(Request::QuickUnlock {
-            account: alice(),
-            pin: None
-        })
-        .await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        ap.call(Request::QuickUnlock { account: alice(), pin: None }).await,
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     // right PIN: unlocked without any login
-    assert_eq!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unlocked
-    );
+    assert_eq!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unlocked);
     assert_eq!(status(&mut ap).await.status, BackendStatus::Unlocked);
     assert_eq!(count(&h, Call::Login), 0, "no login request");
     assert_eq!(count(&h, Call::UnlockWithKey), 1);
@@ -140,20 +114,12 @@ async fn five_wrong_pins_wipe_the_key() {
     for left in (1..=4).rev() {
         assert_eq!(
             quick(&mut ap, Some("nope")).await,
-            QuickUnlockOutcome::WrongPin {
-                attempts_left: left
-            }
+            QuickUnlockOutcome::WrongPin { attempts_left: left }
         );
     }
-    assert!(matches!(
-        quick(&mut ap, Some("nope")).await,
-        QuickUnlockOutcome::Wiped { .. }
-    ));
+    assert!(matches!(quick(&mut ap, Some("nope")).await, QuickUnlockOutcome::Wiped { .. }));
     // even the right PIN does not help any more: full unlock needed
-    assert!(matches!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unavailable { .. }
-    ));
+    assert!(matches!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unavailable { .. }));
     let q = status(&mut ap).await.quick_unlock.unwrap();
     assert!(!q.available && q.needs_pin);
     assert_eq!(status(&mut ap).await.status, BackendStatus::Locked);
@@ -167,21 +133,12 @@ async fn lifetime_since_full_unlock_expires() {
     set_pin(&mut ap, "1234").await;
     ap.call(Request::Lock { account: None }).await;
     h.clock.advance_secs(599);
-    assert_eq!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unlocked
-    );
+    assert_eq!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unlocked);
     // a quick unlock does not extend the lifetime
     ap.call(Request::Lock { account: None }).await;
     h.clock.advance_secs(2);
-    assert!(matches!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Wiped { .. }
-    ));
-    assert!(matches!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unavailable { .. }
-    ));
+    assert!(matches!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Wiped { .. }));
+    assert!(matches!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unavailable { .. }));
 }
 
 #[tokio::test]
@@ -194,30 +151,16 @@ async fn full_login_restarts_lifetime_and_keeps_pin() {
     full_login(&mut ap).await;
     ap.call(Request::Lock { account: None }).await;
     h.clock.advance_secs(500); // 1000 s after the first unlock, 500 s after the full login
-    assert_eq!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unlocked
-    );
+    assert_eq!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unlocked);
 }
 
 async fn full_login(ap: &mut Client) {
     let id = ap.send(Request::LoginStart { account: alice() }).await;
-    let Response::LoginPrompt { session, kind } = ap.recv(id).await else {
-        panic!()
-    };
+    let Response::LoginPrompt { session, kind } = ap.recv(id).await else { panic!() };
     assert_eq!(kind, LoginPromptKind::MasterPassword);
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new(secrets::MASTER_PASSWORD),
-    })
-    .await;
-    assert!(matches!(
-        ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
+    ap.call(Request::LoginInput { session, value: SecretValue::new(secrets::MASTER_PASSWORD) })
+        .await;
+    assert!(matches!(ap.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
 }
 
 #[tokio::test]
@@ -238,10 +181,7 @@ async fn disable_wipes_and_restart_needs_full_unlock() {
     );
     assert!(status(&mut ap).await.quick_unlock.is_none());
     ap.call(Request::Lock { account: None }).await;
-    assert!(matches!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unavailable { .. }
-    ));
+    assert!(matches!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unavailable { .. }));
     // settings persist, the key does not: a new daemon on the same state has no wrapped key
     set_pin_after_login(&h).await;
     let state = h.daemon.state_dir().to_owned();
@@ -282,10 +222,7 @@ async fn set_pin_after_login(h: &H) {
         .await,
         Response::Ok
     );
-    assert_eq!(
-        status(&mut ap).await.quick_unlock.unwrap().lifetime_secs,
-        300
-    );
+    assert_eq!(status(&mut ap).await.quick_unlock.unwrap().lifetime_secs, 300);
 }
 
 struct FakeAuth {
@@ -338,17 +275,13 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
     let mut ap = h.approver().await;
     // keyless: armed by the lock itself (screen lock here)
     tx.send(SessionEvent::ScreenSaver(true)).unwrap();
-    ap.event_where(|e| matches!(e, Event::LockStateChanged { .. }))
-        .await;
+    ap.event_where(|e| matches!(e, Event::LockStateChanged { .. })).await;
     let st = status(&mut ap).await;
     assert_eq!(st.status, BackendStatus::Locked);
     let q = st.quick_unlock.unwrap();
     assert!(q.available && q.method == QuickMethod::Polkit && !q.needs_pin);
     // refused authentication: stays locked, counts attempts
-    assert!(matches!(
-        quick(&mut ap, None).await,
-        QuickUnlockOutcome::Denied { .. }
-    ));
+    assert!(matches!(quick(&mut ap, None).await, QuickUnlockOutcome::Denied { .. }));
     assert_eq!(status(&mut ap).await.status, BackendStatus::Locked);
     fake.ok.store(true, Ordering::SeqCst);
     assert_eq!(quick(&mut ap, None).await, QuickUnlockOutcome::Unlocked);
@@ -371,13 +304,7 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
             lifetime_secs: None,
         })
         .await;
-    assert!(matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::Unsupported,
-            ..
-        }
-    ));
+    assert!(matches!(r, Response::Error { code: ErrorCode::Unsupported, .. }));
     fake.unavailable.store(false, Ordering::SeqCst);
     let r = ap
         .call(Request::SetQuickUnlock {
@@ -390,17 +317,12 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
         .await;
     assert_eq!(r, Response::Ok);
     ap.call(Request::Lock { account: None }).await;
-    assert_eq!(
-        status(&mut ap).await.quick_unlock.unwrap().method,
-        QuickMethod::Fprint
-    );
+    assert_eq!(status(&mut ap).await.quick_unlock.unwrap().method, QuickMethod::Fprint);
     assert_eq!(quick(&mut ap, None).await, QuickUnlockOutcome::Unlocked);
     let tail = h.daemon.audit_tail(50);
     assert!(tail.iter().any(|e| {
         e.kind == AuditKind::Unlocked
-            && e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains("quick-fprint"))
+            && e.detail.as_deref().is_some_and(|d| d.contains("quick-fprint"))
     }));
 }
 
@@ -410,10 +332,7 @@ async fn not_enabled_is_unavailable() {
     let mut ap = h.approver().await;
     assert!(status(&mut ap).await.quick_unlock.is_none());
     ap.call(Request::Lock { account: None }).await;
-    assert!(matches!(
-        quick(&mut ap, Some("1234")).await,
-        QuickUnlockOutcome::Unavailable { .. }
-    ));
+    assert!(matches!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unavailable { .. }));
     // per-account override of the global enable
     let h = H::start(
         &cfg(CFG_PIN).replace("default = true", "default = true\nquick_unlock = false"),
@@ -428,9 +347,7 @@ async fn not_enabled_is_unavailable() {
 
 async fn start_login(ap: &mut Client) -> (u64, uuid::Uuid) {
     let id = ap.send(Request::LoginStart { account: alice() }).await;
-    let Response::LoginPrompt { session, kind } = ap.recv(id).await else {
-        panic!()
-    };
+    let Response::LoginPrompt { session, kind } = ap.recv(id).await else { panic!() };
     assert!(matches!(kind, LoginPromptKind::ChooseMethod { ref methods } if methods.len() == 2));
     (id, session)
 }
@@ -440,17 +357,9 @@ async fn device_login_flow() {
     let h = H::start(BASE_CONFIG, MockFactory::new().with_device_login(true, 100)).await;
     let mut ap = h.approver().await;
     let (id, session) = start_login(&mut ap).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("device"),
-    })
-    .await;
+    ap.call(Request::LoginInput { session, value: SecretValue::new("device") }).await;
     let Response::LoginPrompt {
-        kind:
-            LoginPromptKind::DeviceApproval {
-                fingerprint,
-                timeout_secs,
-            },
+        kind: LoginPromptKind::DeviceApproval { fingerprint, timeout_secs },
         ..
     } = ap.recv(id).await
     else {
@@ -458,13 +367,7 @@ async fn device_login_flow() {
     };
     assert_eq!(fingerprint, MOCK_FINGERPRINT);
     assert_eq!(timeout_secs, 300);
-    assert!(matches!(
-        ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
+    assert!(matches!(ap.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
     assert_eq!(status(&mut ap).await.status, BackendStatus::Unlocked);
     // no master password was ever requested: the mock would have prompted
 }
@@ -475,16 +378,9 @@ async fn device_login_denied_cancelled_and_timeout() {
     let h = H::start(BASE_CONFIG, MockFactory::new().with_device_login(false, 50)).await;
     let mut ap = h.approver().await;
     let (id, session) = start_login(&mut ap).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("device"),
-    })
-    .await;
+    ap.call(Request::LoginInput { session, value: SecretValue::new("device") }).await;
     let _ = ap.recv(id).await; // fingerprint
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::Failed { message },
-        ..
-    } = ap.recv(id).await
+    let Response::LoginPrompt { kind: LoginPromptKind::Failed { message }, .. } = ap.recv(id).await
     else {
         panic!()
     };
@@ -492,27 +388,13 @@ async fn device_login_denied_cancelled_and_timeout() {
     assert_eq!(status(&mut ap).await.status, BackendStatus::LoggedOut);
 
     // cancelled while waiting
-    let h = H::start(
-        BASE_CONFIG,
-        MockFactory::new().with_device_login(true, 60_000),
-    )
-    .await;
+    let h = H::start(BASE_CONFIG, MockFactory::new().with_device_login(true, 60_000)).await;
     let mut ap = h.approver().await;
     let (id, session) = start_login(&mut ap).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("device"),
-    })
-    .await;
+    ap.call(Request::LoginInput { session, value: SecretValue::new("device") }).await;
     let _ = ap.recv(id).await;
-    assert_eq!(
-        ap.call(Request::LoginCancel { session }).await,
-        Response::Ok
-    );
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::Failed { message },
-        ..
-    } = ap.recv(id).await
+    assert_eq!(ap.call(Request::LoginCancel { session }).await, Response::Ok);
+    let Response::LoginPrompt { kind: LoginPromptKind::Failed { message }, .. } = ap.recv(id).await
     else {
         panic!()
     };
@@ -526,23 +408,15 @@ async fn device_login_denied_cancelled_and_timeout() {
     .await;
     let mut ap = h.approver().await;
     let (id, session) = start_login(&mut ap).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("device"),
-    })
-    .await;
+    ap.call(Request::LoginInput { session, value: SecretValue::new("device") }).await;
     let Response::LoginPrompt {
-        kind: LoginPromptKind::DeviceApproval { timeout_secs, .. },
-        ..
+        kind: LoginPromptKind::DeviceApproval { timeout_secs, .. }, ..
     } = ap.recv(id).await
     else {
         panic!()
     };
     assert_eq!(timeout_secs, 1);
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::Failed { message },
-        ..
-    } = ap.recv(id).await
+    let Response::LoginPrompt { kind: LoginPromptKind::Failed { message }, .. } = ap.recv(id).await
     else {
         panic!()
     };
@@ -554,25 +428,10 @@ async fn device_login_then_password_choice_still_works() {
     let h = H::start(BASE_CONFIG, MockFactory::new().with_device_login(true, 10)).await;
     let mut ap = h.approver().await;
     let (id, session) = start_login(&mut ap).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("password"),
-    })
-    .await;
-    let Response::LoginPrompt { session, kind } = ap.recv(id).await else {
-        panic!()
-    };
+    ap.call(Request::LoginInput { session, value: SecretValue::new("password") }).await;
+    let Response::LoginPrompt { session, kind } = ap.recv(id).await else { panic!() };
     assert_eq!(kind, LoginPromptKind::MasterPassword);
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new(secrets::MASTER_PASSWORD),
-    })
-    .await;
-    assert!(matches!(
-        ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
+    ap.call(Request::LoginInput { session, value: SecretValue::new(secrets::MASTER_PASSWORD) })
+        .await;
+    assert!(matches!(ap.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
 }

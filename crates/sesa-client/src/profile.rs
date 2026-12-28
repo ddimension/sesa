@@ -21,9 +21,7 @@ pub struct Profile {
 impl Profile {
     /// Validates item and mapping syntax.
     pub fn validate(&self) -> Result<()> {
-        self.item
-            .parse::<ItemRefInput>()
-            .map_err(|e| Error::Config(e.to_string()))?;
+        self.item.parse::<ItemRefInput>().map_err(|e| Error::Config(e.to_string()))?;
         // Bare selectors need a prefix; any placeholder validates the syntax.
         Mapping::parse_with_prefix(&self.map, Some("X"))
             .map_err(|e| Error::Config(e.to_string()))?;
@@ -38,9 +36,7 @@ impl Profile {
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('.')
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
 pub fn dir(config_dir: &Path) -> PathBuf {
@@ -59,10 +55,7 @@ pub fn path(config_dir: &Path, name: &str) -> Result<PathBuf> {
 pub fn load(config_dir: &Path, name: &str) -> Result<Profile> {
     let path = path(config_dir, name)?;
     let s = std::fs::read_to_string(&path).map_err(|e| {
-        Error::Config(format!(
-            "cannot read profile `{name}` ({}): {e}",
-            path.display()
-        ))
+        Error::Config(format!("cannot read profile `{name}` ({}): {e}", path.display()))
     })?;
     let p: Profile =
         toml::from_str(&s).map_err(|e| Error::Config(format!("invalid profile `{name}`: {e}")))?;
@@ -116,20 +109,14 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         }
         assert_eq!(load(d.path(), "db").unwrap(), p);
         assert_eq!(list(d.path()), ["db"]);
         remove(d.path(), "db").unwrap();
         assert!(list(d.path()).is_empty());
         assert!(save(d.path(), "../x", &p).is_err());
-        let bad = Profile {
-            map: "A=nonsense".into(),
-            ..p
-        };
+        let bad = Profile { map: "A=nonsense".into(), ..p };
         assert!(save(d.path(), "bad", &bad).is_err());
     }
 }

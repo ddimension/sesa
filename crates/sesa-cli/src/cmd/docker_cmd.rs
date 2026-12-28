@@ -81,10 +81,7 @@ fn read_config(path: &Path) -> Res<Option<Value>> {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(CliError::err(format!(
-                "cannot read {}: {e}",
-                path.display()
-            )));
+            return Err(CliError::err(format!("cannot read {}: {e}", path.display())));
         }
     };
     if text.trim().is_empty() {
@@ -179,11 +176,7 @@ impl std::fmt::Display for SetupError {
 /// The key docker uses for a registry.
 fn registry_key(input: &str) -> Result<String, SetupError> {
     let n = normalize_server(input).map_err(|_| SetupError::BadRegistry(one_line(input)))?;
-    Ok(if n == DOCKER_HUB_HOST {
-        DOCKER_HUB_KEY.to_owned()
-    } else {
-        n
-    })
+    Ok(if n == DOCKER_HUB_HOST { DOCKER_HUB_KEY.to_owned() } else { n })
 }
 
 fn set_helper(
@@ -202,10 +195,7 @@ fn set_helper(
         Some(HELPER) => "unchanged",
         Some(other) => {
             if !force {
-                return Err(SetupError::Foreign {
-                    target,
-                    existing: one_line(other),
-                });
+                return Err(SetupError::Foreign { target, existing: one_line(other) });
             }
             "replaced"
         }
@@ -214,11 +204,7 @@ fn set_helper(
     if change != "unchanged" {
         map.insert(key.to_owned(), Value::String(HELPER.into()));
     }
-    Ok(Action {
-        target,
-        change,
-        previous: previous.filter(|p| p != HELPER),
-    })
+    Ok(Action { target, change, previous: previous.filter(|p| p != HELPER) })
 }
 
 /// Applies the setup to a parsed config; every other key keeps its value and position.
@@ -238,27 +224,15 @@ pub fn apply_setup(mut root: Value, opts: &SetupOpts) -> Result<(Value, Vec<Acti
         .ok_or_else(|| SetupError::Invalid("the top-level JSON value is not an object".into()))?;
     let mut actions = Vec::new();
     if opts.all {
-        actions.push(set_helper(
-            obj,
-            "credsStore",
-            "credsStore".into(),
-            opts.force,
-        )?);
+        actions.push(set_helper(obj, "credsStore", "credsStore".into(), opts.force)?);
     }
     if !keys.is_empty() {
-        let helpers = obj
-            .entry("credHelpers")
-            .or_insert_with(|| Value::Object(Map::new()));
+        let helpers = obj.entry("credHelpers").or_insert_with(|| Value::Object(Map::new()));
         let helpers = helpers
             .as_object_mut()
             .ok_or_else(|| SetupError::Invalid("`credHelpers` is not an object".into()))?;
         for k in keys {
-            actions.push(set_helper(
-                helpers,
-                &k,
-                format!("credHelpers[{k}]"),
-                opts.force,
-            )?);
+            actions.push(set_helper(helpers, &k, format!("credHelpers[{k}]"), opts.force)?);
         }
     }
     Ok((root, actions))
@@ -296,11 +270,7 @@ pub fn execute_setup(path: &Path, opts: &SetupOpts, dry_run: bool) -> Res<SetupR
 
 fn setup(ctx: &Ctx, a: DockerSetupArgs) -> Res<u8> {
     let path = real_config_path(a.config_dir.as_deref(), a.podman)?;
-    let opts = SetupOpts {
-        registries: a.registry,
-        all: a.all,
-        force: a.force,
-    };
+    let opts = SetupOpts { registries: a.registry, all: a.all, force: a.force };
     let r = execute_setup(&path, &opts, a.dry_run).map_err(|e| {
         if e.msg.contains("--force") {
             e.hint("the existing helper is kept; rerun with --force to replace it")
@@ -326,12 +296,7 @@ fn render_setup(r: &SetupReport) -> String {
         let _ = match (a.change, &a.previous) {
             ("unchanged", _) => writeln!(o, "  {}: already configured", a.target),
             ("replaced", Some(p)) => {
-                writeln!(
-                    o,
-                    "  {}: replace `{}` with `{HELPER}`",
-                    a.target,
-                    one_line(p)
-                )
+                writeln!(o, "  {}: replace `{}` with `{HELPER}`", a.target, one_line(p))
             }
             _ => writeln!(o, "  {}: set `{HELPER}`", a.target),
         };
@@ -373,16 +338,11 @@ pub fn summarize(root: &Value) -> FileSummary {
         .get("credHelpers")
         .and_then(Value::as_object)
         .map(|m| {
-            m.iter()
-                .filter_map(|(k, v)| v.as_str().map(|h| (k.clone(), h.to_owned())))
-                .collect()
+            m.iter().filter_map(|(k, v)| v.as_str().map(|h| (k.clone(), h.to_owned()))).collect()
         })
         .unwrap_or_default();
-    let sesa_helpers = cred_helpers
-        .iter()
-        .filter(|(_, h)| h == HELPER)
-        .map(|(k, _)| k.clone())
-        .collect();
+    let sesa_helpers =
+        cred_helpers.iter().filter(|(_, h)| h == HELPER).map(|(k, _)| k.clone()).collect();
     let plaintext_auths = root.get("auths").and_then(Value::as_object).map_or(0, |m| {
         m.values()
             .filter(|e| {
@@ -390,12 +350,7 @@ pub fn summarize(root: &Value) -> FileSummary {
             })
             .count()
     });
-    FileSummary {
-        creds_store,
-        cred_helpers,
-        sesa_helpers,
-        plaintext_auths,
-    }
+    FileSummary { creds_store, cred_helpers, sesa_helpers, plaintext_auths }
 }
 
 fn helper_path_json(kind: HelperKind) -> Value {
@@ -411,11 +366,8 @@ fn render_file(kind: &str, path: &Path, s: Option<&FileSummary>) -> String {
         o.push_str("  (file does not exist)\n");
         return o;
     };
-    let _ = writeln!(
-        o,
-        "  credsStore:   {}",
-        s.creds_store.as_deref().map_or("-".into(), one_line)
-    );
+    let _ =
+        writeln!(o, "  credsStore:   {}", s.creds_store.as_deref().map_or("-".into(), one_line));
     if s.cred_helpers.is_empty() {
         o.push_str("  credHelpers:  -\n");
     }
@@ -485,9 +437,13 @@ pub enum Planned {
         secret: SecretString,
     },
     /// No credentials in the entry (e.g. only `email`).
-    Skip { server: String },
+    Skip {
+        server: String,
+    },
     /// `auth` cannot be decoded.
-    Invalid { server: String },
+    Invalid {
+        server: String,
+    },
 }
 
 impl Planned {
@@ -534,11 +490,7 @@ pub fn plan_import(root: &Value) -> Vec<Planned> {
             match nonempty_str(e, "auth") {
                 None => Planned::Skip { server },
                 Some(a) => match decode_auth(a) {
-                    Some((username, secret)) => Planned::Import {
-                        server,
-                        username,
-                        secret,
-                    },
+                    Some((username, secret)) => Planned::Import { server, username, secret },
                     None => Planned::Invalid { server },
                 },
             }
@@ -581,10 +533,7 @@ async fn import(ctx: &Ctx, a: DockerImportArgs) -> Res<u8> {
                 Planned::Skip { .. } => "skipped (no credentials)",
                 Planned::Invalid { .. } => "failed: auth value is not valid base64 user:password",
             };
-            results.push(ImportResult {
-                server: p.server().to_owned(),
-                result: result.into(),
-            });
+            results.push(ImportResult { server: p.server().to_owned(), result: result.into() });
         }
     } else {
         let client = if plan.iter().any(|p| matches!(p, Planned::Import { .. })) {
@@ -604,12 +553,7 @@ async fn import(ctx: &Ctx, a: DockerImportArgs) -> Res<u8> {
                     failed = true;
                     "failed: auth value is not valid base64 user:password".to_owned()
                 }
-                (
-                    Planned::Import {
-                        username, secret, ..
-                    },
-                    Some(c),
-                ) => {
+                (Planned::Import { username, secret, .. }, Some(c)) => {
                     let params = HelperParams {
                         helper: HelperKind::Docker,
                         op: HelperOp::Store,
@@ -621,17 +565,11 @@ async fn import(ctx: &Ctx, a: DockerImportArgs) -> Res<u8> {
                         import: true,
                     };
                     match c.helper_credential(params).await {
-                        Ok(Response::Helper {
-                            outcome: HelperOutcome::Stored,
-                            ..
-                        }) => {
+                        Ok(Response::Helper { outcome: HelperOutcome::Stored, .. }) => {
                             imported.push(server.clone());
                             "imported".into()
                         }
-                        Ok(Response::Helper {
-                            outcome: HelperOutcome::Unchanged,
-                            ..
-                        }) => {
+                        Ok(Response::Helper { outcome: HelperOutcome::Unchanged, .. }) => {
                             imported.push(server.clone());
                             "already in inbox".into()
                         }
@@ -697,11 +635,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn opts(regs: &[&str], all: bool, force: bool) -> SetupOpts {
-        SetupOpts {
-            registries: regs.iter().map(|s| (*s).to_owned()).collect(),
-            all,
-            force,
-        }
+        SetupOpts { registries: regs.iter().map(|s| (*s).to_owned()).collect(), all, force }
     }
 
     fn sample() -> Value {
@@ -714,16 +648,11 @@ mod tests {
 
     #[test]
     fn preserves_keys_and_order_and_adds_helpers() {
-        let (v, a) = apply_setup(
-            sample(),
-            &opts(&["ghcr.io", "docker.io", "GHCR.io"], false, false),
-        )
-        .unwrap();
+        let (v, a) =
+            apply_setup(sample(), &opts(&["ghcr.io", "docker.io", "GHCR.io"], false, false))
+                .unwrap();
         let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
-        assert_eq!(
-            keys,
-            ["auths", "HttpHeaders", "currentContext", "credHelpers"]
-        );
+        assert_eq!(keys, ["auths", "HttpHeaders", "currentContext", "credHelpers"]);
         assert_eq!(v["auths"], sample()["auths"]);
         assert_eq!(v["credHelpers"]["ghcr.io"], "sesa");
         assert_eq!(v["credHelpers"]["https://index.docker.io/v1/"], "sesa");
@@ -790,11 +719,7 @@ mod tests {
         assert!(r.changed && r.backup.is_none());
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
-        let dmode = std::fs::metadata(path.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        let dmode = std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777;
         assert_eq!(dmode, 0o700);
         // second run: unchanged, no backup
         let r = execute_setup(&path, &o, false).unwrap();
@@ -804,10 +729,7 @@ mod tests {
         let r = execute_setup(&path, &opts(&["quay.io"], false, false), false).unwrap();
         let bak = PathBuf::from(r.backup.unwrap());
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), old);
-        assert_eq!(
-            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777, 0o600);
         // no temp files left
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
@@ -821,38 +743,21 @@ mod tests {
     #[test]
     fn paths() {
         let env = |m: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                m.iter()
-                    .find(|(a, _)| *a == k)
-                    .map(|(_, v)| (*v).to_owned())
-            }
+            move |k: &str| m.iter().find(|(a, _)| *a == k).map(|(_, v)| (*v).to_owned())
         };
         let e = env(&[("HOME", "/h")]);
-        assert_eq!(
-            config_path(None, false, &e).unwrap(),
-            PathBuf::from("/h/.docker/config.json")
-        );
+        assert_eq!(config_path(None, false, &e).unwrap(), PathBuf::from("/h/.docker/config.json"));
         assert_eq!(
             config_path(None, true, &e).unwrap(),
             PathBuf::from("/h/.config/containers/auth.json")
         );
-        let e = env(&[
-            ("HOME", "/h"),
-            ("DOCKER_CONFIG", "/d"),
-            ("XDG_CONFIG_HOME", "/x"),
-        ]);
-        assert_eq!(
-            config_path(None, false, &e).unwrap(),
-            PathBuf::from("/d/config.json")
-        );
+        let e = env(&[("HOME", "/h"), ("DOCKER_CONFIG", "/d"), ("XDG_CONFIG_HOME", "/x")]);
+        assert_eq!(config_path(None, false, &e).unwrap(), PathBuf::from("/d/config.json"));
         assert_eq!(
             config_path(Some(Path::new("/c")), false, &e).unwrap(),
             PathBuf::from("/c/config.json")
         );
-        assert_eq!(
-            config_path(None, true, &e).unwrap(),
-            PathBuf::from("/x/containers/auth.json")
-        );
+        assert_eq!(config_path(None, true, &e).unwrap(), PathBuf::from("/x/containers/auth.json"));
     }
 
     #[test]
@@ -890,18 +795,14 @@ mod tests {
         }});
         let p = plan_import(&root);
         match &p[0] {
-            Planned::Import {
-                username, secret, ..
-            } => {
+            Planned::Import { username, secret, .. } => {
                 assert_eq!(username, "user");
                 assert_eq!(secret.expose_secret(), "pass");
             }
             o => panic!("{o:?}"),
         }
         match &p[1] {
-            Planned::Import {
-                username, secret, ..
-            } => {
+            Planned::Import { username, secret, .. } => {
                 assert_eq!(username, "<token>");
                 assert_eq!(secret.expose_secret(), "tok");
             }
@@ -909,9 +810,7 @@ mod tests {
         }
         assert!(matches!(p[2], Planned::Skip { .. }));
         match &p[3] {
-            Planned::Import {
-                username, secret, ..
-            } => {
+            Planned::Import { username, secret, .. } => {
                 assert_eq!(username, "user");
                 assert_eq!(secret.expose_secret(), "pa:ss");
             }

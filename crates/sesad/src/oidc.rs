@@ -161,9 +161,7 @@ async fn fetch_json(url: &str) -> Result<Value, OidcError> {
     if is_loopback_url(url) {
         b = b.no_proxy();
     }
-    let client = b
-        .build()
-        .map_err(|_| jerr("cannot build the HTTP client"))?;
+    let client = b.build().map_err(|_| jerr("cannot build the HTTP client"))?;
     let mut resp = client
         .get(url)
         .header("accept", "application/json")
@@ -177,10 +175,8 @@ async fn fetch_json(url: &str) -> Result<Value, OidcError> {
         )));
     }
     let mut body = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|_| jerr("the key service answer was cut off"))?
+    while let Some(chunk) =
+        resp.chunk().await.map_err(|_| jerr("the key service answer was cut off"))?
     {
         if body.len() + chunk.len() > MAX_DOC_BYTES {
             return Err(jerr("the key service answer is too large"));
@@ -195,15 +191,11 @@ async fn fetch_jwks(cfg: &OidcIssuerConfig) -> Result<Vec<Jwk>, OidcError> {
     let url = match &cfg.jwks_url {
         Some(u) => u.clone(),
         None => {
-            let disc = format!(
-                "{}/.well-known/openid-configuration",
-                cfg.issuer.trim_end_matches('/')
-            );
+            let disc =
+                format!("{}/.well-known/openid-configuration", cfg.issuer.trim_end_matches('/'));
             let doc = fetch_json(&disc).await?;
             if doc.get("issuer").and_then(Value::as_str) != Some(cfg.issuer.as_str()) {
-                return Err(OidcError::Jwks(
-                    "the discovery document names another issuer".into(),
-                ));
+                return Err(OidcError::Jwks("the discovery document names another issuer".into()));
             }
             let u = doc
                 .get("jwks_uri")
@@ -256,11 +248,7 @@ impl OidcState {
             let prev = sets.remove(&cfg.name);
             match fetch_jwks(cfg).await {
                 Ok(keys) => {
-                    let set = JwksSet {
-                        keys,
-                        fetched_at: now,
-                        last_attempt: now,
-                    };
+                    let set = JwksSet { keys, fetched_at: now, last_attempt: now };
                     let key = select_key(&set.keys, kid, alg);
                     sets.insert(cfg.name.clone(), set);
                     return key.ok_or(OidcError::Signature);
@@ -287,9 +275,7 @@ impl OidcState {
             }
         }
         // Within the cooldown: the cached set is all there is.
-        sets.get(&cfg.name)
-            .and_then(|s| select_key(&s.keys, kid, alg))
-            .ok_or(OidcError::Signature)
+        sets.get(&cfg.name).and_then(|s| select_key(&s.keys, kid, alg)).ok_or(OidcError::Signature)
     }
 
     /// Remembers `jti` until `until`; false if it was already seen.
@@ -350,10 +336,7 @@ impl Inner {
         }
         let alg = algorithm(&header.alg).ok_or_else(|| OidcError::Alg(header.alg.clone()))?;
         let now = self.clock.now();
-        let key = self
-            .oidc
-            .key_for(issuer, header.kid.as_deref(), &header.alg, now)
-            .await?;
+        let key = self.oidc.key_for(issuer, header.kid.as_deref(), &header.alg, now).await?;
         let valid = jsonwebtoken::crypto::verify(
             parts.signature_b64,
             parts.signing_input.as_bytes(),
@@ -390,10 +373,9 @@ impl Inner {
         let mut ev = self.ev(AuditKind::OidcLogin);
         ev.caller = Some(caller.summary());
         ev.detail = Some(match (who, why) {
-            (Some(w), _) => format!(
-                "outcome={outcome} issuer={} identity={}",
-                w.issuer, w.identity
-            ),
+            (Some(w), _) => {
+                format!("outcome={outcome} issuer={} identity={}", w.issuer, w.identity)
+            }
             (None, Some(e)) => format!("outcome={outcome} reason={e}"),
             (None, None) => format!("outcome={outcome}"),
         });
@@ -465,10 +447,7 @@ impl Inner {
             return Err((ErrorCode::NotFound, "pairing request vanished".into()));
         };
         match crate::broker::wait_outcome(rx).await {
-            Outcome::Approved {
-                agent_id: Some(agent_id),
-                ..
-            } => Ok(agent_id),
+            Outcome::Approved { agent_id: Some(agent_id), .. } => Ok(agent_id),
             Outcome::TimedOut => {
                 Err((ErrorCode::Unauthorized, "workload pairing timed out".into()))
             }
@@ -555,10 +534,9 @@ impl Inner {
 /// Agent-level facts of a workload agent (used by listings).
 pub(crate) fn workload_of(a: &Agent) -> Option<WorkloadInfo> {
     match &a.auth {
-        AgentAuthKind::Oidc { issuer, identity } => Some(WorkloadInfo {
-            issuer: issuer.clone(),
-            identity: identity.clone(),
-        }),
+        AgentAuthKind::Oidc { issuer, identity } => {
+            Some(WorkloadInfo { issuer: issuer.clone(), identity: identity.clone() })
+        }
         _ => None,
     }
 }

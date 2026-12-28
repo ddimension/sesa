@@ -29,10 +29,8 @@ impl Env {
 
     fn resolved(&self, extra: &[(&str, &str)]) -> Resolved {
         let root = self.dir.path().display().to_string();
-        let extra: Vec<(String, String)> = extra
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
+        let extra: Vec<(String, String)> =
+            extra.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         sesa_client::resolve(None, None, move |k| {
             if let Some((_, v)) = extra.iter().find(|(n, _)| n == k) {
                 return Some(v.clone());
@@ -85,14 +83,9 @@ async fn autostart_spawns_once_and_logs() {
         Autostart::AlreadyRunning
     );
     // The daemon runs in its own session, detached from this process group, umask 077.
-    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
-        .await
-        .unwrap();
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.unwrap();
     assert_eq!(c.daemon_pid(), Some(pid));
-    assert_eq!(
-        c.daemon_version(),
-        Some(sesa_core::version::build_version().as_str())
-    );
+    assert_eq!(c.daemon_version(), Some(sesa_core::version::build_version().as_str()));
     assert!(c.version_warning().is_none());
     let log = daemon::log_path(&r.state_dir);
     assert!(log.exists(), "sesad.log is written");
@@ -123,9 +116,7 @@ async fn concurrent_starters_create_one_daemon() {
     }
     env.pids.extend(&spawned);
     assert_eq!(spawned.len(), 1, "exactly one starter wins: {spawned:?}");
-    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
-        .await
-        .unwrap();
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.unwrap();
     assert_eq!(c.daemon_pid(), Some(spawned[0]));
 }
 
@@ -147,10 +138,7 @@ async fn second_daemon_on_the_same_socket_is_refused() {
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert!(
-        !out.status.success(),
-        "second instance must refuse to start"
-    );
+    assert!(!out.status.success(), "second instance must refuse to start");
 }
 
 #[tokio::test]
@@ -159,20 +147,14 @@ async fn autostart_can_be_disabled() {
     // By environment.
     let r = env.resolved(&[("SESA_NO_AUTOSTART", "1")]);
     assert!(!r.autostart);
-    assert_eq!(
-        daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(),
-        Autostart::Disabled
-    );
+    assert_eq!(daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(), Autostart::Disabled);
     assert!(!daemon::reachable(&r.socket).await);
     // By config.
     std::fs::create_dir_all(r.config_file.parent().unwrap()).unwrap();
     std::fs::write(&r.config_file, "autostart_daemon = false\n").unwrap();
     let r = env.resolved(&[]);
     assert!(!r.autostart);
-    assert_eq!(
-        daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(),
-        Autostart::Disabled
-    );
+    assert_eq!(daemon::ensure_running_with(&r, Some(SESAD)).await.unwrap(), Autostart::Disabled);
     assert!(!daemon::reachable(&r.socket).await);
     // `0` does not disable.
     std::fs::remove_file(&r.config_file).unwrap();
@@ -183,9 +165,7 @@ async fn autostart_can_be_disabled() {
 async fn missing_binary_is_an_error_not_a_hang() {
     let env = Env::new();
     let r = env.resolved(&[]);
-    let e = daemon::ensure_running_with(&r, Some("/nonexistent/sesad"))
-        .await
-        .unwrap_err();
+    let e = daemon::ensure_running_with(&r, Some("/nonexistent/sesad")).await.unwrap_err();
     assert!(e.to_string().contains("cannot start"), "{e}");
 }
 
@@ -229,9 +209,7 @@ async fn version_mismatch_is_reported() {
     let r = env.resolved(&[]);
     spawn_with_version(&mut env, &r, "0.0.1+old");
     wait_reachable(&r.socket).await;
-    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
-        .await
-        .unwrap();
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.unwrap();
     assert_eq!(c.daemon_version(), Some("0.0.1+old"));
     let w = c.version_warning().expect("mismatch warning");
     assert!(w.contains("0.0.1+old"), "{w}");
@@ -245,9 +223,8 @@ async fn stop_and_restart_with_the_installed_version() {
     let r = env.resolved(&[]);
     let old = spawn_with_version(&mut env, &r, "0.0.1+old");
     wait_reachable(&r.socket).await;
-    let approver = Client::connect_approver(&r.socket, &r.state_dir, ClientKind::Cli)
-        .await
-        .unwrap();
+    let approver =
+        Client::connect_approver(&r.socket, &r.state_dir, ClientKind::Cli).await.unwrap();
     assert_eq!(approver.daemon_pid(), Some(old));
     approver.stop_daemon().unwrap();
     assert!(daemon::wait_gone(&r.socket, Some(old), Duration::from_secs(10)).await);
@@ -258,9 +235,7 @@ async fn stop_and_restart_with_the_installed_version() {
     };
     env.pids.push(new);
     assert_ne!(new, old);
-    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
-        .await
-        .unwrap();
+    let c = Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.unwrap();
     assert!(c.version_warning().is_none());
 }
 
@@ -278,10 +253,8 @@ async fn autostart_starts_a_relay_when_the_config_has_a_relay_section() {
     env.pids.push(pid);
     assert!(daemon::reachable(&r.socket).await);
     // A relay without an upstream answers every agent with a clear message...
-    let err = Client::connect_pairing(&r.socket, "t", ClientKind::Cli)
-        .await
-        .err()
-        .expect("no upstream");
+    let err =
+        Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.err().expect("no upstream");
     assert!(err.to_string().contains("no upstream"), "{err}");
     // ...and holds no vault state: no store, no approver secret.
     assert!(!r.state_dir.join("sesa.db").exists());

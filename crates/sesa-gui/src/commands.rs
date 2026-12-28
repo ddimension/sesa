@@ -37,11 +37,7 @@ pub fn connection(core: Ctx) -> ConnState {
 
 #[tauri::command]
 pub async fn status(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AccountStatus>> {
-    core.client_for(source.as_deref())
-        .await?
-        .status()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.status().await.map_err(err)
 }
 
 /// Approvals waiting on the source: this computer's queue or the attached hub's list.
@@ -58,17 +54,10 @@ async fn default_renew(core: &Core, client: &sesa_client::Client, src: &Source) 
         std::sync::Mutex<std::collections::HashMap<String, u64>>,
     > = std::sync::LazyLock::new(Default::default);
     match src {
-        Source::Local => core
-            .paths
-            .config
-            .as_ref()
-            .map_or(3600, |c| c.policy.default_renew_secs),
+        Source::Local => core.paths.config.as_ref().map_or(3600, |c| c.policy.default_renew_secs),
         Source::Hub(h) => {
-            let cached = HUB_RENEW
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(h)
-                .copied();
+            let cached =
+                HUB_RENEW.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(h).copied();
             if let Some(v) = cached {
                 return v;
             }
@@ -117,9 +106,7 @@ pub async fn approval_context(
     request_id: RequestId,
     source: Option<String>,
 ) -> Res<ApprovalContext> {
-    let p = core
-        .pending_in(source.as_deref(), request_id)
-        .ok_or("request is no longer pending")?;
+    let p = core.pending_in(source.as_deref(), request_id).ok_or("request is no longer pending")?;
     let client = core.client_for(source.as_deref()).await?;
     let src = Source::parse(source.as_deref())?;
     // The agent of the request (every kind but a pairing has one): its current renew interval
@@ -132,13 +119,7 @@ pub async fn approval_context(
         | PendingKind::Send { agent_id, .. } => Some(*agent_id),
         _ => None,
     };
-    let PendingKind::Access {
-        item_display,
-        mapping,
-        item: item_ref,
-        ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { item_display, mapping, item: item_ref, .. } = &p.kind else {
         let default = default_renew(&core, &client, &src).await;
         let (renew_secs, renew_known) = match request_agent {
             Some(id) => match client.list_agents().await {
@@ -169,15 +150,10 @@ pub async fn approval_context(
     );
     let items = items.unwrap_or_default();
     let item = find_item(&items, &p).cloned();
-    let own = agents
-        .ok()
-        .and_then(|a| a.into_iter().find(|x| Some(x.id) == request_agent));
+    let own = agents.ok().and_then(|a| a.into_iter().find(|x| Some(x.id) == request_agent));
     let renew_known = own.is_some();
     let renew_secs = own.map_or(default_renew, |a| a.renew_interval_secs);
-    let selectors = item
-        .as_ref()
-        .map(|li| logic::selectable(&li.item))
-        .unwrap_or_default();
+    let selectors = item.as_ref().map(|li| logic::selectable(&li.item)).unwrap_or_default();
     let prefix = item_display.clone().unwrap_or_default();
     Ok(ApprovalContext {
         suggested: logic::mapping_suggest(&prefix, &selectors).unwrap_or_default(),
@@ -248,10 +224,7 @@ pub async fn decide(
             let client = core.client_for(source.as_deref()).await?;
             let items = client.list_items(item_account(p)).await.unwrap_or_default();
             params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
-        } else if matches!(
-            &p.kind,
-            PendingKind::PickItem { .. } | PendingKind::Multi { .. }
-        ) {
+        } else if matches!(&p.kind, PendingKind::PickItem { .. } | PendingKind::Multi { .. }) {
             let mode = match &p.kind {
                 PendingKind::PickItem { mode, .. } | PendingKind::Multi { mode, .. } => *mode,
                 _ => AccessMode::Exec,
@@ -265,11 +238,7 @@ pub async fn decide(
             params.note = check_reprompt_all(&chosen, &input.reprompt_names)?;
         }
     }
-    core.client_for(source.as_deref())
-        .await?
-        .decide(params)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.decide(params).await.map_err(err)
 }
 
 /// Result of approving a send request, for the approver's result dialog only. URL and
@@ -291,9 +260,7 @@ pub async fn decide_send(
     input: SendDecisionInput,
     source: Option<String>,
 ) -> Res<SendResult> {
-    let p = core
-        .pending_in(source.as_deref(), request_id)
-        .ok_or("request is no longer pending")?;
+    let p = core.pending_in(source.as_deref(), request_id).ok_or("request is no longer pending")?;
     let decision = build_send_decision(&p.kind, &input)?;
     // Keep the approval window open: it shows the URL and password once.
     let client = core.client_for(source.as_deref()).await?;
@@ -340,11 +307,7 @@ pub async fn status_report(
     window: Option<sesa_client::proto::StatusWindow>,
     source: Option<String>,
 ) -> Res<sesa_client::proto::StatusReport> {
-    core.client_for(source.as_deref())
-        .await?
-        .status_report(window)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.status_report(window).await.map_err(err)
 }
 
 /// Rotates the grant signing key of an account (ADR 0039).
@@ -398,11 +361,7 @@ pub async fn config_pending(
     core: Ctx<'_>,
     source: Option<String>,
 ) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
-    core.client_for(source.as_deref())
-        .await?
-        .config_pending()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.config_pending().await.map_err(err)
 }
 
 /// Accepts or rejects the held configuration change identified by `hash` (ADR 0024).
@@ -413,40 +372,24 @@ pub async fn config_decide(
     accept: bool,
     source: Option<String>,
 ) -> Res<Option<sesa_client::proto::PendingConfigInfo>> {
-    core.client_for(source.as_deref())
-        .await?
-        .config_decide(&hash, accept)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.config_decide(&hash, accept).await.map_err(err)
 }
 
 #[tauri::command]
 pub async fn list_grants(core: Ctx<'_>, source: Option<String>) -> Res<Vec<Grant>> {
-    core.client_for(source.as_deref())
-        .await?
-        .list_all_grants()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.list_all_grants().await.map_err(err)
 }
 
 /// Starts the deep model review of an open request (ADR 0037, R3); the result arrives as an
 /// `approval_updated` event.
 #[tauri::command]
 pub async fn review_deep(core: Ctx<'_>, request_id: RequestId, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .review_deep(request_id)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.review_deep(request_id).await.map_err(err)
 }
 
 #[tauri::command]
 pub async fn revoke(core: Ctx<'_>, grant_id: GrantId, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .revoke(grant_id)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.revoke(grant_id).await.map_err(err)
 }
 
 #[tauri::command]
@@ -456,11 +399,7 @@ pub async fn update_grant(
     changes: GrantChanges,
     source: Option<String>,
 ) -> Res<Grant> {
-    core.client_for(source.as_deref())
-        .await?
-        .update_grant(grant_id, changes)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.update_grant(grant_id, changes).await.map_err(err)
 }
 
 /// Input of `create_grant` (the UI's "add grant" / "duplicate grant" actions).
@@ -539,29 +478,17 @@ pub async fn set_item_policy(
     item: String,
     confirm: sesa_core::item_policy::ConfirmMode,
 ) -> Res<()> {
-    core.client()?
-        .set_item_policy(item, confirm)
-        .await
-        .map(|_| ())
-        .map_err(err)
+    core.client()?.set_item_policy(item, confirm).await.map(|_| ()).map_err(err)
 }
 
 #[tauri::command]
 pub async fn list_agents(core: Ctx<'_>, source: Option<String>) -> Res<Vec<AgentInfo>> {
-    core.client_for(source.as_deref())
-        .await?
-        .list_agents()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.list_agents().await.map_err(err)
 }
 
 #[tauri::command]
 pub async fn audit_tail(core: Ctx<'_>, n: usize, source: Option<String>) -> Res<Vec<AuditEvent>> {
-    core.client_for(source.as_deref())
-        .await?
-        .audit_tail(n.min(1000))
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.audit_tail(n.min(1000)).await.map_err(err)
 }
 
 /// Items with field descriptors (names and types), never values.
@@ -585,11 +512,7 @@ pub async fn scope_catalog(
     core: Ctx<'_>,
     source: Option<String>,
 ) -> Res<Vec<sesa_client::proto::CatalogAccount>> {
-    core.client_for(source.as_deref())
-        .await?
-        .scope_catalog()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.scope_catalog().await.map_err(err)
 }
 
 /// Result of `scope_preview`.
@@ -635,11 +558,7 @@ pub async fn agent_set_scope(
 
 #[tauri::command]
 pub async fn lock(core: Ctx<'_>, account: Option<AccountId>, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .lock(account)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.lock(account).await.map_err(err)
 }
 
 #[tauri::command]
@@ -648,11 +567,7 @@ pub async fn reconnect(
     account: Option<AccountId>,
     source: Option<String>,
 ) -> Res<Vec<ReconnectResult>> {
-    core.client_for(source.as_deref())
-        .await?
-        .reconnect(account)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.reconnect(account).await.map_err(err)
 }
 
 #[tauri::command]
@@ -673,11 +588,7 @@ pub fn mapping_suggest(prefix: String, selectors: Vec<String>) -> Res<Vec<MapEnt
 /// Open inbox entries (metadata and proposals, never values).
 #[tauri::command]
 pub async fn inbox_list(core: Ctx<'_>, source: Option<String>) -> Res<Vec<InboxEntry>> {
-    core.client_for(source.as_deref())
-        .await?
-        .inbox_list()
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.inbox_list().await.map_err(err)
 }
 
 /// The host inventory of ssh_exec (ADR 0038): destinations, host key fingerprints, remembered
@@ -687,21 +598,13 @@ pub async fn hosts_list(
     core: Ctx<'_>,
     source: Option<String>,
 ) -> Res<Vec<sesa_client::proto::HostInfo>> {
-    core.client_for(source.as_deref())
-        .await?
-        .hosts_list(None)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.hosts_list(None).await.map_err(err)
 }
 
 /// Removes a host from the inventory (the next ssh_exec to it is a first contact again).
 #[tauri::command]
 pub async fn host_forget(core: Ctx<'_>, host: String, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .host_forget(host)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.host_forget(host).await.map_err(err)
 }
 
 /// Re-scans a host and returns the stored and the offered host keys (nothing is changed).
@@ -711,11 +614,7 @@ pub async fn host_rekey_preview(
     host: String,
     source: Option<String>,
 ) -> Res<sesa_client::proto::RekeyPreview> {
-    core.client_for(source.as_deref())
-        .await?
-        .host_rekey_preview(host)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.host_rekey_preview(host).await.map_err(err)
 }
 
 /// Replaces the stored host keys by the offered ones; `confirmed` are the fingerprints the user saw.
@@ -726,11 +625,7 @@ pub async fn host_rekey(
     confirmed: Vec<String>,
     source: Option<String>,
 ) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .host_rekey(host, confirmed)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.host_rekey(host, confirmed).await.map_err(err)
 }
 
 /// Collects the system facts of a host again with a read-only ssh run from THIS computer (the
@@ -738,9 +633,7 @@ pub async fn host_rekey(
 #[tauri::command]
 pub async fn host_probe(core: Ctx<'_>, host: String) -> Res<()> {
     let c = core.client()?;
-    sesa_client::ssh_exec::probe_host(&c, &host)
-        .await
-        .map_err(|e| e.to_string())
+    sesa_client::ssh_exec::probe_host(&c, &host).await.map_err(|e| e.to_string())
 }
 
 /// Folders, organizations and writable collections per unlocked account (picker data).
@@ -750,11 +643,7 @@ pub async fn placement_options(
     account: Option<AccountId>,
     source: Option<String>,
 ) -> Res<Vec<AccountPlacements>> {
-    core.client_for(source.as_deref())
-        .await?
-        .placement_options(account)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.placement_options(account).await.map_err(err)
 }
 
 /// Result of `inbox_place`.
@@ -781,22 +670,13 @@ pub async fn inbox_place(
         .inbox_place_notes(secret_id, placement)
         .await
         .map_err(err)?;
-    Ok(PlacedItem {
-        account,
-        item_id,
-        item_name,
-        notes,
-    })
+    Ok(PlacedItem { account, item_id, item_name, notes })
 }
 
 /// Discards an inbox entry: deletes the staged value permanently and revokes its grants.
 #[tauri::command]
 pub async fn inbox_discard(core: Ctx<'_>, secret_id: SecretId, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .inbox_discard(secret_id)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.inbox_discard(secret_id).await.map_err(err)
 }
 
 /// Starts `sesad --foreground` detached (from `~/bin` or `PATH`).
@@ -808,17 +688,12 @@ pub fn start_sesad() -> Res<()> {
 pub fn spawn_sesad() -> Res<()> {
     let exe = locate_sesad().ok_or("sesad not found next to sesa-gui, in ~/bin or in PATH")?;
     let mut cmd = Command::new(exe);
-    cmd.arg("--foreground")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+    cmd.arg("--foreground").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     #[cfg(windows)]
     sesa_client::sys::detach_child(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("cannot start sesad: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| format!("cannot start sesad: {e}"))?;
     // Reap it if it exits while the GUI runs; it keeps running if the GUI quits.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -909,17 +784,10 @@ pub struct DaemonVersionStatus {
 pub fn daemon_version_status(core: Ctx) -> DaemonVersionStatus {
     let gui_version = sesa_core::version::current();
     let (daemon_version, mismatch) = match core.client() {
-        Ok(c) => (
-            c.daemon_version().map(str::to_owned),
-            c.version_warning().is_some(),
-        ),
+        Ok(c) => (c.daemon_version().map(str::to_owned), c.version_warning().is_some()),
         Err(_) => (None, false),
     };
-    DaemonVersionStatus {
-        daemon_version,
-        gui_version,
-        mismatch,
-    }
+    DaemonVersionStatus { daemon_version, gui_version, mismatch }
 }
 
 /// Stops the daemon gracefully (accounts are locked) and starts the installed version. The
@@ -936,10 +804,7 @@ pub async fn restart_daemon(core: Ctx<'_>) -> Res<()> {
             return Err("sesad did not stop in time".into());
         }
     }
-    sesa_client::daemon::start(&core.paths)
-        .await
-        .map(|_| ())
-        .map_err(err)
+    sesa_client::daemon::start(&core.paths).await.map(|_| ()).map_err(err)
 }
 
 // ---- Remote hosts (R1b): thin wrappers over `sesa remote ...` ----
@@ -1031,30 +896,17 @@ async fn set_up_link(core: &Core, dry_run: Vec<String>) -> Res<Option<String>> {
         return Ok(None);
     };
     let c = core.client()?;
-    let existed = c
-        .remote_links()
+    let existed = c.remote_links().await.map_err(err)?.iter().any(|x| x.name == l.name);
+    c.remote_link_set(&l.name, &l.host, l.ssh_config.as_deref(), &l.bin_dir, &l.forward_dir)
         .await
-        .map_err(err)?
-        .iter()
-        .any(|x| x.name == l.name);
-    c.remote_link_set(
-        &l.name,
-        &l.host,
-        l.ssh_config.as_deref(),
-        &l.bin_dir,
-        &l.forward_dir,
-    )
-    .await
-    .map_err(err)?;
+        .map_err(err)?;
     Ok((!existed).then_some(l.name))
 }
 
 #[tauri::command]
 pub async fn remote_upgrade(core: Ctx<'_>, name: String) -> Res<()> {
     crate::remotes::add_args(&name, None, &[])?;
-    sesa_remote(&core, vec!["upgrade".into(), name, "--yes".into()])
-        .await
-        .map(|_| ())
+    sesa_remote(&core, vec!["upgrade".into(), name, "--yes".into()]).await.map(|_| ())
 }
 
 #[tauri::command]
@@ -1077,16 +929,10 @@ pub async fn remote_remove(core: Ctx<'_>, name: String, uninstall: bool) -> Res<
             "the remote was removed, but revoking its relay failed ({e}): remove it on the Agents page"
         )
     };
-    match core
-        .client()
-        .map_err(|e| failed(&e))?
-        .remove_agent(id)
-        .await
-    {
+    match core.client().map_err(|e| failed(&e))?.remove_agent(id).await {
         Ok(())
         | Err(sesa_client::Error::Server {
-            code: sesa_client::proto::ErrorCode::NotFound,
-            ..
+            code: sesa_client::proto::ErrorCode::NotFound, ..
         }) => Ok(()),
         Err(e) => Err(failed(&e)),
     }

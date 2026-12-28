@@ -30,13 +30,9 @@ fn signer(k: &SigningKey, inode: u64) -> impl Fn(&[u8]) -> String {
 }
 
 async fn pair_key(h: &H, ap: &mut Client, name: &str, k: &SigningKey) -> AgentId {
-    let (mut p, _) = Client::connect(
-        h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: name.into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(h.daemon.socket_path(), ClientAuth::Pairing { display_name: name.into() })
+            .await;
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
             display_name: name.into(),
@@ -50,8 +46,7 @@ async fn pair_key(h: &H, ap: &mut Client, name: &str, k: &SigningKey) -> AgentId
     else {
         panic!("pair_start")
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { agent_id, token } = p.call(Request::PairWait { request_id }).await
     else {
         panic!("pair_wait")
@@ -103,13 +98,7 @@ async fn wrong_key_and_unknown_agent_rejected() {
     let mut ap = h.approver().await;
     let id = pair_key(&h, &mut ap, "keyed", &key(1)).await;
     let wrong = connect_key(&h, id, &signer(&key(2), inode(&h))).await;
-    assert!(matches!(
-        wrong,
-        HelloReply::Rejected {
-            code: ErrorCode::Unauthorized,
-            ..
-        }
-    ));
+    assert!(matches!(wrong, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }));
     // wrong socket binding
     let bad_ino = connect_key(&h, id, &signer(&key(1), inode(&h) + 1)).await;
     assert!(matches!(bad_ino, HelloReply::Rejected { .. }));
@@ -144,13 +133,7 @@ async fn replayed_signature_rejected() {
     assert!(matches!(first, HelloReply::Accepted(_)));
     let old = captured.lock().unwrap().clone();
     let replay = connect_key(&h, id, &|_: &[u8]| old.clone()).await;
-    assert!(matches!(
-        replay,
-        HelloReply::Rejected {
-            code: ErrorCode::Unauthorized,
-            ..
-        }
-    ));
+    assert!(matches!(replay, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }));
 }
 
 #[tokio::test]
@@ -161,37 +144,20 @@ async fn v1_clients_and_key_needs_v2() {
     let (_c1, reply) = Client::connect_with(
         h.daemon.socket_path(),
         1,
-        ClientAuth::AgentToken {
-            token: SecretValue::new(token),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new(token) },
         None,
     )
     .await;
-    assert!(matches!(
-        reply,
-        HelloReply::Accepted(ServerHello { version: 1, .. })
-    ));
+    assert!(matches!(reply, HelloReply::Accepted(ServerHello { version: 1, .. })));
     let id = pair_key(&h, &mut ap, "keyed", &key(4)).await;
-    let (_c2, reply) = Client::connect_with(
-        h.daemon.socket_path(),
-        1,
-        ClientAuth::Ed25519 { agent_id: id },
-        None,
-    )
-    .await;
-    assert!(matches!(
-        reply,
-        HelloReply::Rejected {
-            code: ErrorCode::VersionMismatch,
-            ..
-        }
-    ));
+    let (_c2, reply) =
+        Client::connect_with(h.daemon.socket_path(), 1, ClientAuth::Ed25519 { agent_id: id }, None)
+            .await;
+    assert!(matches!(reply, HelloReply::Rejected { code: ErrorCode::VersionMismatch, .. }));
     let (_c3, reply) = Client::connect_with(
         h.daemon.socket_path(),
         99,
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
+        ClientAuth::Pairing { display_name: "x".into() },
         None,
     )
     .await;
@@ -201,13 +167,9 @@ async fn v1_clients_and_key_needs_v2() {
 #[tokio::test]
 async fn invalid_public_key_rejected() {
     let h = H::unlocked().await;
-    let (mut p, _) = Client::connect(
-        h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(h.daemon.socket_path(), ClientAuth::Pairing { display_name: "x".into() })
+            .await;
     let r = p
         .call(Request::PairStart {
             display_name: "x".into(),
@@ -218,24 +180,13 @@ async fn invalid_public_key_rejected() {
             relay: None,
         })
         .await;
-    assert!(matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
-    ));
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }));
 }
 
 #[tokio::test]
 async fn session_events_lock_accounts_with_cause() {
     let (src, tx) = ChannelSource::new();
-    let h = H::start_src(
-        BASE_CONFIG,
-        MockFactory::new().unlocked(),
-        Some(Arc::new(src)),
-    )
-    .await;
+    let h = H::start_src(BASE_CONFIG, MockFactory::new().unlocked(), Some(Arc::new(src))).await;
     let mut ap = h.approver().await;
     let status = |h: &H| {
         let e = h.daemon.accounts().all();
@@ -245,15 +196,10 @@ async fn session_events_lock_accounts_with_cause() {
     // not a trigger
     tx.send(SessionEvent::ScreenSaver(false)).unwrap();
     tx.send(SessionEvent::ScreenSaver(true)).unwrap();
-    ap.event_where(|e| matches!(e, Event::LockStateChanged { .. }))
-        .await;
+    ap.event_where(|e| matches!(e, Event::LockStateChanged { .. })).await;
     assert_eq!(status(&h).status().await, BackendStatus::Locked);
     let tail = h.daemon.audit_tail(10);
-    let ev = tail
-        .iter()
-        .rev()
-        .find(|e| e.kind == AuditKind::Locked)
-        .unwrap();
+    let ev = tail.iter().rev().find(|e| e.kind == AuditKind::Locked).unwrap();
     assert!(ev.detail.as_deref().unwrap().contains("cause=screen-lock"));
 }
 
@@ -264,18 +210,9 @@ async fn sleep_event_respects_config() {
     let h = H::start_src(&cfg, MockFactory::new().unlocked(), Some(Arc::new(src))).await;
     tx.send(SessionEvent::PrepareForSleep(true)).unwrap();
     tx.send(SessionEvent::SessionLock).unwrap();
-    eventually(|| {
-        h.daemon
-            .audit_tail(10)
-            .iter()
-            .any(|e| e.kind == AuditKind::Locked)
-    })
-    .await;
+    eventually(|| h.daemon.audit_tail(10).iter().any(|e| e.kind == AuditKind::Locked)).await;
     let tail = h.daemon.audit_tail(10);
-    let locks: Vec<_> = tail
-        .iter()
-        .filter(|e| e.kind == AuditKind::Locked)
-        .collect();
+    let locks: Vec<_> = tail.iter().filter(|e| e.kind == AuditKind::Locked).collect();
     assert_eq!(locks.len(), 1);
     assert!(locks[0].detail.as_deref().unwrap().contains("screen-lock"));
 }

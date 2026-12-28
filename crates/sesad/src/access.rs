@@ -87,12 +87,7 @@ const MAX_CAPTURE_COMMAND: usize = 8192;
 pub(crate) fn clean_renders(r: Vec<String>) -> Vec<String> {
     r.into_iter()
         .map(|n| {
-            n.chars()
-                .filter(|c| !c.is_control())
-                .take(128)
-                .collect::<String>()
-                .trim()
-                .to_owned()
+            n.chars().filter(|c| !c.is_control()).take(128).collect::<String>().trim().to_owned()
         })
         .filter(|n| !n.is_empty())
         .take(16)
@@ -124,15 +119,9 @@ pub struct NewGrant {
 pub(crate) fn check_container_binding(
     c: &sesa_core::container::ContainerBinding,
 ) -> Result<(), String> {
-    for v in [
-        &c.image,
-        &c.image_id,
-        &c.compose_project,
-        &c.compose_service,
-        &c.devcontainer_folder,
-    ]
-    .into_iter()
-    .flatten()
+    for v in [&c.image, &c.image_id, &c.compose_project, &c.compose_service, &c.devcontainer_folder]
+        .into_iter()
+        .flatten()
     {
         if v.len() > 256 || v.chars().any(char::is_control) {
             return Err("invalid container binding".to_owned());
@@ -178,9 +167,7 @@ pub(crate) fn clean_pattern(p: Option<String>) -> Result<Option<String>, Respons
     if let Some(p) = &p
         && (p.len() > MAX_COMMAND_PATTERN || p.contains(['\n', '\r']))
     {
-        return Err(bad(
-            "invalid command pattern (single line, at most 512 bytes)",
-        ));
+        return Err(bad("invalid command pattern (single line, at most 512 bytes)"));
     }
     Ok(p)
 }
@@ -220,13 +207,7 @@ pub(crate) fn check_fields(mapping: &Mapping, summary: &ItemSummary) -> Result<(
 /// The response of an unresolvable item reference (name, `uri:` without a match, unknown
 /// `secret_id`): the trigger of the picker flow (ADR 0019).
 pub(crate) fn is_item_not_found(r: &Response) -> bool {
-    matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
-    )
+    matches!(r, Response::Error { code: ErrorCode::NotFound, .. })
 }
 
 /// Targets (`NAME` or `NAME=selector`) of a picker for a request whose item was not found:
@@ -261,10 +242,7 @@ fn pick_targets_text(mapping: &str, term: &str) -> Option<String> {
 }
 
 pub(crate) fn rejected(code: GrantRejection) -> Response {
-    Response::GrantRejected {
-        code,
-        reason: code.text().to_owned(),
-    }
+    Response::GrantRejected { code, reason: code.text().to_owned() }
 }
 
 pub fn backend_err(e: &BackendError) -> Response {
@@ -283,10 +261,7 @@ pub fn backend_err(e: &BackendError) -> Response {
     let msg = match e {
         BackendError::Ambiguous(c) => format!(
             "ambiguous item reference; candidates: {}",
-            c.iter()
-                .map(|i| format!("{} ({})", i.name, i.id))
-                .collect::<Vec<_>>()
-                .join(", ")
+            c.iter().map(|i| format!("{} ({})", i.name, i.id)).collect::<Vec<_>>().join(", ")
         ),
         other => other.to_string(),
     };
@@ -402,9 +377,7 @@ impl Inner {
                     item: ItemKey::Id(id),
                 }))
             }
-            _ => Ok(UriResolution::Many(
-                hits.into_iter().map(|(a, _, i)| (a, i)).collect(),
-            )),
+            _ => Ok(UriResolution::Many(hits.into_iter().map(|(a, _, i)| (a, i)).collect())),
         }
     }
 
@@ -458,10 +431,7 @@ impl Inner {
                 ErrorCode::Ambiguous,
                 format!(
                     "item {id} exists in several accounts ({}); name the account",
-                    hits.iter()
-                        .map(|a| a.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    hits.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ")
                 ),
             )),
         }
@@ -486,16 +456,12 @@ impl Inner {
         if let Some(i) = &input.instance
             && *i != entry.instance.id
         {
-            return Err(bad(format!(
-                "account `{account}` does not belong to instance `{i}`"
-            )));
+            return Err(bad(format!("account `{account}` does not belong to instance `{i}`")));
         }
         let backend = entry.backend;
         if backend.status().await != BackendStatus::Unlocked {
             return Err(Response::AccessDenied {
-                reason: self
-                    .locked_text(&account, format!("account `{account}` is locked"))
-                    .await,
+                reason: self.locked_text(&account, format!("account `{account}` is locked")).await,
             });
         }
         let mk = |scope: VaultScope| ItemRef {
@@ -586,9 +552,7 @@ impl Inner {
                     }
                 },
                 Some(Err(e)) => return Err(bad(format!("invalid URI reference: {}", e.0))),
-                None => item
-                    .parse()
-                    .map_err(|e| bad(format!("invalid item reference: {e}")))?,
+                None => item.parse().map_err(|e| bad(format!("invalid item reference: {e}")))?,
             },
         };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
@@ -618,15 +582,7 @@ impl Inner {
             created_at: self.clock.now(),
             command: a.command,
         };
-        Ok(Prepared {
-            account,
-            backend,
-            summary,
-            resolved,
-            req,
-            unlocked: true,
-            outside_scope,
-        })
+        Ok(Prepared { account, backend, summary, resolved, req, unlocked: true, outside_scope })
     }
 
     pub async fn access(
@@ -695,19 +651,14 @@ impl Inner {
         let now = self.clock.now();
         let cfg = self.cfg();
         let mut decision =
-            cfg.policy
-                .evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
-        if let Decision::NeedApproval {
-            why: ApprovalReason::LeaseExpired,
-        } = decision
-        {
+            cfg.policy.evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
+        if let Decision::NeedApproval { why: ApprovalReason::LeaseExpired } = decision {
             // Look behind the lapsed lease: if a grant covers the request, renewing is enough;
             // otherwise ask once for the real reason (approval also renews the lease).
             let mut probe = agent.clone();
             sesa_core::policy::renew(&mut probe, now);
             if let d @ Decision::NeedApproval { .. } =
-                cfg.policy
-                    .evaluate(now, p.unlocked, &probe, &grants, &p.req, &p.resolved)
+                cfg.policy.evaluate(now, p.unlocked, &probe, &grants, &p.req, &p.resolved)
             {
                 decision = d;
             }
@@ -717,25 +668,17 @@ impl Inner {
         let mut confirm = None;
         if !dry_run
             && let Decision::Allow { grant_id } = decision
-            && let Some(ci) = self
-                .confirm_needed(&p.backend, p.summary.id, grant_id)
-                .await
+            && let Some(ci) = self.confirm_needed(&p.backend, p.summary.id, grant_id).await
         {
             confirm = Some(ci);
-            decision = Decision::NeedApproval {
-                why: ApprovalReason::ConfirmUse,
-            };
+            decision = Decision::NeedApproval { why: ApprovalReason::ConfirmUse };
         }
         // The first contact with an ssh host always needs a fresh approval (ADR 0038, X2).
         if !dry_run
             && matches!(decision, Decision::Allow { .. })
-            && self
-                .ssh
-                .first_contact_pending(agent_id, p.req.command.as_deref())
+            && self.ssh.first_contact_pending(agent_id, p.req.command.as_deref())
         {
-            decision = Decision::NeedApproval {
-                why: ApprovalReason::CommandNotCovered,
-            };
+            decision = Decision::NeedApproval { why: ApprovalReason::CommandNotCovered };
         }
         match decision {
             Decision::Allow { grant_id } => {
@@ -760,15 +703,12 @@ impl Inner {
             Decision::Deny { why } => {
                 drop(op);
                 self.audit_denied(agent_id, caller, Some(&p.summary.name), deny_text(why));
-                Response::AccessDenied {
-                    reason: deny_text(why).to_owned(),
-                }
+                Response::AccessDenied { reason: deny_text(why).to_owned() }
             }
             Decision::NeedApproval { why } => {
                 drop(op);
-                let item_hosts = self
-                    .item_hosts(&p.account, p.summary.id, p.req.command.as_deref())
-                    .await;
+                let item_hosts =
+                    self.item_hosts(&p.account, p.summary.id, p.req.command.as_deref()).await;
                 let ctx = AccessCtx {
                     account: p.account,
                     item_id: p.summary.id,
@@ -823,10 +763,7 @@ impl Inner {
         };
         let now = self.clock.now();
         let in_project = agent.project.as_ref().is_none_or(|p| {
-            caller
-                .cwd
-                .as_ref()
-                .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+            caller.cwd.as_ref().is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
         });
         // A first contact with an ssh host is never covered by a grant (ADR 0038, X2).
         let first_contact = self.ssh.first_contact_pending(agent_id, Some(&a.command));
@@ -854,10 +791,8 @@ impl Inner {
                 ev.agent_id = Some(agent_id);
                 ev.grant_id = Some(g.id);
                 ev.caller = Some(caller.summary());
-                ev.detail = Some(format!(
-                    "capture_command (exec grant) captures={}",
-                    a.captures.len()
-                ));
+                ev.detail =
+                    Some(format!("capture_command (exec grant) captures={}", a.captures.len()));
                 self.audit.record(ev);
                 return Response::Ok;
             }
@@ -927,11 +862,7 @@ impl Inner {
             agent_id,
             item: grant.item.item_ref.clone().into(),
             mapping: grant.mapping.clone(),
-            reason: if a.reason.trim().is_empty() {
-                grant.reason.clone()
-            } else {
-                a.reason
-            },
+            reason: if a.reason.trim().is_empty() { grant.reason.clone() } else { a.reason },
             mode: a.mode,
             caller: caller.clone(),
             created_at: now,
@@ -945,11 +876,7 @@ impl Inner {
             Some(&grant),
             &req,
         );
-        if decision
-            == (HandleDecision::NeedApproval {
-                why: ApprovalReason::LeaseExpired,
-            })
-        {
+        if decision == (HandleDecision::NeedApproval { why: ApprovalReason::LeaseExpired }) {
             // Look behind the lapsed lease: a terminal state or another gap is reported as it is.
             let mut probe = agent.clone();
             sesa_core::policy::renew(&mut probe, now);
@@ -975,9 +902,7 @@ impl Inner {
             HandleDecision::Deny { why } => {
                 drop(op);
                 self.audit_denied(agent_id, caller, Some(&item_name), deny_text(why));
-                Response::AccessDenied {
-                    reason: deny_text(why).to_owned(),
-                }
+                Response::AccessDenied { reason: deny_text(why).to_owned() }
             }
             HandleDecision::Allow | HandleDecision::NeedApproval { .. } => {
                 let Some(entry) = entry else {
@@ -1005,19 +930,14 @@ impl Inner {
                     && let Some(ci) = self.confirm_needed(&entry.backend, summary.id, gid).await
                 {
                     confirm = Some(ci);
-                    decision = HandleDecision::NeedApproval {
-                        why: ApprovalReason::ConfirmUse,
-                    };
+                    decision = HandleDecision::NeedApproval { why: ApprovalReason::ConfirmUse };
                 }
                 if !dry_run
                     && decision == HandleDecision::Allow
-                    && self
-                        .ssh
-                        .first_contact_pending(agent_id, req.command.as_deref())
+                    && self.ssh.first_contact_pending(agent_id, req.command.as_deref())
                 {
-                    decision = HandleDecision::NeedApproval {
-                        why: ApprovalReason::CommandNotCovered,
-                    };
+                    decision =
+                        HandleDecision::NeedApproval { why: ApprovalReason::CommandNotCovered };
                 }
                 match decision {
                     HandleDecision::Allow if dry_run => {
@@ -1098,11 +1018,10 @@ impl Inner {
                 )));
             }
         };
-        if targets.iter().any(|t| {
-            t.selector
-                .as_ref()
-                .is_some_and(FieldSelector::touches_agent_field)
-        }) {
+        if targets
+            .iter()
+            .any(|t| t.selector.as_ref().is_some_and(FieldSelector::touches_agent_field))
+        {
             return Err(Response::AccessDenied {
                 reason: deny_text(DenyReason::ForbiddenField).to_owned(),
             });
@@ -1118,18 +1037,12 @@ impl Inner {
             })
             .filter(|h| !h.is_empty());
         let cfg = self.cfg();
-        let deny = |why: DenyReason| Response::AccessDenied {
-            reason: deny_text(why).to_owned(),
-        };
+        let deny = |why: DenyReason| Response::AccessDenied { reason: deny_text(why).to_owned() };
         if mode == AccessMode::Reveal && !cfg.policy.allow_reveal {
             return Err(deny(DenyReason::RevealDisabled));
         }
         if mode == AccessMode::Reveal
-            && targets.iter().any(|t| {
-                t.selector
-                    .as_ref()
-                    .is_some_and(FieldSelector::is_attachment)
-            })
+            && targets.iter().any(|t| t.selector.as_ref().is_some_and(FieldSelector::is_attachment))
         {
             return Err(deny(DenyReason::AttachmentReveal));
         }
@@ -1192,12 +1105,7 @@ impl Inner {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
         };
         let clean = |t: &str, n: usize| -> String {
-            t.chars()
-                .filter(|c| !c.is_control())
-                .take(n)
-                .collect::<String>()
-                .trim()
-                .to_owned()
+            t.chars().filter(|c| !c.is_control()).take(n).collect::<String>().trim().to_owned()
         };
         // A name or host is a useful search; an id is not.
         let hint = match &uri {
@@ -1251,13 +1159,12 @@ impl Inner {
                 candidates.len()
             ));
         }
-        let (targets, hint) = match self
-            .itemless_checks(agent_id, caller, &a.mapping, None, a.mode, &a.reason)
-            .await
-        {
-            Ok(t) => t,
-            Err(r) => return r,
-        };
+        let (targets, hint) =
+            match self.itemless_checks(agent_id, caller, &a.mapping, None, a.mode, &a.reason).await
+            {
+                Ok(t) => t,
+                Err(r) => return r,
+            };
         let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
             return err(ErrorCode::Unauthorized, "agent no longer registered");
         };
@@ -1266,13 +1173,7 @@ impl Inner {
             agent_id,
             targets,
             hint,
-            uri: Some(
-                q.as_str()
-                    .chars()
-                    .filter(|c| !c.is_control())
-                    .take(300)
-                    .collect(),
-            ),
+            uri: Some(q.as_str().chars().filter(|c| !c.is_control()).take(300).collect()),
             candidates,
             reason: a.reason,
             mode: a.mode,
@@ -1303,14 +1204,7 @@ impl Inner {
         a: AccessArgs,
     ) -> Response {
         let (targets, hint) = match self
-            .itemless_checks(
-                agent_id,
-                caller,
-                &a.mapping,
-                a.hint.clone(),
-                a.mode,
-                &a.reason,
-            )
+            .itemless_checks(agent_id, caller, &a.mapping, a.hint.clone(), a.mode, &a.reason)
             .await
         {
             Ok(t) => t,
@@ -1433,10 +1327,7 @@ impl Inner {
         let grant = Grant {
             id: GrantId::new(),
             agent_id: agent.id,
-            item: ResolvedItem {
-                item_ref: resolved,
-                display_name: summary.name.clone(),
-            },
+            item: ResolvedItem { item_ref: resolved, display_name: summary.name.clone() },
             mapping,
             reason,
             granted_at: now,
@@ -1469,13 +1360,8 @@ impl Inner {
         ev.item = Some(summary.name);
         ev.detail = Some(format!("created by approver; fields={}", grant.mapping));
         self.audit.record(ev);
-        let _ = self.events.send(Event::GrantChanged {
-            grant_id: grant.id,
-            status: grant.status,
-        });
-        Response::GrantCreated {
-            grant: Box::new(grant),
-        }
+        let _ = self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
+        Response::GrantCreated { grant: Box::new(grant) }
     }
 
     pub(crate) fn audit_denied(
@@ -1521,9 +1407,7 @@ impl Inner {
             Some(g) => match self.store.grant(g) {
                 Ok(Some(gr)) if crate::store::is_live(&gr, self.clock.now()) => (g, gr.mapping),
                 _ => {
-                    return Response::AccessDenied {
-                        reason: "grant is no longer valid".into(),
-                    };
+                    return Response::AccessDenied { reason: "grant is no longer valid".into() };
                 }
             },
             None if ctx.grant.is_some() => {
@@ -1649,11 +1533,8 @@ impl Inner {
         }
         let mut seen = std::collections::HashSet::new();
         wanted.retain(|(t, _)| seen.insert(t.clone()));
-        let text_sels: Vec<FieldSelector> = wanted
-            .iter()
-            .filter(|(_, s)| !s.is_attachment())
-            .map(|(_, s)| s.clone())
-            .collect();
+        let text_sels: Vec<FieldSelector> =
+            wanted.iter().filter(|(_, s)| !s.is_attachment()).map(|(_, s)| s.clone()).collect();
         let mut text_values = if text_sels.is_empty() {
             Vec::new()
         } else {
@@ -1668,10 +1549,7 @@ impl Inner {
             }
         };
         if text_values.len() != text_sels.len() {
-            return err(
-                ErrorCode::Internal,
-                "backend returned an unexpected number of fields",
-            );
+            return err(ErrorCode::Internal, "backend returned an unexpected number of fields");
         }
         text_values.reverse();
         let max_bytes = self.cfg().limits.attachment_max_bytes;
@@ -1712,17 +1590,10 @@ impl Inner {
         };
         let now = self.clock.now();
         sesa_core::policy::apply_access(&mut agent, &mut grant, now);
-        if let Err(e) = self
-            .store
-            .put_agent(&agent)
-            .and_then(|()| self.store.put_grant(&grant))
-        {
+        if let Err(e) = self.store.put_agent(&agent).and_then(|()| self.store.put_grant(&grant)) {
             return crate::store_err(&e);
         }
-        self.lease_logged
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&agent.id);
+        self.lease_logged.lock().unwrap_or_else(|e| e.into_inner()).remove(&agent.id);
         let mut ev = self.ev(AuditKind::AccessAllowed);
         ev.agent_id = Some(agent.id);
         ev.grant_id = Some(grant.id);
@@ -1730,19 +1601,14 @@ impl Inner {
         ev.caller = Some(caller.summary());
         ev.detail = Some(format!(
             "targets={} mode={} files={}",
-            out.iter()
-                .map(|(t, _)| t.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
+            out.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(","),
             via.label(),
             binary.len()
         ));
         self.audit.record(ev);
         if grant.status == GrantStatus::Consumed {
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: grant.id,
-                status: grant.status,
-            });
+            let _ =
+                self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
         }
         Response::AccessGranted {
             grant_id: grant.id,
@@ -1774,9 +1640,7 @@ impl Inner {
         let mut ev = self.ev(AuditKind::LeaseRenewed);
         ev.agent_id = Some(agent_id);
         self.audit.record(ev);
-        Response::Renewed {
-            lease_expires_at: agent.lease_expires_at,
-        }
+        Response::Renewed { lease_expires_at: agent.lease_expires_at }
     }
 
     /// Revokes a grant. `source` is `approver`, `vault`, `agent_removed`, ...
@@ -1802,10 +1666,8 @@ impl Inner {
         ev.item = Some(g.item.display_name.clone());
         ev.detail = Some(format!("source={source}"));
         self.audit.record(ev);
-        let _ = self.events.send(Event::GrantChanged {
-            grant_id: id,
-            status: GrantStatus::Revoked,
-        });
+        let _ =
+            self.events.send(Event::GrantChanged { grant_id: id, status: GrantStatus::Revoked });
         true
     }
 
@@ -1869,10 +1731,7 @@ impl Inner {
         match g.status {
             GrantStatus::Active | GrantStatus::Expired => {}
             s => {
-                return err(
-                    ErrorCode::Conflict,
-                    format!("grant is {s} and cannot be edited"),
-                );
+                return err(ErrorCode::Conflict, format!("grant is {s} and cannot be edited"));
             }
         }
         let mut changed: Vec<&str> = Vec::new();
@@ -1886,8 +1745,7 @@ impl Inner {
             if entry.backend.status().await != BackendStatus::Unlocked {
                 return err(
                     ErrorCode::Locked,
-                    self.locked_text(&g.item.item_ref.account, "account is locked")
-                        .await,
+                    self.locked_text(&g.item.item_ref.account, "account is locked").await,
                 );
             }
             let summary = match entry.backend.resolve(&g.item.item_ref).await {
@@ -1918,12 +1776,7 @@ impl Inner {
                 changed.push("mapping");
             }
         }
-        let workload = self
-            .store
-            .agent(g.agent_id)
-            .ok()
-            .flatten()
-            .is_some_and(|a| is_workload(&a));
+        let workload = self.store.agent(g.agent_id).ok().flatten().is_some_and(|a| is_workload(&a));
         if let Some(d) = ch.expires {
             if let Err(e) = cfg.policy.check_duration(d) {
                 return bad(e.to_string());
@@ -2024,11 +1877,7 @@ impl Inner {
         // Bound to a shared relay host (ADR 0018): the whole validity must stay within the limit.
         if !workload
             && (changed.contains(&"expires") || changed.contains(&"host"))
-            && let Some(h) = g
-                .bindings
-                .host
-                .as_deref()
-                .filter(|h| *h != sesa_core::model::HOST_ANY)
+            && let Some(h) = g.bindings.host.as_deref().filter(|h| *h != sesa_core::model::HOST_ANY)
             && let Some(max) = self.shared_limit_for_host(h, Some(g.agent_id))
         {
             // A new validity counts from now (the duration limit is measured from the grant).
@@ -2075,10 +1924,7 @@ impl Inner {
         ev.item = Some(g.item.display_name.clone());
         ev.detail = Some(format!("changed={}", changed.join(",")));
         self.audit.record(ev);
-        let _ = self.events.send(Event::GrantChanged {
-            grant_id: g.id,
-            status: g.status,
-        });
+        let _ = self.events.send(Event::GrantChanged { grant_id: g.id, status: g.status });
         Response::GrantUpdated { grant: Box::new(g) }
     }
 }

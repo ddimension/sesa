@@ -107,10 +107,9 @@ fn next_attempt(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     match (t - now).num_seconds() {
         s if s <= 0 => "next attempt now".to_owned(),
         // Rounded up: a countdown of 2 min 59 s reads "3 min".
-        s if s >= 60 => format!(
-            "next attempt in {}",
-            duration_label(s.unsigned_abs().div_ceil(60) * 60)
-        ),
+        s if s >= 60 => {
+            format!("next attempt in {}", duration_label(s.unsigned_abs().div_ceil(60) * 60))
+        }
         s => format!("next attempt in {s} s"),
     }
 }
@@ -121,24 +120,12 @@ pub fn render(r: &StatusReport) -> String {
     let mut o = String::new();
     let d = &r.daemon;
     let _ = writeln!(o, "Daemon");
-    let _ = writeln!(
-        o,
-        "  version      {} (protocol {})",
-        d.version, d.protocol_version
-    );
-    let _ = writeln!(
-        o,
-        "  started      {} (up {})",
-        ts(d.started_at),
-        duration_label(d.uptime_secs)
-    );
+    let _ = writeln!(o, "  version      {} (protocol {})", d.version, d.protocol_version);
+    let _ =
+        writeln!(o, "  started      {} (up {})", ts(d.started_at), duration_label(d.uptime_secs));
     let _ = writeln!(o, "  pid          {}", d.pid);
     let _ = writeln!(o, "  socket       {}", d.socket);
-    let _ = writeln!(
-        o,
-        "  config       {}",
-        d.config_path.as_deref().unwrap_or("(none)")
-    );
+    let _ = writeln!(o, "  config       {}", d.config_path.as_deref().unwrap_or("(none)"));
     let _ = writeln!(o, "  desktop id   {}", d.desktop_id);
 
     let _ = writeln!(o, "\nApprover");
@@ -215,12 +202,7 @@ pub fn render(r: &StatusReport) -> String {
             clean(&a.auth),
             state,
             ago(a.last_sync, now),
-            live_label(
-                a.notifications,
-                a.notifications_reason,
-                a.next_retry_at,
-                now,
-            ),
+            live_label(a.notifications, a.notifications_reason, a.next_retry_at, now),
         ]);
     }
     o.push_str(&indent(&table(&rows)));
@@ -289,11 +271,7 @@ pub fn render(r: &StatusReport) -> String {
         }
     }
 
-    for a in r
-        .accounts
-        .iter()
-        .filter(|a| a.status == BackendStatus::Unlocked)
-    {
+    for a in r.accounts.iter().filter(|a| a.status == BackendStatus::Unlocked) {
         let mode = match a.sync_mode {
             sesa_client::SyncMode::Live => "live updates".to_owned(),
             sesa_client::SyncMode::Polling => format!(
@@ -305,9 +283,7 @@ pub fn render(r: &StatusReport) -> String {
                     _ => String::new(),
                 },
                 sesa_core::duration::format_secs(a.poll_interval_secs.unwrap_or(0)),
-                a.next_retry_at
-                    .map(|t| format!(", {}", next_attempt(t, now)))
-                    .unwrap_or_default()
+                a.next_retry_at.map(|t| format!(", {}", next_attempt(t, now))).unwrap_or_default()
             ),
             sesa_client::SyncMode::Off => "no sync".to_owned(),
         };
@@ -357,15 +333,11 @@ pub fn render(r: &StatusReport) -> String {
 
     let _ = writeln!(o, "\nActive agents");
     if r.agents.is_empty() {
-        let _ = writeln!(
-            o,
-            "  none (no open connection, no access in the last 15 min)"
-        );
+        let _ = writeln!(o, "  none (no open connection, no access in the last 15 min)");
     } else {
         let with_container = r.agents.iter().any(|a| a.container.is_some());
-        let mut head: Vec<String> = ["AGENT", "OPEN", "LAST ACCESS", "LEASE", "GRANTS"]
-            .map(String::from)
-            .into();
+        let mut head: Vec<String> =
+            ["AGENT", "OPEN", "LAST ACCESS", "LEASE", "GRANTS"].map(String::from).into();
         if with_container {
             head.push("CONTAINER".into());
         }
@@ -391,12 +363,7 @@ pub fn render(r: &StatusReport) -> String {
     }
 
     let c = &r.counters;
-    let _ = writeln!(
-        o,
-        "\nCounters (last {}, since {})",
-        c.window.as_str(),
-        ts(c.since)
-    );
+    let _ = writeln!(o, "\nCounters (last {}, since {})", c.window.as_str(), ts(c.since));
     let dl = &c.deliveries;
     let _ = writeln!(
         o,
@@ -422,16 +389,8 @@ pub fn render(r: &StatusReport) -> String {
     let _ = writeln!(
         o,
         "  ssh-agent    {} ({}), {} identities, {}",
-        if e.ssh_agent.enabled {
-            "enabled"
-        } else {
-            "disabled"
-        },
-        if e.ssh_agent.running {
-            "running"
-        } else {
-            "not running"
-        },
+        if e.ssh_agent.enabled { "enabled" } else { "disabled" },
+        if e.ssh_agent.running { "running" } else { "not running" },
         e.ssh_agent.identities,
         e.ssh_agent.socket
     );
@@ -453,11 +412,7 @@ pub fn render(r: &StatusReport) -> String {
         "  credential helpers  {} docker entries, {} git entries",
         e.docker_entries, e.git_entries
     );
-    let _ = writeln!(
-        o,
-        "  pending approvals {}, inbox {}",
-        e.pending_approvals, e.inbox
-    );
+    let _ = writeln!(o, "  pending approvals {}, inbox {}", e.pending_approvals, e.inbox);
     o
 }
 
@@ -630,14 +585,8 @@ mod tests {
             counters: CountersReport {
                 window: StatusWindow::Day,
                 since: t(0),
-                deliveries: DeliveryCounts {
-                    run: 5,
-                    ..Default::default()
-                },
-                problems: ProblemCounts {
-                    denied: 2,
-                    ..Default::default()
-                },
+                deliveries: DeliveryCounts { run: 5, ..Default::default() },
+                problems: ProblemCounts { denied: 2, ..Default::default() },
             },
             endpoints: EndpointsReport {
                 ssh_agent: SshEndpointReport {
@@ -810,10 +759,7 @@ mod tests {
         let label = |state, reason, next| live_label(state, reason, next, now);
         assert_eq!(label(State::Connected, None, None), "connected");
         assert_eq!(label(State::Off, Some(Reason::Locked), None), "off: locked");
-        assert_eq!(
-            label(State::Off, Some(Reason::SessionExpired), None),
-            "off: session expired"
-        );
+        assert_eq!(label(State::Off, Some(Reason::SessionExpired), None), "off: session expired");
         assert_eq!(
             label(State::Reconnecting, None, due(179)),
             "reconnecting, next attempt in 3 min"
@@ -834,15 +780,8 @@ mod tests {
     #[test]
     fn json_field_names_are_stable() {
         let v = serde_json::to_value(fixture()).unwrap();
-        for k in [
-            "generated_at",
-            "daemon",
-            "accounts",
-            "relays",
-            "agents",
-            "counters",
-            "endpoints",
-        ] {
+        for k in ["generated_at", "daemon", "accounts", "relays", "agents", "counters", "endpoints"]
+        {
             assert!(v.get(k).is_some(), "missing {k}");
         }
         assert_eq!(v["counters"]["window"], "24h");

@@ -66,10 +66,7 @@ impl Env {
         if let Some(v) = version {
             opts.version = v.to_owned();
         }
-        Self {
-            daemon: Daemon::start(opts).await.unwrap(),
-            dir,
-        }
+        Self { daemon: Daemon::start(opts).await.unwrap(), dir }
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
@@ -83,9 +80,7 @@ impl Env {
 
     async fn out(&self, args: &[&str]) -> Output {
         let mut c = self.cmd(args);
-        tokio::task::spawn_blocking(move || c.output().unwrap())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
     }
 
     fn token(&self) -> PathBuf {
@@ -149,23 +144,12 @@ fn text(b: &[u8]) -> String {
 async fn pair_with_key_by_default_and_use_via_agent() {
     use std::os::unix::fs::PermissionsExt;
     let env = Env::start().await;
-    let mut pair: Child = env
-        .cmd(&["pair", "--name", "keyed"])
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut pair: Child =
+        env.cmd(&["pair", "--name", "keyed"]).stderr(Stdio::null()).spawn().unwrap();
     env.approve_next(&["--renew", "1h"]).await;
-    assert!(
-        tokio::task::spawn_blocking(move || pair.wait().unwrap())
-            .await
-            .unwrap()
-            .success()
-    );
+    assert!(tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap().success());
     let key = env.dir.path().join("config/sesa/agents/keyed.key");
-    assert_eq!(
-        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!env.dir.path().join("config/sesa/token").exists());
     // pairing again with the same name refuses to overwrite the key
     let o = env.out(&["pair", "--name", "keyed"]).await;
@@ -173,15 +157,11 @@ async fn pair_with_key_by_default_and_use_via_agent() {
     // no bearer token exists for this agent: use the key via --agent, --key-file and SESA_AGENT
     let o = env.out(&["my-grants", "--agent", "keyed"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    let o = env
-        .out(&["my-grants", "--key-file", key.to_str().unwrap()])
-        .await;
+    let o = env.out(&["my-grants", "--key-file", key.to_str().unwrap()]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let mut c = env.cmd(&["my-grants"]);
     c.env("SESA_AGENT", "keyed");
-    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = env.out(&["my-grants", "--agent", "nobody"]).await;
     assert!(!o.status.success());
@@ -200,15 +180,10 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
         .spawn()
         .unwrap();
     env.approve_next(&["--renew", "1h"]).await;
-    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap())
-        .await
-        .unwrap();
+    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap();
     assert!(st.success());
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(&token).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&token).unwrap().permissions().mode() & 0o777, 0o600);
 
     // run: needs approval, output of the child is masked
     let mut c = env.cmd(&[
@@ -229,9 +204,7 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().unwrap();
     env.approve_next(&["--duration", "1h"]).await;
-    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let (so, se) = (text(&o.stdout), text(&o.stderr));
     assert!(so.contains("value=<concealed by sesa>"), "{so}");
@@ -326,37 +299,19 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
     // The default text output stays the short table.
     let o = env.out(&["status"]).await;
     let short = text(&o.stdout);
-    assert!(
-        short.contains("ACCOUNT") && short.contains("pending requests: 1"),
-        "{short}"
-    );
+    assert!(short.contains("ACCOUNT") && short.contains("pending requests: 1"), "{short}");
     assert!(!short.contains("Daemon"), "{short}");
     // --verbose: sections.
     let o = env.out(&["status", "--verbose"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let long = text(&o.stdout);
-    for s in [
-        "Daemon",
-        "Accounts",
-        "Relays",
-        "Active agents",
-        "Counters (last 24h",
-        "Endpoints",
-    ] {
+    for s in ["Daemon", "Accounts", "Relays", "Active agents", "Counters (last 24h", "Endpoints"] {
         assert!(long.contains(s), "missing {s}: {long}");
     }
     // --json: the full report plus the legacy keys.
     let o = env.out(&["status", "--json", "--window", "7d"]).await;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    for k in [
-        "daemon",
-        "accounts",
-        "relays",
-        "agents",
-        "counters",
-        "endpoints",
-        "generated_at",
-    ] {
+    for k in ["daemon", "accounts", "relays", "agents", "counters", "endpoints", "generated_at"] {
         assert!(v.get(k).is_some(), "missing {k}: {v}");
     }
     assert_eq!(v["pending"], 1);
@@ -371,15 +326,8 @@ async fn pair_approve_run_masks_and_propagates_exit_code() {
     assert!(o.status.success());
 
     // unreachable daemon
-    let mut c = cmd_in(
-        env.dir.path(),
-        None,
-        Some(env.daemon.state_dir()),
-        &["status"],
-    );
-    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
-        .await
-        .unwrap();
+    let mut c = cmd_in(env.dir.path(), None, Some(env.daemon.state_dir()), &["status"]);
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap();
     assert_eq!(o.status.code(), Some(4));
 }
 
@@ -402,32 +350,15 @@ async fn pick_auto_profiles_and_items() {
     // Agent identity without a search scope: nothing, naming the missing scope.
     let o = env.out(&["items", "--token-file", &t]).await;
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("no search scope assigned"),
-        "{}",
-        text(&o.stderr)
-    );
-    let o = env
-        .out(&["pick", "--token-file", &t, "--item", "demo-login", "--auto"])
-        .await;
+    assert!(text(&o.stderr).contains("no search scope assigned"), "{}", text(&o.stderr));
+    let o = env.out(&["pick", "--token-file", &t, "--item", "demo-login", "--auto"]).await;
     assert!(!o.status.success());
     assert!(text(&o.stderr).contains("no search scope assigned"));
-    let o = env
-        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
-        .await;
+    let o = env.out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
 
     let o = env
-        .out(&[
-            "pick",
-            "--token-file",
-            &t,
-            "--item",
-            "demo-login",
-            "--auto",
-            "--prefix",
-            "DB",
-        ])
+        .out(&["pick", "--token-file", &t, "--item", "demo-login", "--auto", "--prefix", "DB"])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let map = text(&o.stdout);
@@ -449,41 +380,21 @@ async fn pick_auto_profiles_and_items() {
         ])
         .await;
     let run = text(&o.stdout);
-    assert!(
-        run.starts_with("sesa run --item vw://home/alice/personal/"),
-        "{run}"
-    );
+    assert!(run.starts_with("sesa run --item vw://home/alice/personal/"), "{run}");
     let o = env
-        .out(&[
-            "pick",
-            "--token-file",
-            &t,
-            "--item",
-            "demo-login",
-            "--auto",
-            "--format",
-            "profile",
-        ])
+        .out(&["pick", "--token-file", &t, "--item", "demo-login", "--auto", "--format", "profile"])
         .await;
     assert!(text(&o.stdout).contains("map = "));
     let o = env.out(&["profile", "list"]).await;
     assert_eq!(text(&o.stdout).trim(), "demo");
     let o = env.out(&["profile", "show", "demo"]).await;
     assert!(text(&o.stdout).contains("item = "));
-    let o = env
-        .out(&["items", "--token-file", &t, "--search", "demo"])
-        .await;
-    assert!(
-        text(&o.stdout).contains("demo-login"),
-        "{}",
-        text(&o.stderr)
-    );
+    let o = env.out(&["items", "--token-file", &t, "--search", "demo"]).await;
+    assert!(text(&o.stdout).contains("demo-login"), "{}", text(&o.stderr));
     for s in secrets::ALL {
         assert!(!text(&o.stdout).contains(s), "leaked a value");
     }
-    let o = env
-        .out(&["pick", "--token-file", &t, "--item", "nope", "--auto"])
-        .await;
+    let o = env.out(&["pick", "--token-file", &t, "--item", "nope", "--auto"]).await;
     assert_eq!(o.status.code(), Some(1));
     let o = env.out(&["profile", "remove", "demo"]).await;
     assert!(o.status.success());
@@ -537,15 +448,9 @@ async fn server_and_account_management_with_fake_vaultwarden() {
     let run = |args: Vec<String>| {
         let h = home.path().to_owned();
         async move {
-            let mut c = cmd_in(
-                &h,
-                None,
-                None,
-                &args.iter().map(String::as_str).collect::<Vec<_>>(),
-            );
-            tokio::task::spawn_blocking(move || c.output().unwrap())
-                .await
-                .unwrap()
+            let mut c =
+                cmd_in(&h, None, None, &args.iter().map(String::as_str).collect::<Vec<_>>());
+            tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
         }
     };
     let cfg_path = home.path().join("config/sesa/config.toml");
@@ -567,13 +472,7 @@ async fn server_and_account_management_with_fake_vaultwarden() {
         "{}",
         text(&o.stderr)
     );
-    let o = run(vec![
-        "server".into(),
-        "add".into(),
-        "--url".into(),
-        plain_url.clone(),
-    ])
-    .await;
+    let o = run(vec!["server".into(), "add".into(), "--url".into(), plain_url.clone()]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stderr).contains("SSO not enabled"));
 
@@ -581,19 +480,10 @@ async fn server_and_account_management_with_fake_vaultwarden() {
     assert_eq!(cfg.instances.len(), 2);
     assert!(cfg.instances[0].sso && !cfg.instances[1].sso);
     use std::os::unix::fs::PermissionsExt;
-    assert_eq!(
-        std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777, 0o600);
 
     // test + list
-    let o = run(vec![
-        "--json".into(),
-        "server".into(),
-        "test".into(),
-        "sso1".into(),
-    ])
-    .await;
+    let o = run(vec!["--json".into(), "server".into(), "test".into(), "sso1".into()]).await;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["probe"]["sso"], true);
     assert_eq!(v["probe"]["version"], "2026.6.0");
@@ -638,24 +528,9 @@ async fn server_and_account_management_with_fake_vaultwarden() {
     );
 
     // removal rules
-    assert!(
-        !run(vec!["server".into(), "remove".into(), "sso1".into()])
-            .await
-            .status
-            .success()
-    );
-    assert!(
-        run(vec!["account".into(), "remove".into(), "bob".into()])
-            .await
-            .status
-            .success()
-    );
-    assert!(
-        run(vec!["server".into(), "remove".into(), "sso1".into()])
-            .await
-            .status
-            .success()
-    );
+    assert!(!run(vec!["server".into(), "remove".into(), "sso1".into()]).await.status.success());
+    assert!(run(vec!["account".into(), "remove".into(), "bob".into()]).await.status.success());
+    assert!(run(vec!["server".into(), "remove".into(), "sso1".into()]).await.status.success());
     assert_eq!(Config::load(&cfg_path).unwrap().instances.len(), 1);
 
     // unreachable server
@@ -702,10 +577,7 @@ impl Mcp {
 
     fn spawn_cmd(c: Command) -> Self {
         let mut c = tokio::process::Command::from(c);
-        c.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = c.spawn().unwrap();
         let stdin = child.stdin.take();
         let (tx, lines) = tokio::sync::mpsc::unbounded_channel();
@@ -738,13 +610,7 @@ impl Mcp {
                 re.lock().unwrap().extend_from_slice(&chunk[..n]);
             }
         });
-        Self {
-            child,
-            stdin,
-            lines,
-            raw_out,
-            raw_err,
-        }
+        Self { child, stdin, lines, raw_out, raw_err }
     }
 
     async fn send(&mut self, v: serde_json::Value) {
@@ -764,11 +630,9 @@ impl Mcp {
     }
 
     async fn call(&mut self, id: u64, tool: &str, args: serde_json::Value) {
-        self.send(
-            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-            "params":{"name":tool,"arguments":args}}),
-        )
-        .await;
+        self.send(serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":tool,"arguments":args}}))
+            .await;
     }
 }
 
@@ -781,12 +645,7 @@ async fn paired(env: &Env) -> String {
         .spawn()
         .unwrap();
     env.approve_next(&["--renew", "1h"]).await;
-    assert!(
-        tokio::task::spawn_blocking(move || pair.wait().unwrap())
-            .await
-            .unwrap()
-            .success()
-    );
+    assert!(tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap().success());
     t
 }
 
@@ -798,22 +657,18 @@ async fn mcp_server_never_leaks_values() {
     let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
 
     // initialize: instructions + server info
-    m.send(
-        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
-    )
-    .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}))
+        .await;
     let r = m.recv().await;
     assert_eq!(r["result"]["serverInfo"]["name"], "sesa");
     assert_eq!(r["result"]["protocolVersion"], "2025-06-18");
     let ins = r["result"]["instructions"].as_str().unwrap();
     assert!(ins.contains("You never receive secret values") && ins.contains("run_with_secrets"));
-    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-        .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
 
     // tools/list: schemas with required reason
-    m.send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
-        .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
     let r = m.recv().await;
     let tools = r["result"]["tools"].as_array().unwrap();
     let names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -834,21 +689,13 @@ async fn mcp_server_never_leaks_values() {
             "list_hosts"
         ]
     );
-    for t in tools.iter().filter(|t| {
-        matches!(
-            t["name"].as_str(),
-            Some("request_access" | "run_with_secrets")
-        )
-    }) {
-        assert!(
-            t["inputSchema"]["required"]
-                .as_array()
-                .unwrap()
-                .contains(&"reason".into())
-        );
+    for t in tools
+        .iter()
+        .filter(|t| matches!(t["name"].as_str(), Some("request_access" | "run_with_secrets")))
+    {
+        assert!(t["inputSchema"]["required"].as_array().unwrap().contains(&"reason".into()));
     }
-    m.send(serde_json::json!({"jsonrpc":"2.0","id":99,"method":"nope"}))
-        .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":99,"method":"nope"})).await;
     assert_eq!(m.recv().await["error"]["code"], -32601);
 
     // run_with_secrets: approved with masked output; value and its base64 never come back
@@ -872,19 +719,10 @@ async fn mcp_server_never_leaks_values() {
     for s in secrets::ALL {
         assert!(!r.to_string().contains(s), "result leaks a value");
     }
-    for v in [
-        format!("{}\n", secrets::PASSWORD),
-        secrets::PASSWORD.to_owned(),
-    ] {
-        assert!(
-            !r.to_string().contains(&b64.encode(&v)),
-            "result leaks base64"
-        );
+    for v in [format!("{}\n", secrets::PASSWORD), secrets::PASSWORD.to_owned()] {
+        assert!(!r.to_string().contains(&b64.encode(&v)), "result leaks base64");
     }
-    assert!(
-        txt.contains("-end"),
-        "token file env must be cleared, rest intact: {txt}"
-    );
+    assert!(txt.contains("-end"), "token file env must be cleared, rest intact: {txt}");
     assert!(!txt.contains(&t));
 
     // list_access shows handles only
@@ -904,13 +742,7 @@ async fn mcp_server_never_leaks_values() {
     )
     .await;
     let r = m.recv().await;
-    assert!(
-        r["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("set"),
-        "{r}"
-    );
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("set"), "{r}");
 
     // exit-code-only + command pattern on another item
     m.call(
@@ -934,12 +766,7 @@ async fn mcp_server_never_leaks_values() {
     assert_eq!(sc["exit_code"], 4, "{r}");
     assert_eq!(sc["output_mode"], "exit-code-only");
     assert!(sc.get("stdout").is_none() && sc.get("stderr").is_none());
-    assert!(
-        !r["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains(secrets::ORG_PASSWORD)
-    );
+    assert!(!r["result"]["content"][0]["text"].as_str().unwrap().contains(secrets::ORG_PASSWORD));
     // matching command: no prompt
     m.call(
         7,
@@ -948,10 +775,7 @@ async fn mcp_server_never_leaks_values() {
         "item":"org-item","mapping":"O=password","reason":"bound","command":"echo again"}),
     )
     .await;
-    assert_eq!(
-        m.recv().await["result"]["structuredContent"]["exit_code"],
-        0
-    );
+    assert_eq!(m.recv().await["result"]["structuredContent"]["exit_code"], 0);
     // not matching: approval needed again and the prompt shows the command; deny it
     m.call(
         8,
@@ -970,9 +794,7 @@ async fn mcp_server_never_leaks_values() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let p = shown.expect("approval needed for a different command");
-    let sesa_client::proto::PendingKind::Access { command, why, .. } = &p.kind else {
-        panic!()
-    };
+    let sesa_client::proto::PendingKind::Access { command, why, .. } = &p.kind else { panic!() };
     assert_eq!(command.as_deref(), Some("cat /etc/hostname"));
     assert_eq!(*why, sesa_core::policy::ApprovalReason::CommandNotCovered);
     let o = env.out(&["decide", &p.id.to_string(), "--deny"]).await;
@@ -991,10 +813,7 @@ async fn mcp_server_never_leaks_values() {
         let text = String::from_utf8_lossy(&bytes).into_owned();
         for s in secrets::ALL.iter().copied().chain([tok.trim()]) {
             assert!(!text.contains(s), "{what} leaks `{s}`");
-            assert!(
-                !text.contains(&b64.encode(s)),
-                "{what} leaks base64 of a value"
-            );
+            assert!(!text.contains(&b64.encode(s)), "{what} leaks base64 of a value");
         }
         assert!(!text.contains(&b64.encode(format!("{}\n", secrets::PASSWORD))));
     }
@@ -1008,14 +827,8 @@ async fn mcp_without_token_tells_the_user_to_pair() {
     m.call(1, "list_access", serde_json::json!({})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true);
-    assert!(
-        r["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("sesa pair --name")
-    );
-    m.call(2, "run_with_secrets", serde_json::json!({"command": ""}))
-        .await;
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("sesa pair --name"));
+    m.call(2, "run_with_secrets", serde_json::json!({"command": ""})).await;
     assert_eq!(m.recv().await["result"]["isError"], true);
     drop(m.stdin.take());
 }
@@ -1027,63 +840,37 @@ async fn search_scope_cli_and_mcp_list_items() {
     let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
 
     // No scope: a clear error, no results.
-    m.call(1, "list_items", serde_json::json!({"query": "demo"}))
-        .await;
+    m.call(1, "list_items", serde_json::json!({"query": "demo"})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true, "{r}");
     let txt = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(txt.contains("no search scope assigned"), "{txt}");
 
     // CLI: add, list, options, remove, clear.
-    let o = env
-        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
-        .await;
+    let o = env.out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = env.out(&["agents", "scope", "list", "mcp-test"]).await;
     let l = text(&o.stdout);
     assert!(l.contains("vault:alice/personal"), "{l}");
     assert!(l.contains("show_uri_hosts: off") && l.contains("restrict_requests: off"));
     let o = env
-        .out(&[
-            "agents",
-            "set",
-            "mcp-test",
-            "--show-uri-hosts",
-            "on",
-            "--restrict-requests",
-            "on",
-        ])
+        .out(&["agents", "set", "mcp-test", "--show-uri-hosts", "on", "--restrict-requests", "on"])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    let l = text(
-        &env.out(&["agents", "scope", "list", "mcp-test"])
-            .await
-            .stdout,
-    );
-    assert!(
-        l.contains("show_uri_hosts: on") && l.contains("restrict_requests: on"),
-        "{l}"
-    );
-    let o = env
-        .out(&["agents", "scope", "add", "mcp-test", "folder:alice/Nope"])
-        .await;
+    let l = text(&env.out(&["agents", "scope", "list", "mcp-test"]).await.stdout);
+    assert!(l.contains("show_uri_hosts: on") && l.contains("restrict_requests: on"), "{l}");
+    let o = env.out(&["agents", "scope", "add", "mcp-test", "folder:alice/Nope"]).await;
     assert!(!o.status.success());
 
     // MCP: metadata only, ref usable in request_access.
-    m.call(2, "list_items", serde_json::json!({"query": "demo"}))
-        .await;
+    m.call(2, "list_items", serde_json::json!({"query": "demo"})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], false, "{r}");
     for s in secrets::ALL {
         assert!(!r.to_string().contains(s), "leaked a value");
     }
-    let items = r["result"]["structuredContent"]["items"]
-        .as_array()
-        .unwrap();
-    let demo = items
-        .iter()
-        .find(|i| i["name"] == "demo-login")
-        .expect("demo-login");
+    let items = r["result"]["structuredContent"]["items"].as_array().unwrap();
+    let demo = items.iter().find(|i| i["name"] == "demo-login").expect("demo-login");
     assert!(demo["path"].as_str().unwrap().contains("Personal vault"));
     let iref = demo["item_ref"].as_str().unwrap().to_owned();
     m.call(
@@ -1106,15 +893,7 @@ async fn search_scope_cli_and_mcp_list_items() {
     let r = m.recv().await;
     assert_ne!(r["result"]["structuredContent"]["status"], "granted", "{r}");
 
-    let o = env
-        .out(&[
-            "agents",
-            "scope",
-            "remove",
-            "mcp-test",
-            "vault:alice/personal",
-        ])
-        .await;
+    let o = env.out(&["agents", "scope", "remove", "mcp-test", "vault:alice/personal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = env.out(&["agents", "scope", "clear", "mcp-test"]).await;
     assert!(o.status.success());
@@ -1149,13 +928,9 @@ async fn search_scope_cli_and_mcp_list_items() {
         panic!()
     };
     assert_eq!(proposed_scope.len(), 1);
-    let o = env
-        .out(&["decide", &pend.id.to_string(), "--approve"])
-        .await;
+    let o = env.out(&["decide", &pend.id.to_string(), "--approve"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    tokio::task::spawn_blocking(move || pair.wait().unwrap())
-        .await
-        .unwrap();
+    tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap();
     let l = text(&env.out(&["agents", "scope", "list", "scoped"]).await.stdout);
     assert!(l.contains("vault:alice/personal"), "{l}");
 }
@@ -1197,12 +972,7 @@ async fn mcp_request_access_is_a_dry_run_that_keeps_once_grants() {
 fn git_repo(parent: &Path, name: &str) -> PathBuf {
     let p = parent.join(name);
     std::fs::create_dir_all(&p).unwrap();
-    let ok = Command::new("git")
-        .args(["init", "-q"])
-        .arg(&p)
-        .status()
-        .unwrap()
-        .success();
+    let ok = Command::new("git").args(["init", "-q"]).arg(&p).status().unwrap().success();
     assert!(ok);
     std::fs::canonicalize(p).unwrap()
 }
@@ -1223,8 +993,7 @@ impl Mcp {
         )
         .await;
         assert_eq!(self.recv().await["result"]["serverInfo"]["name"], "sesa");
-        self.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-            .await;
+        self.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
     }
 
     fn all_output(&self) -> String {
@@ -1255,10 +1024,7 @@ const PAIR_OK: &[&str] = &["--approve", "--renew", "1h"];
 const ACCESS_OK: &[&str] = &["--approve", "--duration", "1h"];
 
 fn tool_text(r: &serde_json::Value) -> String {
-    r["result"]["content"][0]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned()
+    r["result"]["content"][0]["text"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1289,28 +1055,16 @@ async fn mcp_auto_pairs_per_project() {
     )
     .await;
     let r = m.recv().await;
-    assert_eq!(
-        r["result"]["structuredContent"]["status"], "unpaired",
-        "{r}"
-    );
+    assert_eq!(r["result"]["structuredContent"]["status"], "unpaired", "{r}");
     assert!(!proj_a.join(".sesa").exists());
 
     // pair_project: the approver sees project and type.
     m.call(4, "pair_project", serde_json::json!({})).await;
     let p = next_pending(&env).await;
-    let PendingKind::Pairing {
-        project,
-        agent_type,
-        ..
-    } = &p.kind
-    else {
+    let PendingKind::Pairing { project, agent_type, .. } = &p.kind else {
         panic!("pairing expected");
     };
-    assert_eq!(
-        project.as_deref(),
-        Some(proj_a.as_path()),
-        "git root of --project"
-    );
+    assert_eq!(project.as_deref(), Some(proj_a.as_path()), "git root of --project");
     assert_eq!(agent_type.as_deref(), Some("codex"));
     assert_eq!(p.agent_name, "codex@proj-a");
     decide(&env, p.id, PAIR_OK).await;
@@ -1320,27 +1074,17 @@ async fn mcp_auto_pairs_per_project() {
 
     // Key outside the project (0600), project file and .gitignore inside.
     let key = cfg_agents.join("codex@proj-a.key");
-    assert_eq!(
-        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!key.starts_with(&proj_a));
     let toml = std::fs::read_to_string(proj_a.join(".sesa/agent.toml")).unwrap();
     assert!(toml.contains("name = \"codex@proj-a\"") && toml.contains("agent_type = \"codex\""));
     let seed = std::fs::read_to_string(&key).unwrap();
     assert!(!toml.contains(seed.lines().next().unwrap()));
     assert!(
-        std::fs::read_to_string(proj_a.join(".gitignore"))
-            .unwrap()
-            .lines()
-            .any(|l| l == ".sesa/")
+        std::fs::read_to_string(proj_a.join(".gitignore")).unwrap().lines().any(|l| l == ".sesa/")
     );
     assert_eq!(
-        std::fs::metadata(proj_a.join(".sesa/agent.toml"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        std::fs::metadata(proj_a.join(".sesa/agent.toml")).unwrap().permissions().mode() & 0o777,
         0o644
     );
 
@@ -1359,24 +1103,14 @@ async fn mcp_auto_pairs_per_project() {
     .await;
     let p = next_pending(&env).await;
     assert!(matches!(p.kind, PendingKind::Access { .. }));
-    assert_eq!(
-        p.caller.cwd.as_deref(),
-        Some(proj_a.as_path()),
-        "daemon sees the project as cwd"
-    );
+    assert_eq!(p.caller.cwd.as_deref(), Some(proj_a.as_path()), "daemon sees the project as cwd");
     decide(&env, p.id, ACCESS_OK).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["structuredContent"]["exit_code"], 0, "{r}");
     let toml = std::fs::read_to_string(proj_a.join(".sesa/agent.toml")).unwrap();
-    assert!(
-        toml.contains("item = \"demo-login\"") && toml.contains("DB_PASS=password"),
-        "{toml}"
-    );
+    assert!(toml.contains("item = \"demo-login\"") && toml.contains("DB_PASS=password"), "{toml}");
     // the grant handle is recorded for later sessions, with status in list_access
-    let gid = r["result"]["structuredContent"]["grant_id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let gid = r["result"]["structuredContent"]["grant_id"].as_str().unwrap().to_owned();
     assert!(toml.contains(&format!("grant_id = \"{gid}\"")), "{toml}");
     assert!(toml.contains("targets = [\"DB_PASS\"]"), "{toml}");
     m.call(60, "list_access", serde_json::json!({})).await;
@@ -1389,10 +1123,7 @@ async fn mcp_auto_pairs_per_project() {
     // The daemon knows project and binding; a caller outside the project needs approval.
     let agents = env.approver().await.list_agents().await.unwrap();
     assert_eq!(agents[0].project.as_deref(), Some(proj_a.as_path()));
-    assert_eq!(
-        agents[0].bindings.cwd_prefix.as_deref(),
-        Some(proj_a.as_path())
-    );
+    assert_eq!(agents[0].bindings.cwd_prefix.as_deref(), Some(proj_a.as_path()));
     let mut run = env.cmd(&[
         "run",
         "--key-file",
@@ -1407,18 +1138,12 @@ async fn mcp_auto_pairs_per_project() {
         "true",
     ]);
     run.current_dir(&elsewhere).stderr(Stdio::null());
-    let mut run = tokio::process::Command::from(run)
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let mut run = tokio::process::Command::from(run).kill_on_drop(true).spawn().unwrap();
     let p = next_pending(&env).await;
     assert!(
         matches!(
             p.kind,
-            PendingKind::Access {
-                why: sesa_core::policy::ApprovalReason::BindingMismatch,
-                ..
-            }
+            PendingKind::Access { why: sesa_core::policy::ApprovalReason::BindingMismatch, .. }
         ),
         "{:?}",
         p.kind
@@ -1433,14 +1158,7 @@ async fn mcp_auto_pairs_per_project() {
     m2.call(2, "list_access", serde_json::json!({})).await;
     let r = m2.recv().await;
     assert!(r["result"]["structuredContent"]["grants"].is_array(), "{r}");
-    assert!(
-        env.approver()
-            .await
-            .list_pending()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(env.approver().await.list_pending().await.unwrap().is_empty());
 
     // Second project: a new pairing with a different name.
     let proj_b = git_repo(env.dir.path(), "proj-b");
@@ -1450,10 +1168,7 @@ async fn mcp_auto_pairs_per_project() {
     let p = next_pending(&env).await;
     assert_eq!(p.agent_name, "codex@proj-b");
     decide(&env, p.id, PAIR_OK).await;
-    assert_eq!(
-        mb.recv().await["result"]["structuredContent"]["status"],
-        "paired"
-    );
+    assert_eq!(mb.recv().await["result"]["structuredContent"]["status"], "paired");
     assert!(cfg_agents.join("codex@proj-b.key").exists());
     assert_eq!(env.approver().await.list_agents().await.unwrap().len(), 2);
 
@@ -1476,20 +1191,15 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
 
     // The client declares roots; the server asks for them after `initialized`.
     let mut m = Mcp::auto(&env, &[], &proj_b);
-    m.init(serde_json::json!({"roots": {"listChanged": true}}))
-        .await;
+    m.init(serde_json::json!({"roots": {"listChanged": true}})).await;
     let req = m.recv().await;
     assert_eq!(req["method"], "roots/list", "{req}");
-    m.send(
-        serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
-        {"uri": format!("file://{}", proj_a.display()), "name":"x"}]}}),
-    )
-    .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
+        {"uri": format!("file://{}", proj_a.display()), "name":"x"}]}}))
+        .await;
     m.call(2, "pair_project", serde_json::json!({})).await;
     let p = next_pending(&env).await;
-    let PendingKind::Pairing { project, .. } = &p.kind else {
-        panic!()
-    };
+    let PendingKind::Pairing { project, .. } = &p.kind else { panic!() };
     assert_eq!(project.as_deref(), Some(proj_a.as_path()));
     decide(&env, p.id, PAIR_OK).await;
     let r = m.recv().await;
@@ -1497,25 +1207,16 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
     assert!(proj_a.join(".sesa/agent.toml").exists() && !proj_b.join(".sesa").exists());
 
     // roots/list_changed with another project switches the identity.
-    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"}))
-        .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"})).await;
     let req = m.recv().await;
     assert_eq!(req["method"], "roots/list");
-    m.send(
-        serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
-        {"uri": format!("file://{}", proj_b.display())}]}}),
-    )
-    .await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":req["id"],"result":{"roots":[
+        {"uri": format!("file://{}", proj_b.display())}]}}))
+        .await;
     m.call(3, "list_access", serde_json::json!({})).await;
     let r = m.recv().await;
-    assert_eq!(
-        r["result"]["structuredContent"]["status"], "unpaired",
-        "{r}"
-    );
-    assert_eq!(
-        r["result"]["structuredContent"]["project"],
-        proj_b.to_str().unwrap()
-    );
+    assert_eq!(r["result"]["structuredContent"]["status"], "unpaired", "{r}");
+    assert_eq!(r["result"]["structuredContent"]["project"], proj_b.to_str().unwrap());
     drop(m.stdin.take());
 
     // $HOME is refused as a project root.
@@ -1524,10 +1225,7 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
     h.init(serde_json::json!({})).await;
     h.call(2, "list_access", serde_json::json!({})).await;
     let r = h.recv().await;
-    assert_eq!(
-        r["result"]["structuredContent"]["status"], "no_project",
-        "{r}"
-    );
+    assert_eq!(r["result"]["structuredContent"]["status"], "no_project", "{r}");
     assert!(tool_text(&r).contains("--project"));
     drop(h.stdin.take());
 
@@ -1537,10 +1235,7 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
     let _req = u.recv().await;
     u.call(2, "list_access", serde_json::json!({})).await;
     let r = u.recv().await;
-    assert_eq!(
-        r["result"]["structuredContent"]["status"], "unpaired",
-        "{r}"
-    );
+    assert_eq!(r["result"]["structuredContent"]["status"], "unpaired", "{r}");
     drop(u.stdin.take());
 }
 
@@ -1548,10 +1243,7 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
 // Grant handles, item-less requests, grants add/duplicate
 
 fn grant_line(stderr: &str) -> Option<String> {
-    stderr
-        .lines()
-        .find_map(|l| l.strip_prefix("sesa: grant "))
-        .map(|g| g.trim().to_owned())
+    stderr.lines().find_map(|l| l.strip_prefix("sesa: grant ")).map(|g| g.trim().to_owned())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1589,9 +1281,7 @@ async fn run_prints_the_grant_id_and_reuses_it_by_handle() {
     assert_eq!(o.status.code(), Some(3));
     assert!(text(&o.stderr).contains("revoked"), "{}", text(&o.stderr));
     // an unknown id too
-    let o = run(vec!["--grant", "00000000-0000-7000-8000-000000000000"])
-        .await
-        .unwrap();
+    let o = run(vec!["--grant", "00000000-0000-7000-8000-000000000000"]).await.unwrap();
     assert_eq!(o.status.code(), Some(3));
     assert!(text(&o.stderr).contains("unknown_grant"));
 }
@@ -1621,16 +1311,7 @@ async fn itemless_run_and_headless_approve_with_item_and_map() {
     assert!(text(&o.stdout).contains("pick an item for [NB_USER, NB_PASS=password], hint: demo"));
     // not all targets mapped: rejected
     let id = p.id.to_string();
-    let o = env
-        .out(&[
-            "approve",
-            &id,
-            "--item",
-            "demo-login",
-            "--map",
-            "NB_USER=username",
-        ])
-        .await;
+    let o = env.out(&["approve", &id, "--item", "demo-login", "--map", "NB_USER=username"]).await;
     assert!(!o.status.success());
     let o = env
         .out(&[
@@ -1664,19 +1345,8 @@ async fn itemless_run_and_headless_approve_with_item_and_map() {
         ])
         .await;
     assert!(!o.status.success());
-    let o = env
-        .out(&[
-            "run",
-            "--token-file",
-            &t,
-            "--map",
-            "1bad",
-            "--reason",
-            "x",
-            "--",
-            "true",
-        ])
-        .await;
+    let o =
+        env.out(&["run", "--token-file", &t, "--map", "1bad", "--reason", "x", "--", "true"]).await;
     assert!(!o.status.success());
 }
 
@@ -1767,18 +1437,7 @@ async fn grants_add_and_duplicate() {
     assert_eq!(all.as_array().unwrap().len(), 2);
     // both usable by the agent without any prompt
     let o = env
-        .out(&[
-            "run",
-            "--token-file",
-            &t,
-            "--grant",
-            &id,
-            "--reason",
-            "r",
-            "--",
-            "echo",
-            "hi",
-        ])
+        .out(&["run", "--token-file", &t, "--grant", &id, "--reason", "r", "--", "echo", "hi"])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
 }
@@ -1810,19 +1469,10 @@ async fn mcp_returns_grant_id_and_reuses_it_and_supports_itemless() {
     )
     .await;
     let r = m.recv().await;
-    assert_eq!(
-        r["result"]["structuredContent"]["grant_id"],
-        gid.as_str(),
-        "{r}"
-    );
+    assert_eq!(r["result"]["structuredContent"]["grant_id"], gid.as_str(), "{r}");
     assert_eq!(r["result"]["structuredContent"]["exit_code"], 0);
     // request_access by handle re-checks it without values
-    m.call(
-        3,
-        "request_access",
-        serde_json::json!({"grant": gid, "reason":"check"}),
-    )
-    .await;
+    m.call(3, "request_access", serde_json::json!({"grant": gid, "reason":"check"})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["structuredContent"]["status"], "granted", "{r}");
     assert_eq!(r["result"]["structuredContent"]["grant_id"], gid.as_str());
@@ -1834,10 +1484,7 @@ async fn mcp_returns_grant_id_and_reuses_it_and_supports_itemless() {
     )
     .await;
     let p = next_pending(&env).await;
-    assert!(matches!(
-        p.kind,
-        sesa_client::proto::PendingKind::PickItem { .. }
-    ));
+    assert!(matches!(p.kind, sesa_client::proto::PendingKind::PickItem { .. }));
     let id = p.id.to_string();
     let o = env
         .out(&[
@@ -1885,21 +1532,12 @@ async fn pair_token(env: &Env) -> String {
     let token = env.token();
     let t = token.to_str().unwrap().to_owned();
     let mut pair: Child = env
-        .cmd(&[
-            "pair",
-            "--name",
-            "cli-multi",
-            "--bearer",
-            "--token-file",
-            &t,
-        ])
+        .cmd(&["pair", "--name", "cli-multi", "--bearer", "--token-file", &t])
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     env.approve_next(&["--renew", "1h"]).await;
-    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap())
-        .await
-        .unwrap();
+    let st = tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap();
     assert!(st.success());
     t
 }
@@ -1909,17 +1547,11 @@ async fn run_approved(env: &Env, mut c: Command, extra: &[&str]) -> Output {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().unwrap();
     env.approve_next(extra).await;
-    tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
-        .await
-        .unwrap()
+    tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap()
 }
 
 fn grant_ids(stderr: &str) -> Vec<String> {
-    stderr
-        .lines()
-        .filter_map(|l| l.strip_prefix("sesa: grant "))
-        .map(str::to_owned)
-        .collect()
+    stderr.lines().filter_map(|l| l.strip_prefix("sesa: grant ")).map(str::to_owned).collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1949,10 +1581,7 @@ async fn run_two_items_and_two_grants_in_one_call() {
     let o = run_approved(&env, c, &["--duration", "1h"]).await;
     let (so, se) = (text(&o.stdout), text(&o.stderr));
     assert!(o.status.success(), "{se}");
-    assert!(
-        so.contains("<concealed by sesa> <concealed by sesa>"),
-        "{so}"
-    );
+    assert!(so.contains("<concealed by sesa> <concealed by sesa>"), "{so}");
     assert!(so.contains("depth=1"), "{so}");
     assert!(!so.contains(secrets::PASSWORD) && !so.contains(secrets::RO_PASSWORD));
     let ids = grant_ids(&se);
@@ -2019,23 +1648,9 @@ async fn run_two_items_and_two_grants_in_one_call() {
         ])
         .await;
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("more than once"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("more than once"), "{}", text(&o.stderr));
     // an item without map is a usage error
-    let o = env
-        .out(&[
-            "run",
-            "--token-file",
-            &t,
-            "--item",
-            "demo-login",
-            "--",
-            "true",
-        ])
-        .await;
+    let o = env.out(&["run", "--token-file", &t, "--item", "demo-login", "--", "true"]).await;
     assert!(!o.status.success());
 }
 
@@ -2081,9 +1696,7 @@ async fn itemless_run_with_a_different_item_per_target() {
         ])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("<concealed by sesa> <concealed by sesa>"));
     assert_eq!(grant_ids(&text(&o.stderr)).len(), 2);
@@ -2094,19 +1707,9 @@ async fn nested_run_and_sshpass_p_are_refused() {
     let env = Env::start().await;
     let t = pair_token(&env).await;
     // env marker
-    let mut c = env.cmd(&[
-        "run",
-        "--item",
-        "demo-login",
-        "--map",
-        "X=password",
-        "--",
-        "true",
-    ]);
+    let mut c = env.cmd(&["run", "--item", "demo-login", "--map", "X=password", "--", "true"]);
     c.env("SESA_RUN_DEPTH", "1");
-    let o = tokio::task::spawn_blocking(move || c.output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap();
     assert_eq!(o.status.code(), Some(2));
     assert!(
         text(&o.stderr).contains(
@@ -2163,14 +1766,7 @@ async fn nested_run_and_sshpass_p_are_refused() {
         "{}",
         text(&o.stderr)
     );
-    assert!(
-        env.approver()
-            .await
-            .list_pending()
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(env.approver().await.list_pending().await.unwrap().is_empty());
 }
 
 fn runtime_dir(env: &Env) -> PathBuf {
@@ -2193,8 +1789,7 @@ fn render_cmd(env: &Env, t: &str, args: &[&str]) -> Command {
     ];
     a.extend_from_slice(args);
     let mut c = env.cmd(&a);
-    c.env("XDG_RUNTIME_DIR", runtime_dir(env))
-        .current_dir(env.dir.path());
+    c.env("XDG_RUNTIME_DIR", runtime_dir(env)).current_dir(env.dir.path());
     c
 }
 
@@ -2228,11 +1823,7 @@ async fn render_creates_private_file_and_cleans_up() {
     assert!(so.contains("mode=600"), "{so}");
     assert!(so.contains("dirmode=700"), "{so}");
     assert!(!so.contains(secrets::PASSWORD) && !se.contains(secrets::PASSWORD));
-    let path = so
-        .lines()
-        .find_map(|l| l.strip_prefix("path="))
-        .unwrap()
-        .to_owned();
+    let path = so.lines().find_map(|l| l.strip_prefix("path=")).unwrap().to_owned();
     assert!(path.contains("/sesa/render/"), "{path}");
     assert!(!Path::new(&path).exists(), "file removed after the run");
     assert!(render_dirs(&env).is_empty(), "directory removed");
@@ -2241,14 +1832,7 @@ async fn render_creates_private_file_and_cleans_up() {
     let c = render_cmd(
         &env,
         &t,
-        &[
-            "--render",
-            &tpl_s,
-            "--",
-            "sh",
-            "-c",
-            "test -f {{file:app.conf}} && exit 9",
-        ],
+        &["--render", &tpl_s, "--", "sh", "-c", "test -f {{file:app.conf}} && exit 9"],
     );
     let o = tokio::task::spawn_blocking(move || {
         let mut c = c;
@@ -2293,14 +1877,7 @@ async fn render_target_symlink_and_signal_cleanup() {
     let c = render_cmd(
         &env,
         &t,
-        &[
-            "--render",
-            &spec,
-            "--",
-            "sh",
-            "-c",
-            "test -L out.conf && grep -c '^pw=' out.conf",
-        ],
+        &["--render", &spec, "--", "sh", "-c", "test -L out.conf && grep -c '^pw=' out.conf"],
     );
     let o = run_approved(&env, c, &["--duration", "1h"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
@@ -2319,18 +1896,8 @@ async fn render_target_symlink_and_signal_cleanup() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine\n");
     std::fs::remove_file(&target).unwrap();
     // SIGTERM to sesa: the child is stopped and everything is removed
-    let mut c = render_cmd(
-        &env,
-        &t,
-        &[
-            "--render",
-            &spec,
-            "--",
-            "sh",
-            "-c",
-            "touch started; sleep 30",
-        ],
-    );
+    let mut c =
+        render_cmd(&env, &t, &["--render", &spec, "--", "sh", "-c", "touch started; sleep 30"]);
     c.stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = c.spawn().unwrap();
     // covered by the grant now; wait for the child to start
@@ -2344,9 +1911,7 @@ async fn render_target_symlink_and_signal_cleanup() {
     assert!(target.symlink_metadata().is_ok());
     assert_eq!(render_dirs(&env).len(), 1);
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let st = tokio::task::spawn_blocking(move || child.wait().unwrap())
-        .await
-        .unwrap();
+    let st = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
     assert!(!st.success());
     assert!(target.symlink_metadata().is_err(), "symlink removed");
     assert!(render_dirs(&env).is_empty(), "render dir removed");
@@ -2389,17 +1954,12 @@ async fn capture_run_signal_stops_group_and_cleans_up() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let pid: i32 = std::fs::read_to_string(env.dir.path().join("started"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    let pid: i32 =
+        std::fs::read_to_string(env.dir.path().join("started")).unwrap().trim().parse().unwrap();
     assert!(target.symlink_metadata().is_ok());
     assert_eq!(render_dirs(&env).len(), 1);
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
-    let st = tokio::task::spawn_blocking(move || child.wait().unwrap())
-        .await
-        .unwrap();
+    let st = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
     assert_eq!(st.signal(), Some(libc::SIGTERM), "{st:?}");
     assert!(target.symlink_metadata().is_err(), "symlink removed");
     assert!(render_dirs(&env).is_empty(), "render dir removed");
@@ -2414,22 +1974,11 @@ async fn capture_run_signal_stops_group_and_cleans_up() {
 
 fn open_pty() -> (std::os::fd::OwnedFd, std::os::fd::OwnedFd) {
     use std::os::fd::FromRawFd;
-    let ws = libc::winsize {
-        ws_row: 24,
-        ws_col: 80,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let ws = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
     let (mut m, mut s) = (0, 0);
     unsafe {
-        assert_eq!(
-            libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws),
-            0
-        );
-        (
-            std::os::fd::OwnedFd::from_raw_fd(m),
-            std::os::fd::OwnedFd::from_raw_fd(s),
-        )
+        assert_eq!(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws), 0);
+        (std::os::fd::OwnedFd::from_raw_fd(m), std::os::fd::OwnedFd::from_raw_fd(s))
     }
 }
 
@@ -2556,15 +2105,9 @@ async fn mcp_run_with_items_files_nesting_and_sshpass() {
     assert_eq!(sc["exit_code"], 0, "{r}");
     assert_eq!(sc["grant_ids"].as_array().unwrap().len(), 2);
     let out = sc["stdout"].as_str().unwrap();
-    assert!(
-        out.contains("<concealed by sesa> <concealed by sesa> depth=1"),
-        "{out}"
-    );
+    assert!(out.contains("<concealed by sesa> <concealed by sesa> depth=1"), "{out}");
     let path = out.lines().last().unwrap();
-    assert!(
-        path.contains("/sesa/render/") && !Path::new(path).exists(),
-        "{path}"
-    );
+    assert!(path.contains("/sesa/render/") && !Path::new(path).exists(), "{path}");
     // grants list: both handles in one call
     let ids: Vec<String> = sc["grant_ids"]
         .as_array()
@@ -2604,10 +2147,8 @@ async fn mcp_run_with_items_files_nesting_and_sshpass() {
     assert_eq!(r["result"]["isError"], true);
     assert!(tool_text(&r).contains("ssh_exec"), "{r}");
     // sshpass is refused since X3 (-p and -e alike): ssh_exec logs in with vault passwords itself
-    for (id, command) in [
-        (5, "sshpass -p hunter2 ssh host true"),
-        (6, "sshpass -e ssh host true"),
-    ] {
+    for (id, command) in [(5, "sshpass -p hunter2 ssh host true"), (6, "sshpass -e ssh host true")]
+    {
         m.call(
             id,
             "run_with_secrets",
@@ -2651,9 +2192,7 @@ async fn nested_run_is_detected_through_the_process_chain() {
         .env("SESA_SOCKET", env.daemon.socket_path())
         .env("SESA_STATE_DIR", env.daemon.state_dir())
         .stdin(Stdio::null());
-    let o = tokio::task::spawn_blocking(move || faux.output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || faux.output().unwrap()).await.unwrap();
     assert!(text(&o.stdout).contains("rc=2"), "{}", text(&o.stdout));
     assert!(text(&o.stderr).contains("nested sesa run is not supported"));
 }
@@ -2661,26 +2200,14 @@ async fn nested_run_is_detected_through_the_process_chain() {
 /// Value of the staged/new secret read from the backend (test oracle only).
 async fn stored_value(env: &Env, entry: &sesa_client::proto::InboxEntry) -> String {
     use secrecy::ExposeSecret;
-    let backend = env
-        .daemon
-        .accounts()
-        .get(&entry.secret.account)
-        .expect("account")
-        .backend;
-    let sel = entry
-        .secret
-        .selector
-        .parse::<sesa_core::selector::FieldSelector>()
-        .unwrap();
+    let backend = env.daemon.accounts().get(&entry.secret.account).expect("account").backend;
+    let sel = entry.secret.selector.parse::<sesa_core::selector::FieldSelector>().unwrap();
     let sel = if entry.kind == sesa_core::secret::InboxKind::Existing {
         sesa_core::selector::FieldSelector::Custom(sesa_core::secret::STAGED_FIELD.into())
     } else {
         sel
     };
-    let v = backend
-        .read_fields(entry.secret.item_id, &[sel])
-        .await
-        .unwrap();
+    let v = backend.read_fields(entry.secret.item_id, &[sel]).await.unwrap();
     v[0].1.expose_secret().to_owned()
 }
 
@@ -2689,14 +2216,11 @@ async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
     let env = Env::start().await;
     let t = paired(&env).await;
     let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
-    m.send(
-        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
-    )
-    .await;
-    let _ = m.recv().await;
-    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}))
         .await;
+    let _ = m.recv().await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
 
     // create_secret: generated, no approval, ids only
     m.call(
@@ -2720,11 +2244,7 @@ async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
     // No `generate`: default preset strong_shell_safe (32 chars, shell-safe, all classes).
     assert_eq!(value.len(), 32);
     assert!(!value.starts_with('-'));
-    assert!(
-        value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "@%+=_-.,:".contains(c))
-    );
+    assert!(value.chars().all(|c| c.is_ascii_alphanumeric() || "@%+=_-.,:".contains(c)));
     assert!(value.chars().any(|c| c.is_ascii_lowercase()));
     assert!(value.chars().any(|c| c.is_ascii_uppercase()));
     assert!(value.chars().any(|c| c.is_ascii_digit()));
@@ -2813,10 +2333,7 @@ async fn mcp_create_secret_use_capture_and_inbox_never_leak() {
     )
     .await;
     let r = m.recv().await;
-    assert!(
-        r["result"]["structuredContent"]["capture_error"].is_string(),
-        "{r}"
-    );
+    assert!(r["result"]["structuredContent"]["capture_error"].is_string(), "{r}");
     assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
 }
 
@@ -2918,23 +2435,10 @@ async fn cli_secret_new_list_and_inbox_commands() {
     assert!(o.status.success(), "{}", text(&o.stderr));
 
     // discard
-    let o = env
-        .out(&[
-            "secret",
-            "new",
-            "--name",
-            "gone",
-            "--purpose",
-            "p",
-            "--token-file",
-            &t,
-        ])
-        .await;
+    let o =
+        env.out(&["secret", "new", "--name", "gone", "--purpose", "p", "--token-file", &t]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    let id2 = ap.inbox_list().await.unwrap()[0]
-        .secret
-        .secret_id
-        .to_string();
+    let id2 = ap.inbox_list().await.unwrap()[0].secret.secret_id.to_string();
     let o = env.out(&["inbox", "discard", &id2]).await;
     assert!(!o.status.success(), "needs --yes without a terminal");
     let o = env.out(&["inbox", "discard", &id2, "--yes"]).await;
@@ -2943,60 +2447,26 @@ async fn cli_secret_new_list_and_inbox_commands() {
 
     // bulk: two entries, filter, dry run, TTY rule, one call places both
     for n in ["bulk a", "bulk b"] {
-        let o = env
-            .out(&[
-                "secret",
-                "new",
-                "--name",
-                n,
-                "--purpose",
-                "bulk",
-                "--token-file",
-                &t,
-            ])
-            .await;
+        let o =
+            env.out(&["secret", "new", "--name", n, "--purpose", "bulk", "--token-file", &t]).await;
         assert!(o.status.success(), "{}", text(&o.stderr));
     }
-    let o = env
-        .out(&[
-            "inbox",
-            "place",
-            "--filter",
-            "kind=new",
-            "--personal",
-            "--dry-run",
-        ])
-        .await;
+    let o = env.out(&["inbox", "place", "--filter", "kind=new", "--personal", "--dry-run"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let t_out = text(&o.stdout);
     assert!(
         t_out.contains("bulk a") && t_out.contains("bulk b") && t_out.contains("nothing placed")
     );
     assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
-    let o = env
-        .out(&["inbox", "place", "--filter", "kind=new", "--personal"])
-        .await;
+    let o = env.out(&["inbox", "place", "--filter", "kind=new", "--personal"]).await;
     assert!(!o.status.success(), "needs --yes without a terminal");
     assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
-    let o = env
-        .out(&["inbox", "place", "--filter", "kind=existing", "--yes"])
-        .await;
+    let o = env.out(&["inbox", "place", "--filter", "kind=existing", "--yes"]).await;
     assert!(o.status.success() && text(&o.stdout).contains("no matching"));
-    let o = env
-        .out(&["inbox", "place", "--filter", "kind=new", "--yes"])
-        .await;
+    let o = env.out(&["inbox", "place", "--filter", "kind=new", "--yes"]).await;
     assert!(!o.status.success(), "no placement for new entries");
     assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
-    let o = env
-        .out(&[
-            "inbox",
-            "place",
-            "--filter",
-            "kind=new",
-            "--personal",
-            "--yes",
-        ])
-        .await;
+    let o = env.out(&["inbox", "place", "--filter", "kind=new", "--personal", "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("2 done, 0 failed"));
     assert!(ap.inbox_list().await.unwrap().is_empty());
@@ -3049,22 +2519,10 @@ async fn inbox_place_adjusts_the_automatic_grant() {
     assert!(text(&o.stdout).contains("AGENT ACCESS") && text(&o.stdout).contains("unlimited"));
     // contradicting flags are refused before anything happens
     let o = env
-        .out(&[
-            "inbox",
-            "place",
-            &s1,
-            "--personal",
-            "--grant",
-            "revoke",
-            "--grant-confirm",
-        ])
+        .out(&["inbox", "place", &s1, "--personal", "--grant", "revoke", "--grant-confirm"])
         .await;
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("--grant keep"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("--grant keep"), "{}", text(&o.stderr));
     assert_eq!(ap.inbox_list().await.unwrap().len(), 1);
     // keep with expiry and confirmation
     let o = env
@@ -3086,14 +2544,9 @@ async fn inbox_place_adjusts_the_automatic_grant() {
     assert_eq!(g.status, sesa_core::model::GrantStatus::Active);
     // revoke
     let (s2, g2) = new("adj two").await;
-    let o = env
-        .out(&["inbox", "place", &s2, "--personal", "--grant", "revoke"])
-        .await;
+    let o = env.out(&["inbox", "place", &s2, "--personal", "--grant", "revoke"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert_eq!(
-        grant(g2).await.status,
-        sesa_core::model::GrantStatus::Revoked
-    );
+    assert_eq!(grant(g2).await.status, sesa_core::model::GrantStatus::Revoked);
     // bulk: one choice for all entries; the review names it
     let (_, g3) = new("adj three").await;
     let (_, g4) = new("adj four").await;
@@ -3111,28 +2564,11 @@ async fn inbox_place_adjusts_the_automatic_grant() {
         ])
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(
-        text(&o.stdout).contains("agent grant: keep"),
-        "{}",
-        text(&o.stdout)
-    );
-    let o = env
-        .out(&[
-            "inbox",
-            "place",
-            "--all",
-            "--personal",
-            "--yes",
-            "--grant",
-            "revoke",
-        ])
-        .await;
+    assert!(text(&o.stdout).contains("agent grant: keep"), "{}", text(&o.stdout));
+    let o = env.out(&["inbox", "place", "--all", "--personal", "--yes", "--grant", "revoke"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     for g in [g3, g4] {
-        assert_eq!(
-            grant(g).await.status,
-            sesa_core::model::GrantStatus::Revoked
-        );
+        assert_eq!(grant(g).await.status, sesa_core::model::GrantStatus::Revoked);
     }
     // an existing item: the grant is kept with the configured expiry (default 1d)
     let o = env
@@ -3152,18 +2588,13 @@ async fn inbox_place_adjusts_the_automatic_grant() {
         .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let j: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    let (sid, gid) = (
-        j["secret_id"].as_str().unwrap().to_owned(),
-        j["grant_id"].as_str().unwrap().to_owned(),
-    );
+    let (sid, gid) =
+        (j["secret_id"].as_str().unwrap().to_owned(), j["grant_id"].as_str().unwrap().to_owned());
     let o = env.out(&["inbox", "place", &sid]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let g = grant(gid).await;
     let left = g.expires_at.unwrap() - chrono::Utc::now();
-    assert!(
-        left > chrono::Duration::hours(23) && left <= chrono::Duration::hours(24),
-        "{left}"
-    );
+    assert!(left > chrono::Duration::hours(23) && left <= chrono::Duration::hours(24), "{left}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3215,28 +2646,18 @@ async fn daemon_commands_without_a_daemon() {
     let mut c = cmd_in(dir.path(), None, None, &["status"]);
     let o = c.output().unwrap();
     assert!(!o.status.success());
-    assert!(
-        !text(&o.stderr).contains("started it"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(!text(&o.stderr).contains("started it"), "{}", text(&o.stderr));
 }
 
 /// Runs `sesa` with `input` on stdin.
 async fn out_stdin(env: &Env, args: &[&str], input: &str) -> Output {
     let mut c = env.cmd(args);
-    c.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let input = input.to_owned();
     tokio::task::spawn_blocking(move || {
         use std::io::Write;
         let mut ch = c.spawn().unwrap();
-        ch.stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        ch.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
         ch.wait_with_output().unwrap()
     })
     .await
@@ -3302,14 +2723,11 @@ async fn cli_login_with_device_shows_the_fingerprint() {
 
 async fn mcp_init(env: &Env, args: &[&str]) -> Mcp {
     let mut m = Mcp::spawn(env, args);
-    m.send(
-        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
-        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}),
-    )
-    .await;
-    let _ = m.recv().await;
-    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}))
         .await;
+    let _ = m.recv().await;
+    m.send(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
     m
 }
 
@@ -3342,44 +2760,22 @@ async fn mcp_capture_only_needs_command_approval() {
     };
 
     // approved once: stored in the inbox, nothing injected, value masked and absent
-    m.call(
-        2,
-        "run_with_secrets",
-        cap(&format!("printf '{tok1}\\n'; echo {tok1} >&2")),
-    )
-    .await;
+    m.call(2, "run_with_secrets", cap(&format!("printf '{tok1}\\n'; echo {tok1} >&2"))).await;
     env.approve_next(&["--duration", "once"]).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], false, "{r}");
     assert!(!r.to_string().contains(tok1), "leak: {r}");
     assert!(r.to_string().contains("<concealed by sesa>"), "{r}");
-    assert_eq!(
-        r["result"]["structuredContent"]["grant_ids"],
-        serde_json::json!([])
-    );
+    assert_eq!(r["result"]["structuredContent"]["grant_ids"], serde_json::json!([]));
     let entries = ap.inbox_list().await.unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(stored_value(&env, &entries[0]).await, tok1);
-    assert_eq!(
-        entries[0].secret.origin,
-        Some(sesa_core::secret::SecretOrigin::Captured)
-    );
+    assert_eq!(entries[0].secret.origin, Some(sesa_core::secret::SecretOrigin::Captured));
     // once did not remember anything
-    assert!(
-        ap.list_all_grants()
-            .await
-            .unwrap()
-            .iter()
-            .all(|g| g.kind.is_secret())
-    );
+    assert!(ap.list_all_grants().await.unwrap().iter().all(|g| g.kind.is_secret()));
 
     // the approval shows the command, not a secret access
-    m.call(
-        3,
-        "run_with_secrets",
-        cap("printf 'denied-token-bbb-222\\n'"),
-    )
-    .await;
+    m.call(3, "run_with_secrets", cap("printf 'denied-token-bbb-222\\n'")).await;
     let c2 = env.approver().await;
     let p = loop {
         if let Some(p) = c2.list_pending().await.unwrap().first() {
@@ -3395,21 +2791,11 @@ async fn mcp_capture_only_needs_command_approval() {
     deny_next(&env).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true, "{r}");
-    assert_eq!(
-        ap.inbox_list().await.unwrap().len(),
-        1,
-        "denied stores nothing"
-    );
+    assert_eq!(ap.inbox_list().await.unwrap().len(), 1, "denied stores nothing");
 
     // remembered for a pattern: the next matching run needs no approval
-    m.call(
-        4,
-        "run_with_secrets",
-        cap("printf 'remembered-token-ccc-3\\n'"),
-    )
-    .await;
-    env.approve_next(&["--duration", "1h", "--command-pattern", "printf *"])
-        .await;
+    m.call(4, "run_with_secrets", cap("printf 'remembered-token-ccc-3\\n'")).await;
+    env.approve_next(&["--duration", "1h", "--command-pattern", "printf *"]).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], false, "{r}");
     assert_eq!(ap.inbox_list().await.unwrap().len(), 2);
@@ -3421,12 +2807,7 @@ async fn mcp_capture_only_needs_command_approval() {
         .find(|g| !g.kind.is_secret())
         .expect("exec grant");
     assert_eq!(g.command_pattern.as_deref(), Some("printf *"));
-    m.call(
-        5,
-        "run_with_secrets",
-        cap("printf 'second-token-ddd-444\\n'"),
-    )
-    .await;
+    m.call(5, "run_with_secrets", cap("printf 'second-token-ddd-444\\n'")).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], false, "no prompt expected: {r}");
     assert_eq!(ap.inbox_list().await.unwrap().len(), 3);
@@ -3440,8 +2821,7 @@ async fn mcp_capture_only_needs_command_approval() {
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true, "{r}");
     // a non-matching command prompts again
-    m.call(7, "run_with_secrets", cap("echo other-token-eee-555"))
-        .await;
+    m.call(7, "run_with_secrets", cap("echo other-token-eee-555")).await;
     deny_next(&env).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], true, "{r}");
@@ -3459,26 +2839,11 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
     let outside = env.dir.path().join("outside");
     std::fs::write(&outside, "outside-token-789").unwrap();
     std::os::unix::fs::symlink(&outside, proj.join("secrets/link")).unwrap();
-    let mut m = mcp_init(
-        &env,
-        &[
-            "mcp",
-            "--token-file",
-            &t,
-            "--project",
-            proj.to_str().unwrap(),
-        ],
-    )
-    .await;
+    let mut m =
+        mcp_init(&env, &["mcp", "--token-file", &t, "--project", proj.to_str().unwrap()]).await;
     let ap = env.approver().await;
-    for (i, bad) in [
-        "../outside",
-        "/etc/passwd",
-        "secrets/link",
-        "secrets/missing",
-    ]
-    .iter()
-    .enumerate()
+    for (i, bad) in
+        ["../outside", "/etc/passwd", "secrets/link", "secrets/missing"].iter().enumerate()
     {
         m.call(
             10 + i as u64,
@@ -3512,15 +2877,9 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
     let entries = ap.inbox_list().await.unwrap();
     assert_eq!(entries.len(), 2);
     for e in &entries {
-        assert_eq!(
-            e.secret.origin,
-            Some(sesa_core::secret::SecretOrigin::ImportedFile)
-        );
+        assert_eq!(e.secret.origin, Some(sesa_core::secret::SecretOrigin::ImportedFile));
         let v = stored_value(&env, e).await;
-        assert!(
-            v == "keep-token-value-456\n" || v == "file-token-value-123",
-            "{v:?}"
-        );
+        assert!(v == "keep-token-value-456\n" || v == "file-token-value-123", "{v:?}");
     }
     // CLI: any readable path, stdin origin, remove_source
     let f = env.dir.path().join("cli_secret");
@@ -3559,11 +2918,7 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
     )
     .await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(
-        text(&o.stdout).contains("piped via stdin"),
-        "{}",
-        text(&o.stdout)
-    );
+    assert!(text(&o.stdout).contains("piped via stdin"), "{}", text(&o.stdout));
     assert!(!text(&o.stderr).contains("agent-supplied"));
 }
 
@@ -3571,18 +2926,10 @@ async fn mcp_value_file_import_is_confined_and_removes_source() {
 async fn cli_run_capture_only_and_project_identity_autodetect() {
     let env = Env::start().await;
     // pair an agent with a key and bind it to a temp git project through .sesa/agent.toml
-    let mut pair: Child = env
-        .cmd(&["pair", "--name", "proj-agent"])
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut pair: Child =
+        env.cmd(&["pair", "--name", "proj-agent"]).stderr(Stdio::null()).spawn().unwrap();
     env.approve_next(&["--renew", "1h"]).await;
-    assert!(
-        tokio::task::spawn_blocking(move || pair.wait().unwrap())
-            .await
-            .unwrap()
-            .success()
-    );
+    assert!(tokio::task::spawn_blocking(move || pair.wait().unwrap()).await.unwrap().success());
     let proj = env.dir.path().join("proj");
     std::fs::create_dir_all(proj.join(".git")).unwrap();
     std::fs::create_dir_all(proj.join("sub")).unwrap();
@@ -3608,29 +2955,15 @@ async fn cli_run_capture_only_and_project_identity_autodetect() {
         }
         tokio::task::spawn_blocking(move || c.output().unwrap())
     };
-    let o = run_in(proj.join("sub"), false, vec!["secret", "list"])
-        .await
-        .unwrap();
+    let o = run_in(proj.join("sub"), false, vec!["secret", "list"]).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(!text(&o.stderr).contains("agent identity"));
-    let o = run_in(proj.clone(), true, vec!["secret", "list"])
-        .await
-        .unwrap();
-    assert!(
-        text(&o.stderr).contains("agent identity proj-agent"),
-        "{}",
-        text(&o.stderr)
-    );
+    let o = run_in(proj.clone(), true, vec!["secret", "list"]).await.unwrap();
+    assert!(text(&o.stderr).contains("agent identity proj-agent"), "{}", text(&o.stderr));
     // outside a paired project the old error stays
-    let o = run_in(env.dir.path().to_path_buf(), false, vec!["secret", "list"])
-        .await
-        .unwrap();
+    let o = run_in(env.dir.path().to_path_buf(), false, vec!["secret", "list"]).await.unwrap();
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("no agent credentials"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("no agent credentials"), "{}", text(&o.stderr));
 
     // `sesa run --capture` without item/grant: capture-only, the command needs approval
     let mut c = env.cmd(&[
@@ -3644,19 +2977,13 @@ async fn cli_run_capture_only_and_project_identity_autodetect() {
         "-c",
         "printf 'cli-capture-token-1\\n'",
     ]);
-    c.current_dir(&proj)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.current_dir(&proj).stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = tokio::task::spawn_blocking(move || c.output().unwrap());
     env.approve_next(&["--duration", "once"]).await;
     let o = child.await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(!text(&o.stdout).contains("cli-capture-token-1"));
-    assert!(
-        text(&o.stdout).contains("<concealed by sesa>"),
-        "{}",
-        text(&o.stdout)
-    );
+    assert!(text(&o.stdout).contains("<concealed by sesa>"), "{}", text(&o.stdout));
     let ap = env.approver().await;
     let entries = ap.inbox_list().await.unwrap();
     assert_eq!(entries.len(), 1);
@@ -3704,14 +3031,9 @@ async fn uri_reference_cli_and_mcp() {
     opts.pairing_min_interval = Duration::ZERO;
     opts.session_source = None;
     opts.quick_kdf = sesad::quick::KdfParams::light();
-    let env = Env {
-        daemon: Daemon::start(opts).await.unwrap(),
-        dir,
-    };
+    let env = Env { daemon: Daemon::start(opts).await.unwrap(), dir };
     let _ = env.approver().await.status().await;
-    let b = factory
-        .backend(&sesa_core::ids::AccountId::from("alice"))
-        .expect("backend");
+    let b = factory.backend(&sesa_core::ids::AccountId::from("alice")).expect("backend");
     b.add_item(
         MockItem::login("uri-one", "u-dummy", "uri-pw-dummy-55")
             .with_uri("https://vault.uri-cli.test/login", None),
@@ -3746,9 +3068,7 @@ async fn uri_reference_cli_and_mcp() {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().unwrap();
     env.approve_next(&["--duration", "once"]).await;
-    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let (so, se) = (text(&o.stdout), text(&o.stderr));
     assert!(so.contains("value=<concealed by sesa>"), "{so}");
@@ -3773,9 +3093,7 @@ async fn uri_reference_cli_and_mcp() {
     c.stdout(Stdio::piped()).stderr(Stdio::piped());
     let child = c.spawn().unwrap();
     env.approve_next(&["--duration", "once"]).await;
-    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap())
-        .await
-        .unwrap();
+    let o = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap()).await.unwrap();
     assert!(o.status.success(), "{}", text(&o.stderr));
     let so = text(&o.stdout);
     assert!(!so.contains("4111") && !so.contains("1111"), "{so}");
@@ -3790,23 +3108,11 @@ async fn uri_reference_cli_and_mcp() {
     .await;
     let r = m.recv().await;
     assert_ne!(r["result"]["structuredContent"]["status"], "granted", "{r}");
-    m.call(
-        2,
-        "list_items",
-        serde_json::json!({"uri": "https://two.uri-cli2.test"}),
-    )
-    .await;
+    m.call(2, "list_items", serde_json::json!({"uri": "https://two.uri-cli2.test"})).await;
     assert_eq!(m.recv().await["result"]["isError"], true);
-    let o = env
-        .out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"])
-        .await;
+    let o = env.out(&["agents", "scope", "add", "mcp-test", "vault:alice/personal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    m.call(
-        3,
-        "list_items",
-        serde_json::json!({"uri": "https://two.uri-cli2.test:443/a"}),
-    )
-    .await;
+    m.call(3, "list_items", serde_json::json!({"uri": "https://two.uri-cli2.test:443/a"})).await;
     let r = m.recv().await;
     assert_eq!(r["result"]["isError"], false, "{r}");
     let names: Vec<&str> = r["result"]["structuredContent"]["items"]
@@ -3821,11 +3127,7 @@ async fn uri_reference_cli_and_mcp() {
     // contain short dummy values like `4111` or `987` by chance (the cause of a rare flaky
     // failure), so the ids are removed before the scan.
     let all = without_uuids(&r.to_string());
-    for s in secrets::ALL
-        .iter()
-        .copied()
-        .chain(["uri-pw-dummy-56", "4111", "987"])
-    {
+    for s in secrets::ALL.iter().copied().chain(["uri-pw-dummy-56", "4111", "987"]) {
         assert!(!all.contains(s), "leaked `{s}`");
     }
     assert!(!all.contains("two.uri-cli2.test"), "{all}");

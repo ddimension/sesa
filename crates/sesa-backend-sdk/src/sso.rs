@@ -31,10 +31,7 @@ pub fn new_pkce() -> Pkce {
     rand::rng().fill_bytes(&mut b);
     let verifier = URL_SAFE_NO_PAD.encode(b);
     let challenge = challenge_for(&verifier);
-    Pkce {
-        verifier: verifier.into(),
-        challenge,
-    }
+    Pkce { verifier: verifier.into(), challenge }
 }
 
 pub fn new_state() -> String {
@@ -49,11 +46,8 @@ pub fn redirect_uri(port: u16) -> String {
 
 /// `<base>/identity/connect/authorize?...` for the authorization code flow with PKCE.
 pub fn authorize_url(base: &str, redirect: &str, state: &str, challenge: &str) -> Result<String> {
-    let mut u = Url::parse(&format!(
-        "{}/identity/connect/authorize",
-        base.trim_end_matches('/')
-    ))
-    .map_err(|e| BackendError::Internal(e.to_string()))?;
+    let mut u = Url::parse(&format!("{}/identity/connect/authorize", base.trim_end_matches('/')))
+        .map_err(|e| BackendError::Internal(e.to_string()))?;
     u.query_pairs_mut()
         .append_pair("client_id", "cli")
         .append_pair("redirect_uri", redirect)
@@ -152,16 +146,13 @@ impl Loopback {
                     return Ok(code.into());
                 }
                 Callback::Error(e) => {
-                    let _ = s
-                        .write_all(response("400 Bad Request", "Login failed.").as_bytes())
-                        .await;
+                    let _ =
+                        s.write_all(response("400 Bad Request", "Login failed.").as_bytes()).await;
                     let e: String = e.chars().take(100).collect();
                     return Err(BackendError::Auth(format!("SSO provider error: {e}")));
                 }
                 Callback::Other => {
-                    let _ = s
-                        .write_all(response("404 Not Found", "Not found.").as_bytes())
-                        .await;
+                    let _ = s.write_all(response("404 Not Found", "Not found.").as_bytes()).await;
                 }
             }
         }
@@ -181,9 +172,7 @@ async fn read_request_line(s: &mut TcpStream) -> Option<String> {
         }
         Some(())
     };
-    tokio::time::timeout(Duration::from_secs(5), read)
-        .await
-        .ok()??;
+    tokio::time::timeout(Duration::from_secs(5), read).await.ok()??;
     let end = buf.iter().position(|&b| b == b'\n')?;
     Some(String::from_utf8_lossy(&buf[..end]).trim_end().to_owned())
 }
@@ -221,23 +210,14 @@ mod tests {
     fn request_line_parsing() {
         assert_eq!(
             parse_request_line("GET /?code=a%20b&state=xyz HTTP/1.1"),
-            Callback::Code {
-                code: "a b".into(),
-                state: "xyz".into()
-            }
+            Callback::Code { code: "a b".into(), state: "xyz".into() }
         );
         assert_eq!(
             parse_request_line("GET /?error=access_denied HTTP/1.1"),
             Callback::Error("access_denied".into())
         );
-        assert_eq!(
-            parse_request_line("GET /favicon.ico HTTP/1.1"),
-            Callback::Other
-        );
-        assert_eq!(
-            parse_request_line("POST /?code=a&state=b HTTP/1.1"),
-            Callback::Other
-        );
+        assert_eq!(parse_request_line("GET /favicon.ico HTTP/1.1"), Callback::Other);
+        assert_eq!(parse_request_line("POST /?code=a&state=b HTTP/1.1"), Callback::Other);
         assert_eq!(parse_request_line(""), Callback::Other);
     }
 
@@ -281,18 +261,8 @@ mod tests {
     #[test]
     fn relayed_callback_validation() {
         use secrecy::ExposeSecret;
-        assert_eq!(
-            relayed_code("code=C0DE&state=good", "good")
-                .unwrap()
-                .expose_secret(),
-            "C0DE"
-        );
-        assert_eq!(
-            relayed_code("?code=C0DE&state=good", "good")
-                .unwrap()
-                .expose_secret(),
-            "C0DE"
-        );
+        assert_eq!(relayed_code("code=C0DE&state=good", "good").unwrap().expose_secret(), "C0DE");
+        assert_eq!(relayed_code("?code=C0DE&state=good", "good").unwrap().expose_secret(), "C0DE");
         let e = |q| relayed_code(q, "good").unwrap_err().to_string();
         assert!(e("code=x&state=evil").contains("state mismatch"));
         assert!(e("error=access_denied").contains("access_denied"));
@@ -333,38 +303,16 @@ mod tests {
     #[tokio::test]
     async fn wait_relayed_validates_times_out_and_cancels() {
         use secrecy::ExposeSecret;
-        let ok = Relay {
-            query: Some("code=A&state=s"),
-            cancelled: Default::default(),
-        };
-        let r = wait_relayed(&ok, "s", Duration::from_secs(5))
-            .await
-            .unwrap();
+        let ok = Relay { query: Some("code=A&state=s"), cancelled: Default::default() };
+        let r = wait_relayed(&ok, "s", Duration::from_secs(5)).await.unwrap();
         assert_eq!(r.expose_secret(), "A");
-        let bad = Relay {
-            query: Some("code=A&state=other"),
-            cancelled: Default::default(),
-        };
-        assert!(
-            wait_relayed(&bad, "s", Duration::from_secs(5))
-                .await
-                .is_err()
-        );
-        let idle = Relay {
-            query: None,
-            cancelled: Default::default(),
-        };
-        let e = wait_relayed(&idle, "s", Duration::from_millis(50))
-            .await
-            .unwrap_err();
+        let bad = Relay { query: Some("code=A&state=other"), cancelled: Default::default() };
+        assert!(wait_relayed(&bad, "s", Duration::from_secs(5)).await.is_err());
+        let idle = Relay { query: None, cancelled: Default::default() };
+        let e = wait_relayed(&idle, "s", Duration::from_millis(50)).await.unwrap_err();
         assert!(e.to_string().contains("timed out"));
-        let gone = Relay {
-            query: None,
-            cancelled: true.into(),
-        };
-        let e = wait_relayed(&gone, "s", Duration::from_secs(5))
-            .await
-            .unwrap_err();
+        let gone = Relay { query: None, cancelled: true.into() };
+        let e = wait_relayed(&gone, "s", Duration::from_secs(5)).await.unwrap_err();
         assert!(e.to_string().contains("cancelled"));
     }
 }

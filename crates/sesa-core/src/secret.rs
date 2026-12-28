@@ -35,11 +35,7 @@ pub const APPROVER_ITEM_PREFIX: &str = "sesa hub approver (";
 /// True if `name` is reserved for the daemon's own key items (trimmed, case-insensitive,
 /// whitespace runs collapsed). No agent or inbox path may create or rename an item to it.
 pub fn is_reserved_item_name(name: &str) -> bool {
-    let norm = name
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase();
+    let norm = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
     norm == GRANT_KEY_ITEM_NAME || norm.starts_with(APPROVER_ITEM_PREFIX)
 }
 /// Maximum length of a custom field value or purpose (bytes).
@@ -208,14 +204,9 @@ impl SymbolSet {
     fn validate(&self) -> Result<(), SecretError> {
         if let Self::Custom(c) = self {
             if c.is_empty() || c.len() > MAX_CUSTOM_SYMBOLS {
-                return bad(format!(
-                    "custom symbols must be 1 to {MAX_CUSTOM_SYMBOLS} characters"
-                ));
+                return bad(format!("custom symbols must be 1 to {MAX_CUSTOM_SYMBOLS} characters"));
             }
-            if !c
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !b.is_ascii_alphanumeric())
-            {
+            if !c.bytes().all(|b| b.is_ascii_graphic() && !b.is_ascii_alphanumeric()) {
                 return bad(
                     "custom symbols must be printable ASCII without spaces, letters or digits",
                 );
@@ -445,17 +436,9 @@ impl From<GenSpecWire> for GenSpec {
                     min_symbols: min_symbols.unwrap_or(0),
                 }
             }
-            GenSpecWire::Passphrase {
-                words,
-                separator,
-                capitalize,
-                include_number,
-            } => Self::Passphrase {
-                words,
-                separator,
-                capitalize,
-                include_number,
-            },
+            GenSpecWire::Passphrase { words, separator, capitalize, include_number } => {
+                Self::Passphrase { words, separator, capitalize, include_number }
+            }
             GenSpecWire::Hex { bytes } => Self::Hex { bytes },
             GenSpecWire::Base64 { bytes } => Self::Base64 { bytes },
             GenSpecWire::Uuid => Self::Uuid,
@@ -531,25 +514,10 @@ impl GenSpec {
             symbols.validate()?;
             let has_symbols = *symbols != SymbolSet::None;
             let defs: [(&str, bool, String, u8); 4] = [
-                (
-                    "lowercase",
-                    *lowercase,
-                    "abcdefghijklmnopqrstuvwxyz".into(),
-                    *min_lowercase,
-                ),
-                (
-                    "uppercase",
-                    *uppercase,
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(),
-                    *min_uppercase,
-                ),
+                ("lowercase", *lowercase, "abcdefghijklmnopqrstuvwxyz".into(), *min_lowercase),
+                ("uppercase", *uppercase, "ABCDEFGHIJKLMNOPQRSTUVWXYZ".into(), *min_uppercase),
                 ("digits", *digits, "0123456789".into(), *min_digits),
-                (
-                    "symbols",
-                    has_symbols,
-                    symbols.chars().to_owned(),
-                    *min_symbols,
-                ),
+                ("symbols", has_symbols, symbols.chars().to_owned(), *min_symbols),
             ];
             let mut classes = Vec::new();
             let mut total = 0usize;
@@ -588,9 +556,7 @@ impl GenSpec {
             return r.map(|_| ());
         }
         match self {
-            Self::Passphrase {
-                words, separator, ..
-            } => {
+            Self::Passphrase { words, separator, .. } => {
                 if !(3..=20).contains(words) {
                     return bad("passphrase words must be between 3 and 20");
                 }
@@ -610,17 +576,8 @@ impl GenSpec {
     /// (`password, 32 chars, 4 classes, shell-safe symbols, no ambiguous characters`).
     pub fn describe(&self) -> String {
         match self {
-            Self::Password {
-                length,
-                symbols,
-                avoid_ambiguous,
-                require_each_class,
-                ..
-            } => {
-                let n = self
-                    .password_plan()
-                    .and_then(|r| r.ok())
-                    .map_or(0, |(_, c)| c.len());
+            Self::Password { length, symbols, avoid_ambiguous, require_each_class, .. } => {
+                let n = self.password_plan().and_then(|r| r.ok()).map_or(0, |(_, c)| c.len());
                 let sym = match symbols {
                     SymbolSet::None => "no symbols".to_owned(),
                     SymbolSet::Bitwarden => "symbols !@#$%^&*".into(),
@@ -750,10 +707,8 @@ fn default_selector() -> String {
 
 /// Selectors that can receive an agent-created value.
 pub fn parse_target_selector(s: &str) -> Result<FieldSelector, SecretError> {
-    let sel: FieldSelector = s
-        .trim()
-        .parse()
-        .map_err(|e| SecretError(format!("invalid field selector: {e}")))?;
+    let sel: FieldSelector =
+        s.trim().parse().map_err(|e| SecretError(format!("invalid field selector: {e}")))?;
     match &sel {
         FieldSelector::Password
         | FieldSelector::Totp
@@ -887,10 +842,7 @@ pub fn validate_totp_seed(v: &str) -> Result<String, SecretError> {
             return bad("only otpauth://totp/ URIs are supported");
         };
         let query = rest.split_once('?').map(|(_, q)| q).unwrap_or("");
-        let secret = query
-            .split('&')
-            .find_map(|kv| kv.strip_prefix("secret="))
-            .unwrap_or("");
+        let secret = query.split('&').find_map(|kv| kv.strip_prefix("secret=")).unwrap_or("");
         check_base32(secret)?;
         return Ok(v.to_owned());
     }
@@ -904,10 +856,7 @@ fn check_base32(s: &str) -> Result<String, SecretError> {
         .collect::<String>()
         .trim_end_matches('=')
         .to_ascii_uppercase();
-    if norm.len() < 16
-        || !norm
-            .chars()
-            .all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c))
+    if norm.len() < 16 || !norm.chars().all(|c| c.is_ascii_uppercase() || ('2'..='7').contains(&c))
     {
         return bad(
             "the TOTP seed must be base32 (A-Z, 2-7), at least 16 characters, or an otpauth://totp/ URI",
@@ -922,11 +871,7 @@ fn check_base32(s: &str) -> Result<String, SecretError> {
 /// Parses `secret:<uuid>`; `None` if `s` is not a secret reference.
 pub fn parse_secret_ref(s: &str) -> Option<Result<SecretId, SecretError>> {
     let rest = s.trim().strip_prefix(SECRET_REF_PREFIX)?;
-    Some(
-        rest.trim()
-            .parse::<SecretId>()
-            .map_err(|_| SecretError("invalid secret id".into())),
-    )
+    Some(rest.trim().parse::<SecretId>().map_err(|_| SecretError("invalid secret id".into())))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -977,11 +922,7 @@ pub struct SecretFieldDoc {
 }
 
 fn one_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 impl SecretFieldDoc {
@@ -990,10 +931,7 @@ impl SecretFieldDoc {
         if let crate::grant_field::TextFormat::Unsupported(_) =
             crate::grant_field::text_format(text)
         {
-            return Self {
-                unsupported: true,
-                ..Self::default()
-            };
+            return Self { unsupported: true, ..Self::default() };
         }
         let mut lines: Vec<SecretLine> = Vec::new();
         let mut header_extra: Vec<(String, String)> = Vec::new();
@@ -1036,11 +974,7 @@ impl SecretFieldDoc {
         if let Some(c) = cur.take() {
             lines.push(c);
         }
-        Self {
-            lines,
-            header_extra,
-            unsupported: false,
-        }
+        Self { lines, header_extra, unsupported: false }
     }
 
     /// Renders the field text: the format line, unknown header lines, then one block per secret.
@@ -1048,9 +982,7 @@ impl SecretFieldDoc {
         let mut out = Vec::new();
         let mut head = vec![crate::grant_field::FORMAT_LINE.to_owned()];
         head.extend(
-            self.header_extra
-                .iter()
-                .map(|(k, v)| format!("{}: {}", one_line(k), one_line(v))),
+            self.header_extra.iter().map(|(k, v)| format!("{}: {}", one_line(k), one_line(v))),
         );
         out.push(head.join("\n"));
         for l in &self.lines {
@@ -1100,11 +1032,7 @@ pub fn created_text(
     offset: chrono::FixedOffset,
     agent: &str,
 ) -> String {
-    format!(
-        "{} by {}",
-        crate::grant_field::format_time(t, offset),
-        one_line(agent)
-    )
+    format!("{} by {}", crate::grant_field::format_time(t, offset), one_line(agent))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1191,10 +1119,7 @@ impl InboxMeta {
             v.push(("hint_org".into(), x.clone()));
         }
         if !self.hints.collections.is_empty() {
-            v.push((
-                "hint_collections".into(),
-                self.hints.collections.join(" | "),
-            ));
+            v.push(("hint_collections".into(), self.hints.collections.join(" | ")));
         }
         if let Some(x) = &self.hints.folder {
             v.push(("hint_folder".into(), x.clone()));
@@ -1230,11 +1155,7 @@ impl InboxMeta {
             "existing" => InboxKind::Existing,
             _ => return None,
         };
-        let get = |k: &str| {
-            map.get(k)
-                .map(|s| (*s).to_owned())
-                .filter(|s| !s.is_empty())
-        };
+        let get = |k: &str| map.get(k).map(|s| (*s).to_owned()).filter(|s| !s.is_empty());
         Some(Self {
             kind,
             secret_id: map.get("secret")?.parse().ok()?,
@@ -1271,11 +1192,7 @@ mod tests {
         ] {
             assert!(is_reserved_item_name(n), "{n}");
         }
-        for n in [
-            "sesa grant signing keys",
-            "my sesa grant signing key",
-            "demo",
-        ] {
+        for n in ["sesa grant signing keys", "my sesa grant signing key", "demo"] {
             assert!(!is_reserved_item_name(n), "{n}");
         }
     }
@@ -1339,35 +1256,23 @@ mod tests {
     #[test]
     fn totp_seed() {
         assert!(validate_totp_seed("JBSWY3DPEHPK3PXP").is_ok());
-        assert_eq!(
-            validate_totp_seed("jbsw y3dp ehpk 3pxp==").unwrap(),
-            "JBSWY3DPEHPK3PXP"
-        );
+        assert_eq!(validate_totp_seed("jbsw y3dp ehpk 3pxp==").unwrap(), "JBSWY3DPEHPK3PXP");
         assert!(validate_totp_seed("JBSWY3DP").is_err(), "too short");
-        assert!(
-            validate_totp_seed("JBSWY3DPEHPK3PX1").is_err(),
-            "digit 1 is not base32"
-        );
+        assert!(validate_totp_seed("JBSWY3DPEHPK3PX1").is_err(), "digit 1 is not base32");
         assert!(validate_totp_seed("otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&issuer=y").is_ok());
         assert!(validate_totp_seed("otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP").is_err());
         assert!(validate_totp_seed("otpauth://totp/x?issuer=y").is_err());
         assert!(validate_value(&FieldSelector::Totp, "nope").is_err());
         assert!(validate_value(&FieldSelector::Password, "").is_err());
         assert!(
-            validate_value(
-                &FieldSelector::Password,
-                &"x".repeat(MAX_SECRET_VALUE_BYTES + 1)
-            )
-            .is_err()
+            validate_value(&FieldSelector::Password, &"x".repeat(MAX_SECRET_VALUE_BYTES + 1))
+                .is_err()
         );
     }
 
     #[test]
     fn target_selector() {
-        assert_eq!(
-            parse_target_selector("password").unwrap(),
-            FieldSelector::Password
-        );
+        assert_eq!(parse_target_selector("password").unwrap(), FieldSelector::Password);
         assert!(parse_target_selector("field:api_token").is_ok());
         assert!(parse_target_selector("field:agent_x").is_err());
         assert!(parse_target_selector("field:sesa_secret_id").is_err());
@@ -1381,10 +1286,7 @@ mod tests {
             name: "switch-admin".into(),
             kind: NewItemKind::Login,
             username: Some("admin".into()),
-            uris: vec![UriSpec {
-                uri: "https://sw1".into(),
-                match_type: Some(UriMatch::Host),
-            }],
+            uris: vec![UriSpec { uri: "https://sw1".into(), match_type: Some(UriMatch::Host) }],
             notes: None,
             fields: vec![CustomFieldSpec {
                 name: "site".into(),
@@ -1421,10 +1323,7 @@ mod tests {
     #[test]
     fn secret_ref() {
         let id = SecretId::new();
-        assert_eq!(
-            parse_secret_ref(&format!("secret:{id}")).unwrap().unwrap(),
-            id
-        );
+        assert_eq!(parse_secret_ref(&format!("secret:{id}")).unwrap().unwrap(), id);
         assert!(parse_secret_ref("secret:nope").unwrap().is_err());
         assert!(parse_secret_ref("vw://x").is_none());
     }
@@ -1444,19 +1343,18 @@ mod tests {
         lb.extra.push(("note".into(), "kept".into()));
         d.upsert(lb);
         let text = d.render();
-        assert!(text.contains(&format!(
-            "{a}: password\ncreated: 2026-12-10 14:03+01:00 by claude-code"
-        )));
+        assert!(
+            text.contains(&format!(
+                "{a}: password\ncreated: 2026-12-10 14:03+01:00 by claude-code"
+            ))
+        );
         assert!(text.contains("purpose: switch admin password"));
         assert!(text.contains("origin: agent-supplied (seen by model)"));
         let p = SecretFieldDoc::parse(&text);
         assert_eq!(p.lines.len(), 2);
         assert_eq!(p.get(a).unwrap().origin, Some(SecretOrigin::Generated));
         assert_eq!(p.get(b).unwrap().selector, "field:token");
-        assert_eq!(
-            p.get(b).unwrap().extra,
-            vec![("note".to_owned(), "kept".to_owned())]
-        );
+        assert_eq!(p.get(b).unwrap().extra, vec![("note".to_owned(), "kept".to_owned())]);
         assert_eq!(p.render(), SecretFieldDoc::parse(&p.render()).render());
         let mut q = p.clone();
         assert!(q.remove(a).is_some());
@@ -1503,10 +1401,7 @@ mod tests {
         l.extra.push(("custom".into(), "x".into()));
         d.upsert(l);
         let text = d.render();
-        assert!(
-            text.starts_with("format: sesa/1\nnote: keep me\n\n"),
-            "{text}"
-        );
+        assert!(text.starts_with("format: sesa/1\nnote: keep me\n\n"), "{text}");
         let p = SecretFieldDoc::parse(&text);
         assert_eq!(p, d);
         assert_eq!(p.render(), text);

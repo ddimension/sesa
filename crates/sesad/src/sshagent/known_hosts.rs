@@ -47,11 +47,8 @@ pub fn candidates(cmdline: &[String]) -> Vec<String> {
             while let Some(c) = chars.next() {
                 if WITH_ARG.contains(c) {
                     let rest = chars.as_str();
-                    let val = if rest.is_empty() {
-                        it.next().cloned()
-                    } else {
-                        Some(rest.to_owned())
-                    };
+                    let val =
+                        if rest.is_empty() { it.next().cloned() } else { Some(rest.to_owned()) };
                     match (c, val) {
                         ('p', Some(v)) => port = Some(v),
                         ('o', Some(v)) => {
@@ -91,10 +88,9 @@ pub fn candidates(cmdline: &[String]) -> Vec<String> {
 fn hashed_matches(pattern: &str, name: &str) -> bool {
     // |1|base64(salt)|base64(HMAC-SHA1(salt, name))
     let mut parts = pattern.strip_prefix("|1|").map(|r| r.split('|'));
-    let (Some(salt), Some(hash)) = (
-        parts.as_mut().and_then(Iterator::next),
-        parts.as_mut().and_then(Iterator::next),
-    ) else {
+    let (Some(salt), Some(hash)) =
+        (parts.as_mut().and_then(Iterator::next), parts.as_mut().and_then(Iterator::next))
+    else {
         return false;
     };
     let (Ok(salt), Ok(hash)) = (B64.decode(salt), B64.decode(hash)) else {
@@ -148,10 +144,7 @@ pub fn resolve(files: &[PathBuf], host_key: &[u8], candidates: &[String]) -> Opt
                 }
             }
             // A plain entry attests the name for this key; prefer the one the client addressed.
-            if let Some(n) = plain
-                .iter()
-                .find(|n| candidates.contains(n))
-                .or_else(|| plain.first())
+            if let Some(n) = plain.iter().find(|n| candidates.contains(n)).or_else(|| plain.first())
             {
                 return Some(n.clone());
             }
@@ -162,11 +155,7 @@ pub fn resolve(files: &[PathBuf], host_key: &[u8], candidates: &[String]) -> Opt
 
 /// The `known_hosts` name of a destination: `host` for port 22, `[host]:port` otherwise.
 pub fn host_pattern(hostname: &str, port: u16) -> String {
-    if port == 22 {
-        hostname.to_owned()
-    } else {
-        format!("[{hostname}]:{port}")
-    }
+    if port == 22 { hostname.to_owned() } else { format!("[{hostname}]:{port}") }
 }
 
 /// Key entries (type, key blob) the `files` hold for the destination `hostname:port`: plain
@@ -211,20 +200,13 @@ mod tests {
         let salt = [5u8; 20];
         let mut mac = Hmac::<Sha1>::new_from_slice(&salt).unwrap();
         mac.update(name.as_bytes());
-        format!(
-            "|1|{}|{}",
-            B64.encode(salt),
-            B64.encode(mac.finalize().into_bytes())
-        )
+        format!("|1|{}|{}", B64.encode(salt), B64.encode(mac.finalize().into_bytes()))
     }
 
     #[test]
     fn candidates_skip_options() {
         let c = |s: &str| candidates(&s.split(' ').map(str::to_owned).collect::<Vec<_>>());
-        assert_eq!(
-            c("ssh -p 22 -i key sesa@host.example true"),
-            ["host.example", "true"]
-        );
+        assert_eq!(c("ssh -p 22 -i key sesa@host.example true"), ["host.example", "true"]);
         assert_eq!(c("ssh -o StrictHostKeyChecking=no host"), ["host"]);
         assert_eq!(c("ssh -vvv -p22 h"), ["h"]);
         assert!(c("ssh").is_empty());
@@ -247,10 +229,7 @@ mod tests {
         .unwrap();
         let files = vec![f];
         assert_eq!(resolve(&files, key, &[]).as_deref(), Some("plain.example"));
-        assert_eq!(
-            resolve(&files, key, &["10.0.0.1".into()]).as_deref(),
-            Some("10.0.0.1")
-        );
+        assert_eq!(resolve(&files, key, &["10.0.0.1".into()]).as_deref(), Some("10.0.0.1"));
         // A claimed name that known_hosts does not attest is never reported.
         assert_eq!(
             resolve(&files, key, &["evil.example".into()]).as_deref(),
@@ -259,11 +238,8 @@ mod tests {
         assert_eq!(resolve(&files, b"unknown", &[]), None);
         // Hashed entries need a matching candidate.
         let only_hashed = dir.path().join("kh2");
-        std::fs::write(
-            &only_hashed,
-            format!("{} ssh-ed25519 {b64}\n", hashed("secret.example")),
-        )
-        .unwrap();
+        std::fs::write(&only_hashed, format!("{} ssh-ed25519 {b64}\n", hashed("secret.example")))
+            .unwrap();
         let files = vec![only_hashed];
         assert_eq!(resolve(&files, key, &[]), None);
         assert_eq!(
@@ -272,18 +248,10 @@ mod tests {
         );
         // Non-default ports are hashed as `[host]:port` and reported without the port.
         let ported = dir.path().join("kh3");
-        std::fs::write(
-            &ported,
-            format!("{} ssh-ed25519 {b64}\n", hashed("[h.example]:2222")),
-        )
-        .unwrap();
+        std::fs::write(&ported, format!("{} ssh-ed25519 {b64}\n", hashed("[h.example]:2222")))
+            .unwrap();
         assert_eq!(
-            resolve(
-                &[ported],
-                key,
-                &["[h.example]:2222".into(), "h.example".into()]
-            )
-            .as_deref(),
+            resolve(&[ported], key, &["[h.example]:2222".into(), "h.example".into()]).as_deref(),
             Some("h.example")
         );
     }

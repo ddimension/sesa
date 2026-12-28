@@ -64,11 +64,7 @@ async fn start_relay(upstream: &Path) -> Remote {
     );
     opts.forward_dir = dir.path().join("fwd");
     let relay = Relay::start(opts).await.unwrap();
-    Remote {
-        _relay: relay,
-        dir,
-        key,
-    }
+    Remote { _relay: relay, dir, key }
 }
 
 fn relay_info() -> RelayInfo {
@@ -85,9 +81,7 @@ fn relay_info() -> RelayInfo {
 async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust>) -> AgentId {
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:build-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:build-1".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -104,8 +98,7 @@ async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust
         panic!("pair_start")
     };
     assert_eq!(
-        ap.call(decide_req(request_id, GrantDuration::Once, None, trust))
-            .await,
+        ap.call(decide_req(request_id, GrantDuration::Once, None, trust)).await,
         Response::Ok
     );
     let Response::Paired { agent_id, token } = p.call(Request::PairWait { request_id }).await
@@ -161,23 +154,14 @@ async fn setup_trust(trust: Option<RelayTrust>) -> Setup {
     let mut ap = h.approver().await;
     let remote = start_relay(h.daemon.socket_path()).await;
     let relay_id = pair_relay(&h, &mut ap, &remote, trust).await;
-    Setup {
-        h,
-        ap,
-        remote,
-        relay_id,
-    }
+    Setup { h, ap, remote, relay_id }
 }
 
 /// Pairs a bearer agent through the relay (approved on the laptop) and connects it.
 async fn remote_agent(s: &mut Setup, name: &str) -> (Client, String) {
-    let (mut p, reply) = Client::connect(
-        &s.remote.socket(),
-        ClientAuth::Pairing {
-            display_name: name.into(),
-        },
-    )
-    .await;
+    let (mut p, reply) =
+        Client::connect(&s.remote.socket(), ClientAuth::Pairing { display_name: name.into() })
+            .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
@@ -193,51 +177,37 @@ async fn remote_agent(s: &mut Setup, name: &str) -> (Client, String) {
         panic!("pair_start")
     };
     // The approver sees where the pairing request comes from.
-    let Response::Pending { requests } = s.ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = s.ap.call(Request::ListPending).await else { panic!() };
     let pr = requests.iter().find(|r| r.id == request_id).unwrap();
     assert!(pr.caller.remote);
     assert_eq!(pr.caller.host.as_deref(), Some("build-1"));
-    s.ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    s.ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!("pair_wait")
     };
     let token = token.unwrap().expose().to_owned();
     let (c, reply) = Client::connect(
         &s.remote.socket(),
-        ClientAuth::AgentToken {
-            token: SecretValue::new(token.clone()),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new(token.clone()) },
     )
     .await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Agent { .. },
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Agent { .. }, .. })),
         "{reply:?}"
     );
     (c, token)
 }
 
 async fn pending_of(ap: &mut Client, id: sesa_core::ids::RequestId) -> PendingApproval {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     requests.into_iter().find(|r| r.id == id).unwrap()
 }
 
 fn values(r: &Response) -> Vec<(String, String)> {
     match r {
-        Response::AccessGranted { values, .. } => values
-            .iter()
-            .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-            .collect(),
+        Response::AccessGranted { values, .. } => {
+            values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect()
+        }
         other => panic!("expected access_granted, got {other:?}"),
     }
 }
@@ -249,9 +219,7 @@ async fn relay_pairing_is_shown_with_host_and_fingerprint() {
     let remote = start_relay(h.daemon.socket_path()).await;
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:build-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:build-1".into() },
     )
     .await;
     // A relay pairs with a key only.
@@ -265,10 +233,7 @@ async fn relay_pairing_is_shown_with_host_and_fingerprint() {
             relay: Some(relay_info()),
         })
         .await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
@@ -285,9 +250,7 @@ async fn relay_pairing_is_shown_with_host_and_fingerprint() {
     };
     let pr = pending_of(&mut ap, request_id).await;
     match &pr.kind {
-        PendingKind::Pairing {
-            relay, fingerprint, ..
-        } => {
+        PendingKind::Pairing { relay, fingerprint, .. } => {
             assert_eq!(relay.as_ref().unwrap().host, "build-1");
             assert_eq!(
                 fingerprint.as_deref(),
@@ -301,9 +264,7 @@ async fn relay_pairing_is_shown_with_host_and_fingerprint() {
         panic!()
     };
     // Listed as a relay.
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     let a = agents.iter().find(|a| a.id == agent_id).unwrap();
     assert_eq!(a.relay.as_ref().unwrap().host, "build-1");
     // The relay key does not authenticate as an agent.
@@ -320,13 +281,7 @@ async fn relay_pairing_is_shown_with_host_and_fingerprint() {
     )
     .await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                ..
-            }
-        ),
+        matches!(reply, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }),
         "{reply:?}"
     );
 }
@@ -348,8 +303,7 @@ async fn remote_request_is_marked_remote_and_values_pass_through() {
     // The relay reported the chain of this (test) process.
     assert_eq!(rc.chain.first().map(|c| c.pid), Some(std::process::id()));
     assert_eq!(p.caller.pid, std::process::id());
-    s.ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    s.ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     let r = agent.call(Request::WaitDecision { request_id }).await;
     let v = values(&r);
     assert_eq!(v.len(), 2);
@@ -357,10 +311,7 @@ async fn remote_request_is_marked_remote_and_values_pass_through() {
     // Audit and mirror text name the remote host.
     let tail = s.h.daemon.audit_tail(50);
     assert!(
-        tail.iter().any(|e| e
-            .caller
-            .as_deref()
-            .is_some_and(|c| c.contains("[remote: build-1]"))),
+        tail.iter().any(|e| e.caller.as_deref().is_some_and(|c| c.contains("[remote: build-1]"))),
         "{tail:?}"
     );
 }
@@ -370,86 +321,54 @@ async fn grants_from_remote_requests_are_bound_to_the_relay_host() {
     let mut s = setup().await;
     let (mut agent, token) = remote_agent(&mut s, "remote-agent").await;
     // The agent itself is bound to the relay host.
-    let Response::Agents { agents } = s.ap.call(Request::ListAgents).await else {
-        panic!()
-    };
-    let a = agents
-        .iter()
-        .find(|a| a.display_name == "remote-agent")
-        .unwrap();
+    let Response::Agents { agents } = s.ap.call(Request::ListAgents).await else { panic!() };
+    let a = agents.iter().find(|a| a.display_name == "remote-agent").unwrap();
     assert_eq!(a.bindings.host.as_deref(), Some("build-1"));
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    s.ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    s.ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     agent.call(Request::WaitDecision { request_id }).await;
-    let Response::AllGrants { grants } = s.ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = s.ap.call(Request::ListAllGrants).await else { panic!() };
     let g = grants.iter().find(|g| g.agent_id == a.id).unwrap().clone();
     assert_eq!(g.bindings.host.as_deref(), Some("build-1"));
     // Matching host: served without a new approval.
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
     // The same agent used locally (caller host = the laptop) does not match the binding.
     let (mut local, reply) = s.h.connect_agent(&token).await;
     assert!(matches!(reply, HelloReply::Accepted(_)));
     assert!(
-        !matches!(
-            local.access(LOGIN, MAP, false).await,
-            Response::AccessGranted { .. }
-        ),
+        !matches!(local.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }),
         "host-bound grant must not match a local caller"
     );
     // Narrowed to local callers only: a remote request needs approval again.
     let r =
         s.ap.call(Request::UpdateGrant {
             grant_id: g.id,
-            changes: GrantChanges {
-                host: Some(None),
-                ..Default::default()
-            },
+            changes: GrantChanges { host: Some(None), ..Default::default() },
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
     assert!(
-        !matches!(
-            agent.access(LOGIN, MAP, false).await,
-            Response::AccessGranted { .. }
-        ),
+        !matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }),
         "a local grant must not match a remote request"
     );
     // Widened to any host: matches again.
     let r =
         s.ap.call(Request::UpdateGrant {
             grant_id: g.id,
-            changes: GrantChanges {
-                host: Some(Some("*".into())),
-                ..Default::default()
-            },
+            changes: GrantChanges { host: Some(Some("*".into())), ..Default::default() },
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
     // Another relay host does not match.
     s.ap.call(Request::UpdateGrant {
         grant_id: g.id,
-        changes: GrantChanges {
-            host: Some(Some("other-host".into())),
-            ..Default::default()
-        },
+        changes: GrantChanges { host: Some(Some("other-host".into())), ..Default::default() },
     })
     .await;
-    assert!(!matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(!matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
 }
 
 #[tokio::test]
@@ -458,9 +377,7 @@ async fn ed25519_agent_works_end_to_end_through_the_relay() {
     let key = SigningKey::from_bytes(&[3u8; 32]);
     let (mut p, _) = Client::connect(
         &s.remote.socket(),
-        ClientAuth::Pairing {
-            display_name: "key-agent".into(),
-        },
+        ClientAuth::Pairing { display_name: "key-agent".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -476,8 +393,7 @@ async fn ed25519_agent_works_end_to_end_through_the_relay() {
     else {
         panic!()
     };
-    s.ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    s.ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!()
     };
@@ -494,19 +410,10 @@ async fn ed25519_agent_works_end_to_end_through_the_relay() {
     )
     .await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Agent { .. },
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Agent { .. }, .. })),
         "{reply:?}"
     );
-    assert!(matches!(
-        c.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
+    assert!(matches!(c.access(LOGIN, MAP, false).await, Response::AccessPending { .. }));
     // A signature over another socket's inode is useless.
     let k = key.clone();
     let wrong = move |ch: &[u8]| B64.encode(k.sign(&auth_message(ch, relay_inode + 1)).to_bytes());
@@ -517,13 +424,7 @@ async fn ed25519_agent_works_end_to_end_through_the_relay() {
         Some(&wrong),
     )
     .await;
-    assert!(matches!(
-        reply,
-        HelloReply::Rejected {
-            code: ErrorCode::Unauthorized,
-            ..
-        }
-    ));
+    assert!(matches!(reply, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }));
 }
 
 #[tokio::test]
@@ -531,9 +432,7 @@ async fn approver_role_is_refused_over_the_relay() {
     let s = setup().await;
     let (_c, reply) = Client::connect(
         &s.remote.socket(),
-        ClientAuth::Approver {
-            secret: SecretValue::new(s.h.secret()),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(s.h.secret()) },
     )
     .await;
     match reply {
@@ -552,9 +451,7 @@ async fn missing_upstream_gives_a_clear_error() {
     remote.write_key(Some(AgentId::new()));
     let (_c, reply) = Client::connect(
         &remote.socket(),
-        ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_x"),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new("sesa_x") },
     )
     .await;
     match reply {
@@ -572,43 +469,29 @@ async fn unpaired_and_revoked_relays_are_refused_with_a_hint() {
     let h = H::start(common::BASE_CONFIG, MockFactory::new().unlocked()).await;
     let mut ap = h.approver().await;
     let remote = start_relay(h.daemon.socket_path()).await;
-    let agent = ClientAuth::AgentToken {
-        token: SecretValue::new("sesa_x"),
-    };
+    let agent = ClientAuth::AgentToken { token: SecretValue::new("sesa_x") };
     // No key file at all.
     let (_c, reply) = Client::connect(&remote.socket(), agent.clone()).await;
-    let HelloReply::Rejected { code, message } = reply else {
-        panic!()
-    };
+    let HelloReply::Rejected { code, message } = reply else { panic!() };
     assert_eq!(code, ErrorCode::Unavailable);
     assert!(message.contains("sesa relay pair"), "{message}");
     // A key the daemon does not know.
     remote.write_key(Some(AgentId::new()));
     let (_c, reply) = Client::connect(&remote.socket(), agent.clone()).await;
-    let HelloReply::Rejected { code, message } = reply else {
-        panic!()
-    };
+    let HelloReply::Rejected { code, message } = reply else { panic!() };
     assert_eq!(code, ErrorCode::Unauthorized);
     assert!(message.contains("refused"), "{message}");
     // Paired, then revoked.
     let id = pair_relay(&h, &mut ap, &remote, Some(RelayTrust::Personal)).await;
     let (_c, reply) = Client::connect(&remote.socket(), agent.clone()).await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                ..
-            }
-        ),
+        matches!(reply, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }),
         "token is unknown, but the relay got through"
     );
     let r = ap.call(Request::RemoveAgent { agent_id: id }).await;
     assert_eq!(r, Response::Ok);
     let (_c, reply) = Client::connect(&remote.socket(), agent).await;
-    let HelloReply::Rejected { message, .. } = reply else {
-        panic!()
-    };
+    let HelloReply::Rejected { message, .. } = reply else { panic!() };
     assert!(message.contains("refused"), "{message}");
 }
 
@@ -619,11 +502,7 @@ async fn raw_relay(
     hello: &RelayHello,
     sign_with: &SigningKey,
     signed_hello: &RelayHello,
-) -> (
-    HelloReply,
-    tokio::net::unix::OwnedReadHalf,
-    tokio::net::unix::OwnedWriteHalf,
-) {
+) -> (HelloReply, tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf) {
     let s = UnixStream::connect(sock).await.unwrap();
     let (mut rd, mut wr) = s.into_split();
     write_frame(
@@ -632,10 +511,7 @@ async fn raw_relay(
             features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Relay,
-            auth: ClientAuth::Relay {
-                relay_id,
-                hello: hello.clone(),
-            },
+            auth: ClientAuth::Relay { relay_id, hello: hello.clone() },
             hints: None,
         },
     )
@@ -647,9 +523,7 @@ async fn raw_relay(
     };
     let ch = B64.decode(challenge).unwrap();
     let signature = B64.encode(sign_with.sign(&relay_message(&ch, signed_hello)).to_bytes());
-    write_frame(&mut wr, &ClientProof { signature })
-        .await
-        .unwrap();
+    write_frame(&mut wr, &ClientProof { signature }).await.unwrap();
     (read_frame(&mut rd).await.unwrap(), rd, wr)
 }
 
@@ -684,24 +558,11 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
     // Valid signature: accepted, and the next frame is the agent's hello.
     let (reply, ..) = raw_relay(&sock, s.relay_id, &h0, &s.remote.key, &h0).await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Relay { .. },
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Relay { .. }, .. })),
         "{reply:?}"
     );
-    let unauthorized = |r: &HelloReply| {
-        matches!(
-            r,
-            HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                ..
-            }
-        )
-    };
+    let unauthorized =
+        |r: &HelloReply| matches!(r, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. });
     // Signed over a different hello (a forged peer or host) -> rejected.
     let mut forged = h0.clone();
     forged.relay_host = "trusted-host".into();
@@ -727,35 +588,20 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
             features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Relay,
-            auth: ClientAuth::Relay {
-                relay_id: s.relay_id,
-                hello: h0.clone(),
-            },
+            auth: ClientAuth::Relay { relay_id: s.relay_id, hello: h0.clone() },
             hints: None,
         },
     )
     .await
     .unwrap();
     let _: HelloReply = read_frame(&mut rd).await.unwrap();
-    write_frame(
-        &mut wr,
-        &ClientProof {
-            signature: "AAAA".into(),
-        },
-    )
-    .await
-    .unwrap();
+    write_frame(&mut wr, &ClientProof { signature: "AAAA".into() }).await.unwrap();
     let reply: HelloReply = read_frame(&mut rd).await.unwrap();
     assert!(unauthorized(&reply), "{reply:?}");
     // An ordinary agent is no relay: its key cannot open a relay handshake.
     let agent_key = SigningKey::from_bytes(&[3u8; 32]);
-    let (mut p, _) = Client::connect(
-        &sock,
-        ClientAuth::Pairing {
-            display_name: "plain".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(&sock, ClientAuth::Pairing { display_name: "plain".into() }).await;
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
             display_name: "plain".into(),
@@ -770,8 +616,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
         panic!()
     };
     let mut ap = s.h.approver().await;
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!()
     };
@@ -786,10 +631,7 @@ async fn forged_or_unsigned_relay_hello_is_rejected() {
             features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
-            auth: ClientAuth::Relay {
-                relay_id: s.relay_id,
-                hello: h0.clone(),
-            },
+            auth: ClientAuth::Relay { relay_id: s.relay_id, hello: h0.clone() },
             hints: None,
         },
     )
@@ -812,35 +654,21 @@ async fn approver_hello_after_a_valid_relay_handshake_is_forbidden() {
             features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
-            auth: ClientAuth::Approver {
-                secret: SecretValue::new(s.h.secret()),
-            },
+            auth: ClientAuth::Approver { secret: SecretValue::new(s.h.secret()) },
             hints: None,
         },
     )
     .await
     .unwrap();
     let reply: HelloReply = read_frame(&mut rd).await.unwrap();
-    assert!(
-        matches!(
-            reply,
-            HelloReply::Rejected {
-                code: ErrorCode::Forbidden,
-                ..
-            }
-        ),
-        "{reply:?}"
-    );
+    assert!(matches!(reply, HelloReply::Rejected { code: ErrorCode::Forbidden, .. }), "{reply:?}");
 }
 
 /// The test process stands in for the local `ssh` client: its own exe is listed as an ssh client.
 fn ssh_peer_config() -> String {
     let exe = std::env::current_exe().unwrap();
     let name = exe.file_name().unwrap().to_str().unwrap().to_owned();
-    format!(
-        "{}\n[ssh_forward]\nssh_clients = [\"ssh\", \"{name}\"]\n",
-        common::BASE_CONFIG
-    )
+    format!("{}\n[ssh_forward]\nssh_clients = [\"ssh\", \"{name}\"]\n", common::BASE_CONFIG)
 }
 
 fn bypass_count(s: &Setup) -> usize {
@@ -864,29 +692,16 @@ async fn ssh_peer_without_relay_hello_is_rejected_and_audited() {
     s.h.daemon.reload_config().await.unwrap();
     let sock = s.h.daemon.socket_path().to_owned();
     // Plain agent hello, approver hello and a bad pairing request from the ssh peer.
-    let (_c, reply) = Client::connect(
-        &sock,
-        ClientAuth::AgentToken {
-            token: SecretValue::new("not-a-token"),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&sock, ClientAuth::AgentToken { token: SecretValue::new("not-a-token") })
+            .await;
     assert!(is_bypass_rejection(&reply), "{reply:?}");
-    let (_c, reply) = Client::connect(
-        &sock,
-        ClientAuth::Approver {
-            secret: SecretValue::new(s.h.secret()),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&sock, ClientAuth::Approver { secret: SecretValue::new(s.h.secret()) })
+            .await;
     assert!(is_bypass_rejection(&reply), "{reply:?}");
-    let (mut p, reply) = Client::connect(
-        &sock,
-        ClientAuth::Pairing {
-            display_name: "sneaky".into(),
-        },
-    )
-    .await;
+    let (mut p, reply) =
+        Client::connect(&sock, ClientAuth::Pairing { display_name: "sneaky".into() }).await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
     assert!(matches!(
         p.call(Request::PairStart {
@@ -898,33 +713,18 @@ async fn ssh_peer_without_relay_hello_is_rejected_and_audited() {
             relay: None,
         })
         .await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
     // Forged relay hello (signed with a foreign key) is rejected the same way.
     let h0 = hello();
-    let (reply, ..) = raw_relay(
-        &sock,
-        s.relay_id,
-        &h0,
-        &SigningKey::from_bytes(&[1; 32]),
-        &h0,
-    )
-    .await;
+    let (reply, ..) =
+        raw_relay(&sock, s.relay_id, &h0, &SigningKey::from_bytes(&[1; 32]), &h0).await;
     assert!(is_bypass_rejection(&reply), "{reply:?}");
     assert_eq!(bypass_count(&s), 3);
     // A valid relay hello is accepted, and the agent behind it works as usual.
     let (reply, ..) = raw_relay(&sock, s.relay_id, &h0, &s.remote.key, &h0).await;
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Relay { .. },
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Relay { .. }, .. })),
         "{reply:?}"
     );
     let (mut agent, token) = remote_agent(&mut s, "ssh-ok").await;
@@ -938,9 +738,7 @@ async fn non_ssh_peers_are_unaffected() {
     let s = setup().await;
     let (_c, reply) = Client::connect(
         s.h.daemon.socket_path(),
-        ClientAuth::AgentToken {
-            token: SecretValue::new("x"),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new("x") },
     )
     .await;
     assert!(!is_bypass_rejection(&reply), "{reply:?}");

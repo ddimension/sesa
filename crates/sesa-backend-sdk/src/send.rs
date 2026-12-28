@@ -105,11 +105,7 @@ pub(crate) fn password_hash(password: &str, key: &[u8; 16]) -> String {
 
 /// Access URL `<web base>/#/send/<accessId>/<base64url(k)>`.
 pub(crate) fn access_url(web_base: &str, access_id: &str, key: &[u8; 16]) -> String {
-    format!(
-        "{}/#/send/{access_id}/{}",
-        web_base.trim_end_matches('/'),
-        URL_SAFE_NO_PAD.encode(key)
-    )
+    format!("{}/#/send/{access_id}/{}", web_base.trim_end_matches('/'), URL_SAFE_NO_PAD.encode(key))
 }
 
 fn enc(
@@ -129,9 +125,8 @@ pub(crate) fn build(
 ) -> Result<BuiltSend> {
     check_size(send)?;
     let mut ctx = store.context();
-    let send_key = ctx
-        .derive_shareable_key(Zeroizing::new(*key), "send", Some("send"))
-        .map_err(crypto)?;
+    let send_key =
+        ctx.derive_shareable_key(Zeroizing::new(*key), "send", Some("send")).map_err(crypto)?;
     let name = enc(&mut ctx, send_key, &send.name)?;
     let notes = match send.notes.as_deref().filter(|n| !n.is_empty()) {
         Some(n) => Some(enc(&mut ctx, send_key, n)?),
@@ -140,13 +135,7 @@ pub(crate) fn build(
     let (kind, text, file, file_data, file_length) = match &send.content {
         NewSendContent::Text(t) => {
             let text = enc(&mut ctx, send_key, t.expose_secret())?;
-            (
-                0,
-                Some(json!({ "text": text, "hidden": false })),
-                None,
-                None,
-                None,
-            )
+            (0, Some(json!({ "text": text, "hidden": false })), None, None, None)
         }
         NewSendContent::File { file_name, content } => {
             let buf = OctetStreamBytes::from(content.as_slice())
@@ -170,11 +159,7 @@ pub(crate) fn build(
         .map_err(crypto)?
         .to_string();
     // Required since Vaultwarden 1.38, ignored before.
-    let auth_type = if send.password.is_some() {
-        AuthType::Password
-    } else {
-        AuthType::None
-    };
+    let auth_type = if send.password.is_some() { AuthType::Password } else { AuthType::None };
     let mut body = json!({
         "type": kind,
         "authType": auth_type,
@@ -193,11 +178,7 @@ pub(crate) fn build(
     if let Some(len) = file_length {
         body["fileLength"] = json!(len);
     }
-    Ok(BuiltSend {
-        body,
-        file_data,
-        key,
-    })
+    Ok(BuiltSend { body, file_data, key })
 }
 
 #[cfg(test)]
@@ -212,8 +193,7 @@ mod tests {
         {
             let mut ctx = store.context_mut();
             let k = ctx.make_symmetric_key(SymmetricKeyAlgorithm::Aes256CbcHmac);
-            ctx.persist_symmetric_key(k, SymmetricKeySlotId::User)
-                .unwrap();
+            ctx.persist_symmetric_key(k, SymmetricKeySlotId::User).unwrap();
         }
         store
     }
@@ -235,9 +215,7 @@ mod tests {
     /// Independent receiver path: derive the shareable key again from the URL key.
     fn dec_with_url_key(store: &KeyStore<KeySlotIds>, url: &str, enc: &str) -> Vec<u8> {
         use bitwarden_crypto::Decryptable;
-        let k = URL_SAFE_NO_PAD
-            .decode(url.rsplit('/').next().unwrap())
-            .unwrap();
+        let k = URL_SAFE_NO_PAD.decode(url.rsplit('/').next().unwrap()).unwrap();
         let mut ctx = store.context();
         let sk = ctx
             .derive_shareable_key(
@@ -298,10 +276,7 @@ mod tests {
         // Encrypted buffer -> EncString -> decrypt with the shareable key.
         let enc = EncString::from_buffer(data).unwrap().to_string();
         assert_eq!(dec_with_url_key(&st, &url, &enc), content);
-        assert_eq!(
-            b.body["password"].as_str().unwrap(),
-            password_hash("pw", &b.key)
-        );
+        assert_eq!(b.body["password"].as_str().unwrap(), password_hash("pw", &b.key));
     }
 
     #[test]

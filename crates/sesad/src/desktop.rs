@@ -27,15 +27,8 @@ pub fn load_or_create(state_dir: &Path) -> Result<String> {
     }
     let mut b = [0u8; 8];
     rand::rng().fill_bytes(&mut b);
-    let id = format!(
-        "desk-{}",
-        b.iter().map(|x| format!("{x:02x}")).collect::<String>()
-    );
-    let mut f = crate::os::private_options()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&p)?;
+    let id = format!("desk-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    let mut f = crate::os::private_options().write(true).create(true).truncate(true).open(&p)?;
     writeln!(f, "{id}")?;
     Ok(id)
 }

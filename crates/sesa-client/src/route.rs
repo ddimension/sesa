@@ -65,22 +65,13 @@ pub fn parse_hop(raw: &str) -> Result<Hop, String> {
         None => (None, s),
     };
     let (host, port) = if let Some(r) = rest.strip_prefix('[') {
-        let (addr, tail) = r
-            .split_once(']')
-            .ok_or_else(|| bad("a `[` without a closing `]`"))?;
-        if addr.is_empty()
-            || !addr
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
+        let (addr, tail) = r.split_once(']').ok_or_else(|| bad("a `[` without a closing `]`"))?;
+        if addr.is_empty() || !addr.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
             return Err(bad("not an IPv6 address"));
         }
         let port = match tail {
             "" => None,
-            t => Some(
-                t.strip_prefix(':')
-                    .ok_or_else(|| bad("expected `:port` after `]`"))?,
-            ),
+            t => Some(t.strip_prefix(':').ok_or_else(|| bad("expected `:port` after `]`"))?),
         };
         (addr.to_owned(), port)
     } else {
@@ -95,9 +86,7 @@ pub fn parse_hop(raw: &str) -> Result<Hop, String> {
         }
     };
     if !word_ok(&host, &[':']) {
-        return Err(bad(
-            "the host may only contain letters, digits, `.`, `_` and `-`",
-        ));
+        return Err(bad("the host may only contain letters, digits, `.`, `_` and `-`"));
     }
     let port = match port {
         None => None,
@@ -142,10 +131,7 @@ impl Hop {
 }
 
 fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(80)
-        .collect()
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(80).collect()
 }
 
 /// Validates and normalizes a `jump` list: at most [`MAX_HOPS`] entries, each a
@@ -154,18 +140,12 @@ pub fn normalize_jump(list: &[String]) -> Result<Vec<String>, String> {
     if list.len() > MAX_HOPS {
         return Err(format!("at most {MAX_HOPS} jump hosts are supported"));
     }
-    list.iter()
-        .map(|h| parse_hop(h).map(|h| h.token()))
-        .collect()
+    list.iter().map(|h| parse_hop(h).map(|h| h.token())).collect()
 }
 
 /// `-J a,b ` for the approved string; empty without a route.
 pub fn jump_marker(jump: &[String]) -> String {
-    if jump.is_empty() {
-        String::new()
-    } else {
-        format!("-J {} ", jump.join(","))
-    }
+    if jump.is_empty() { String::new() } else { format!("-J {} ", jump.join(",")) }
 }
 
 /// Splits the `ProxyJump` value of `ssh -G` (`a,user@b:2222`) into normalized tokens. Only the
@@ -271,8 +251,7 @@ pub fn proxy_command_line(words: &[String]) -> Result<String, String> {
 fn windows_quote(w: &str, force: bool) -> String {
     if !force
         && !w.is_empty()
-        && w.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@+[]\\".contains(c))
+        && w.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@+[]\\".contains(c))
     {
         return w.to_owned();
     }
@@ -300,10 +279,7 @@ fn windows_quote(w: &str, force: bool) -> String {
 
 /// [`proxy_command_line`] for one platform.
 fn proxy_command_line_for(words: &[String], windows: bool) -> Result<String, String> {
-    if let Some(w) = words
-        .iter()
-        .find(|w| w.contains('%') || w.chars().any(char::is_control))
-    {
+    if let Some(w) = words.iter().find(|w| w.contains('%') || w.chars().any(char::is_control)) {
         return Err(format!(
             "`{}` cannot be part of a ProxyCommand (it contains `%` or a control character)",
             clean(w)
@@ -314,13 +290,7 @@ fn proxy_command_line_for(words: &[String], windows: bool) -> Result<String, Str
         .enumerate()
         // Windows: the program (first word) is quoted always, so that OpenSSH passes the line
         // to `CreateProcess` as it is
-        .map(|(i, w)| {
-            if windows {
-                windows_quote(w, i == 0)
-            } else {
-                shell_quote(w)
-            }
-        })
+        .map(|(i, w)| if windows { windows_quote(w, i == 0) } else { shell_quote(w) })
         .collect::<Vec<_>>()
         .join(" "))
 }
@@ -354,19 +324,9 @@ fn build_proxy_command_for(
             proxy: Some(inner.take().unwrap_or_else(|| "none".to_owned())),
             forward: Some(h.forward.clone()),
         };
-        let mut argv = build_prefix_via(
-            &h.target,
-            &h.identity,
-            h.known_hosts.as_deref(),
-            &h.auth,
-            &via,
-        )?;
-        harden_prefix(
-            &mut argv,
-            h.alias.as_deref(),
-            version,
-            h.known_hosts_command,
-        )?;
+        let mut argv =
+            build_prefix_via(&h.target, &h.identity, h.known_hosts.as_deref(), &h.auth, &via)?;
+        harden_prefix(&mut argv, h.alias.as_deref(), version, h.known_hosts_command)?;
         argv[0] = ssh_program.to_owned();
         let mut words = Vec::new();
         if !h.env.is_empty() {
@@ -445,10 +405,7 @@ mod tests {
         .map(str::to_owned)
         .to_vec();
         let line = proxy_command_line_for(&inner, true).unwrap();
-        assert!(
-            line.starts_with(r#""C:\Windows\System32\OpenSSH\ssh.exe" -o "#),
-            "{line}"
-        );
+        assert!(line.starts_with(r#""C:\Windows\System32\OpenSSH\ssh.exe" -o "#), "{line}");
         assert_eq!(crt_split(&line), inner);
         // the whole line as one word of an outer command, twice nested
         let mut nested = line;
@@ -565,10 +522,7 @@ mod tests {
     #[cfg(unix)]
     fn launch(host: &str, forward: &str, kh: &str) -> HopLaunch {
         HopLaunch {
-            target: SshTarget {
-                host: host.into(),
-                ..Default::default()
-            },
+            target: SshTarget { host: host.into(), ..Default::default() },
             identity: Identity::LocalAgent,
             known_hosts: Some(PathBuf::from(kh)),
             auth: PasswordAuth::None,
@@ -653,10 +607,7 @@ mod tests {
         assert!(c.contains("/usr/bin/env SSH_ASKPASS=/run/u/ap"), "{c}");
         assert!(c.contains("SESA_ASKPASS_SOCKET=/run/u/a-1.sock"), "{c}");
         assert!(c.contains("BatchMode=no"), "{c}");
-        assert!(
-            c.contains("PreferredAuthentications=keyboard-interactive,password"),
-            "{c}"
-        );
+        assert!(c.contains("PreferredAuthentications=keyboard-interactive,password"), "{c}");
     }
 
     #[test]

@@ -140,18 +140,9 @@ impl Tok {
         o.entry("iat").or_insert(json!(self.now - 5));
         o.entry("nbf").or_insert(json!(self.now - 5));
         o.entry("exp").or_insert(json!(self.now + 1800));
-        o.entry("jti")
-            .or_insert(json!(format!("jti-{}", rand::random::<u64>())));
-        let alg = if self.alg == Alg::Rs256 {
-            "RS256"
-        } else {
-            "ES256"
-        };
-        sign(
-            self.alg,
-            &json!({"alg": alg, "typ": "JWT", "kid": self.kid}),
-            &c,
-        )
+        o.entry("jti").or_insert(json!(format!("jti-{}", rand::random::<u64>())));
+        let alg = if self.alg == Alg::Rs256 { "RS256" } else { "ES256" };
+        sign(self.alg, &json!({"alg": alg, "typ": "JWT", "kid": self.kid}), &c)
     }
 }
 
@@ -190,11 +181,7 @@ impl Stub {
                         "/jwks" => k.lock().unwrap().to_string(),
                         _ => String::new(),
                     };
-                    let status = if body.is_empty() {
-                        "404 Not Found"
-                    } else {
-                        "200 OK"
-                    };
+                    let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
                     let _ = s
                         .write_all(
                             format!(
@@ -211,12 +198,7 @@ impl Stub {
     }
 
     fn jwks_hits(&self) -> usize {
-        self.hits
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|p| *p == "/jwks")
-            .count()
+        self.hits.lock().unwrap().iter().filter(|p| *p == "/jwks").count()
     }
 }
 
@@ -252,13 +234,7 @@ async fn start(stub: &Stub, extra_issuer: &str) -> (H, Client) {
 // --------------------------------------------------------------------------- client helpers
 
 async fn connect_oidc(sock: &std::path::Path, jwt: String) -> (Client, HelloReply) {
-    Client::connect(
-        sock,
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(jwt),
-        },
-    )
-    .await
+    Client::connect(sock, ClientAuth::Oidc { jwt: SecretValue::new(jwt) }).await
 }
 
 async fn next_pairing(ap: &mut Client) -> PendingApproval {
@@ -294,10 +270,7 @@ async fn decide(
         duration,
         renew_secs: Some(3600),
         mapping: None,
-        bindings: claims.map(|claims| Bindings {
-            claims,
-            ..Default::default()
-        }),
+        bindings: claims.map(|claims| Bindings { claims, ..Default::default() }),
         note: None,
         output_mode: None,
         command_pattern: None,
@@ -320,25 +293,14 @@ async fn pair_on(
 ) -> (Client, PendingApproval) {
     let approve = async {
         let p = next_pairing(ap).await;
-        let PendingKind::Pairing { workload, .. } = &p.kind else {
-            unreachable!()
-        };
+        let PendingKind::Pairing { workload, .. } = &p.kind else { unreachable!() };
         assert!(workload.is_some());
-        assert_eq!(
-            decide(ap, p.id, GrantDuration::Once, None, false).await,
-            Response::Ok
-        );
+        assert_eq!(decide(ap, p.id, GrantDuration::Once, None, false).await, Response::Ok);
         p
     };
     let ((c, reply), p) = tokio::join!(connect_oidc(sock, jwt), approve);
     assert!(
-        matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Agent { .. },
-                ..
-            })
-        ),
+        matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Agent { .. }, .. })),
         "{reply:?}"
     );
     (c, p)
@@ -366,32 +328,14 @@ async fn workload_pairing_shows_the_claims_and_creates_a_workload_agent() {
     let jwt = Tok::new(&stub.base, now_ts(&h)).build();
     let (_c, p) = pair_on(h.daemon.socket_path(), &mut ap, jwt.clone()).await;
     assert_eq!(p.agent_name, format!("ci:gitlab:{PROJECT}"));
-    let PendingKind::Pairing { workload, .. } = &p.kind else {
-        unreachable!()
-    };
+    let PendingKind::Pairing { workload, .. } = &p.kind else { unreachable!() };
     let w = workload.as_ref().unwrap();
-    assert_eq!(
-        (w.issuer.as_str(), w.identity.as_str()),
-        ("gitlab", PROJECT)
-    );
-    let o = p
-        .caller
-        .oidc
-        .as_ref()
-        .expect("validated claims in the approval");
-    assert!(
-        o.display_rows()
-            .iter()
-            .any(|(k, v)| k == "ref_protected" && v == "true")
-    );
+    assert_eq!((w.issuer.as_str(), w.identity.as_str()), ("gitlab", PROJECT));
+    let o = p.caller.oidc.as_ref().expect("validated claims in the approval");
+    assert!(o.display_rows().iter().any(|(k, v)| k == "ref_protected" && v == "true"));
     // a workload agent without secret, listed with issuer and identity
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
-    let a = agents
-        .iter()
-        .find(|a| a.workload.is_some())
-        .expect("workload agent");
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
+    let a = agents.iter().find(|a| a.workload.is_some()).expect("workload agent");
     assert_eq!(a.workload.as_ref().unwrap().identity, PROJECT);
     no_token_in_audit(&h, &jwt);
 }
@@ -410,19 +354,11 @@ async fn access_is_bound_to_the_claims_and_a_mismatch_asks_again() {
     };
     let p = next_access(&mut ap).await;
     assert_eq!(p.id, request_id);
-    assert_eq!(
-        decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await,
-        Response::Ok
-    );
+    assert_eq!(decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await, Response::Ok);
     assert!(granted(&c.call(Request::WaitDecision { request_id }).await));
     // the grant carries the claims (project_path, ref_protected, environment)
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
-    let g = grants
-        .iter()
-        .find(|g| !g.bindings.claims.is_empty())
-        .expect("claim grant");
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
+    let g = grants.iter().find(|g| !g.bindings.claims.is_empty()).expect("claim grant");
     let text = sesa_core::oidc::constraints_text(&g.bindings.claims);
     assert!(
         text.contains("project_path=infra/switches") && text.contains("ref_protected=true"),
@@ -432,17 +368,13 @@ async fn access_is_bound_to_the_claims_and_a_mismatch_asks_again() {
     let mut c2 = {
         let (c, r) = Client::connect(
             h.daemon.socket_path(),
-            ClientAuth::Oidc {
-                jwt: SecretValue::new(Tok::new(&stub.base, now).build()),
-            },
+            ClientAuth::Oidc { jwt: SecretValue::new(Tok::new(&stub.base, now).build()) },
         )
         .await;
         assert!(matches!(r, HelloReply::Accepted(_)), "{r:?}");
         c
     };
-    assert!(granted(
-        &c2.access("switch", "SW_PASS=password", false).await
-    ));
+    assert!(granted(&c2.access("switch", "SW_PASS=password", false).await));
     // an unprotected branch of the same project does not match: a new approval, not a silent deny
     let mut c3 = {
         let tok = Tok::new(&stub.base, now)
@@ -451,9 +383,7 @@ async fn access_is_bound_to_the_claims_and_a_mismatch_asks_again() {
             .build();
         let (c, r) = Client::connect(
             h.daemon.socket_path(),
-            ClientAuth::Oidc {
-                jwt: SecretValue::new(tok),
-            },
+            ClientAuth::Oidc { jwt: SecretValue::new(tok) },
         )
         .await;
         assert!(matches!(r, HelloReply::Accepted(_)), "{r:?}");
@@ -483,24 +413,12 @@ async fn approver_can_edit_the_constraints_and_grants_edit_changes_them() {
         ClaimConstraint::parse("project_path=infra/*").unwrap(),
     ];
     assert_eq!(
-        decide(
-            &mut ap,
-            p.id,
-            GrantDuration::For(3600),
-            Some(only_ref),
-            false
-        )
-        .await,
+        decide(&mut ap, p.id, GrantDuration::For(3600), Some(only_ref), false).await,
         Response::Ok
     );
     assert!(granted(&c.call(Request::WaitDecision { request_id }).await));
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
-    let g = grants
-        .iter()
-        .find(|g| !g.bindings.claims.is_empty())
-        .unwrap();
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
+    let g = grants.iter().find(|g| !g.bindings.claims.is_empty()).unwrap();
     assert_eq!(
         sesa_core::oidc::constraints_text(&g.bindings.claims),
         "ref=main; project_path=infra/*"
@@ -518,9 +436,7 @@ async fn approver_can_edit_the_constraints_and_grants_edit_changes_them() {
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
     let (mut c2, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(Tok::new(&stub.base, now).build()),
-        },
+        ClientAuth::Oidc { jwt: SecretValue::new(Tok::new(&stub.base, now).build()) },
     )
     .await;
     assert!(matches!(
@@ -535,34 +451,20 @@ async fn invalid_tokens_are_rejected_at_the_hello() {
     let (h, _ap) = start(&stub, "").await;
     let now = now_ts(&h);
     let bad = [
-        Tok::new(&stub.base, now)
-            .set("aud", json!("someone-else"))
-            .build(),
-        Tok::new(&stub.base, now)
-            .set("exp", json!(now - 1000))
-            .build(),
-        Tok::new(&stub.base, now)
-            .set("iss", json!("https://evil.example"))
-            .build(),
-        Tok::new(&stub.base, now)
-            .set("nbf", json!(now + 1000))
-            .build(),
-        Tok::new(&stub.base, now)
-            .set("iat", json!(now - 7200))
-            .build(),
+        Tok::new(&stub.base, now).set("aud", json!("someone-else")).build(),
+        Tok::new(&stub.base, now).set("exp", json!(now - 1000)).build(),
+        Tok::new(&stub.base, now).set("iss", json!("https://evil.example")).build(),
+        Tok::new(&stub.base, now).set("nbf", json!(now + 1000)).build(),
+        Tok::new(&stub.base, now).set("iat", json!(now - 7200)).build(),
         Tok::new(&stub.base, now).kid("nope").build(),
     ];
     for t in bad {
         let (_c, r) = Client::connect(
             h.daemon.socket_path(),
-            ClientAuth::Oidc {
-                jwt: SecretValue::new(t.clone()),
-            },
+            ClientAuth::Oidc { jwt: SecretValue::new(t.clone()) },
         )
         .await;
-        let HelloReply::Rejected { message, .. } = r else {
-            panic!("accepted a bad token")
-        };
+        let HelloReply::Rejected { message, .. } = r else { panic!("accepted a bad token") };
         assert!(!message.contains(&t));
     }
     // a tampered payload fails the signature
@@ -571,9 +473,7 @@ async fn invalid_tokens_are_rejected_at_the_hello() {
     parts[1] = B64U.encode(serde_json::to_vec(&json!({"iss": stub.base, "aud": AUD, "sub": "x", "project_path": "evil/x", "iat": now, "exp": now + 100})).unwrap());
     let (_c, r) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(parts.join(".")),
-        },
+        ClientAuth::Oidc { jwt: SecretValue::new(parts.join(".")) },
     )
     .await;
     assert!(matches!(r, HelloReply::Rejected { .. }));
@@ -588,19 +488,12 @@ async fn invalid_tokens_are_rejected_at_the_hello() {
         );
         let (_c, r) = Client::connect(
             h.daemon.socket_path(),
-            ClientAuth::Oidc {
-                jwt: SecretValue::new(format!("{hdr}.{pl}.AAAA")),
-            },
+            ClientAuth::Oidc { jwt: SecretValue::new(format!("{hdr}.{pl}.AAAA")) },
         )
         .await;
         assert!(matches!(r, HelloReply::Rejected { .. }), "{alg}");
     }
-    assert!(
-        h.daemon
-            .audit_tail(100)
-            .iter()
-            .any(|e| e.kind == AuditKind::OidcLogin)
-    );
+    assert!(h.daemon.audit_tail(100).iter().any(|e| e.kind == AuditKind::OidcLogin));
 }
 
 #[tokio::test]
@@ -608,12 +501,7 @@ async fn es256_and_key_rotation_refetches_on_an_unknown_kid() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "").await;
     let now = now_ts(&h);
-    let _c = pair(
-        &h,
-        &mut ap,
-        Tok::new(&stub.base, now).kid("k2").es256().build(),
-    )
-    .await;
+    let _c = pair(&h, &mut ap, Tok::new(&stub.base, now).kid("k2").es256().build()).await;
     let before = stub.jwks_hits();
     // the issuer rotates: a new kid appears; after the cooldown the unknown kid triggers a refetch
     *stub.keys.lock().unwrap() = json!({"keys": [rsa_jwk("k3")]});
@@ -621,22 +509,15 @@ async fn es256_and_key_rotation_refetches_on_an_unknown_kid() {
     let now = now_ts(&h);
     let (_c, r) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(Tok::new(&stub.base, now).kid("k3").build()),
-        },
+        ClientAuth::Oidc { jwt: SecretValue::new(Tok::new(&stub.base, now).kid("k3").build()) },
     )
     .await;
     assert!(matches!(r, HelloReply::Accepted(_)), "{r:?}");
-    assert!(
-        stub.jwks_hits() > before,
-        "the unknown kid did not refetch the keys"
-    );
+    assert!(stub.jwks_hits() > before, "the unknown kid did not refetch the keys");
     // the old key is gone
     let (_c, r) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(Tok::new(&stub.base, now).kid("k1").build()),
-        },
+        ClientAuth::Oidc { jwt: SecretValue::new(Tok::new(&stub.base, now).kid("k1").build()) },
     )
     .await;
     assert!(matches!(r, HelloReply::Rejected { .. }));
@@ -647,27 +528,13 @@ async fn discovery_is_used_without_a_jwks_url_and_jti_replay_is_refused() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "jti_replay = true").await;
     let now = now_ts(&h);
-    let tok = Tok::new(&stub.base, now)
-        .set("jti", json!("one-time"))
-        .build();
+    let tok = Tok::new(&stub.base, now).set("jti", json!("one-time")).build();
     let _c = pair(&h, &mut ap, tok.clone()).await;
-    assert!(
-        stub.hits
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|p| p == "/.well-known/openid-configuration")
-    );
-    let (_c, r) = Client::connect(
-        h.daemon.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(tok),
-        },
-    )
-    .await;
-    let HelloReply::Rejected { message, .. } = r else {
-        panic!("replay accepted")
-    };
+    assert!(stub.hits.lock().unwrap().iter().any(|p| p == "/.well-known/openid-configuration"));
+    let (_c, r) =
+        Client::connect(h.daemon.socket_path(), ClientAuth::Oidc { jwt: SecretValue::new(tok) })
+            .await;
+    let HelloReply::Rejected { message, .. } = r else { panic!("replay accepted") };
     assert!(
         message.to_lowercase().contains("replay") || message.to_lowercase().contains("used"),
         "{message}"
@@ -679,14 +546,8 @@ async fn the_connection_ends_when_the_token_expires() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "").await;
     let now = now_ts(&h);
-    let mut c = pair(
-        &h,
-        &mut ap,
-        Tok::new(&stub.base, now)
-            .set("exp", json!(now + 300))
-            .build(),
-    )
-    .await;
+    let mut c =
+        pair(&h, &mut ap, Tok::new(&stub.base, now).set("exp", json!(now + 300)).build()).await;
     h.clock.advance_secs(300 + 61);
     let r = c.call(Request::ListGrants).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
@@ -714,10 +575,7 @@ async fn workload_grants_are_limited_by_oidc_max_grant_and_never_unlimited() {
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     let r = decide(&mut ap, p.id, GrantDuration::For(5 * 86400), None, false).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
-    assert_eq!(
-        decide(&mut ap, p.id, GrantDuration::For(86400), None, false).await,
-        Response::Ok
-    );
+    assert_eq!(decide(&mut ap, p.id, GrantDuration::For(86400), None, false).await, Response::Ok);
 }
 
 #[tokio::test]
@@ -750,10 +608,7 @@ async fn adding_an_issuer_is_a_guarded_config_change() {
     text.push_str(extra);
     std::fs::write(&h.config_path, text).unwrap();
     h.daemon.reload_config().await.unwrap();
-    let p = h
-        .daemon
-        .config_pending()
-        .expect("a new trusted issuer must be held for confirmation");
+    let p = h.daemon.config_pending().expect("a new trusted issuer must be held for confirmation");
     assert!(format!("{p:?}").contains("oidc.issuer"));
 }
 
@@ -799,14 +654,7 @@ impl Http {
             .map_or(0, |v| v.trim().parse::<usize>().unwrap());
         let mut body = vec![0u8; len];
         self.0.read_exact(&mut body).await.unwrap();
-        (
-            status,
-            if body.is_empty() {
-                Value::Null
-            } else {
-                serde_json::from_slice(&body).unwrap()
-            },
-        )
+        (status, if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() })
     }
 }
 
@@ -830,51 +678,29 @@ async fn vault_jwt_login_returns_a_token_bound_to_the_workload() {
     let body = json!({"role": "gitlab", "jwt": jwt}).to_string();
     let login = tokio::spawn({
         let sock = sock.clone();
-        async move {
-            unix(&sock)
-                .await
-                .req("POST", "v1/auth/jwt/login", None, Some(&body))
-                .await
-        }
+        async move { unix(&sock).await.req("POST", "v1/auth/jwt/login", None, Some(&body)).await }
     });
     // the first login pairs the workload through an approval
     let p = next_pairing(&mut ap).await;
-    assert_eq!(
-        decide(&mut ap, p.id, GrantDuration::Once, None, false).await,
-        Response::Ok
-    );
+    assert_eq!(decide(&mut ap, p.id, GrantDuration::Once, None, false).await, Response::Ok);
     let (st, v) = login.await.unwrap();
     assert_eq!(st, 200, "{v}");
-    let token = v["auth"]["client_token"]
-        .as_str()
-        .expect("client_token")
-        .to_owned();
+    let token = v["auth"]["client_token"].as_str().expect("client_token").to_owned();
     let ttl = v["auth"]["lease_duration"].as_u64().unwrap();
-    assert!(
-        ttl > 0 && ttl <= 1800,
-        "ttl {ttl} must not exceed the token's validity"
-    );
+    assert!(ttl > 0 && ttl <= 1800, "ttl {ttl} must not exceed the token's validity");
     // reading an item asks for an approval; the workload's claims are on the request
     let read = tokio::spawn({
         let (sock, token) = (sock.clone(), token.clone());
         async move {
             unix(&sock)
                 .await
-                .req(
-                    "GET",
-                    "v1/sesa/data/home/alice/personal/switch",
-                    Some(&token),
-                    None,
-                )
+                .req("GET", "v1/sesa/data/home/alice/personal/switch", Some(&token), None)
                 .await
         }
     });
     let p = next_access(&mut ap).await;
     assert!(p.caller.oidc.is_some());
-    assert_eq!(
-        decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await,
-        Response::Ok
-    );
+    assert_eq!(decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await, Response::Ok);
     let (st, v) = read.await.unwrap();
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["data"]["data"]["password"], PW);
@@ -882,20 +708,9 @@ async fn vault_jwt_login_returns_a_token_bound_to_the_workload() {
     let bad =
         json!({"role": "gitlab", "jwt": Tok::new(&stub.base, now).set("aud", json!("x")).build()})
             .to_string();
-    assert_eq!(
-        unix(&sock)
-            .await
-            .req("POST", "v1/auth/jwt/login", None, Some(&bad))
-            .await
-            .0,
-        403
-    );
+    assert_eq!(unix(&sock).await.req("POST", "v1/auth/jwt/login", None, Some(&bad)).await.0, 403);
     let unknown = json!({"role": "nope", "jwt": Tok::new(&stub.base, now).build()}).to_string();
-    let st = unix(&sock)
-        .await
-        .req("POST", "v1/auth/jwt/login", None, Some(&unknown))
-        .await
-        .0;
+    let st = unix(&sock).await.req("POST", "v1/auth/jwt/login", None, Some(&unknown)).await.0;
     assert!(st == 400 || st == 403, "{st}");
     // the mount path auth/<name>/login uses the name as the role
     no_token_in_audit(&h, &jwt);
@@ -926,9 +741,7 @@ async fn shared_relay(
     let relay = Relay::start(opts).await.unwrap();
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:runner-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:runner-1".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -976,11 +789,8 @@ async fn shared_relay(
     {
         use std::os::unix::fs::PermissionsExt;
         let path = dir.join("relay.key");
-        std::fs::write(
-            &path,
-            format!("{}\nagent_id: {agent_id}\n", B64.encode(key.to_bytes())),
-        )
-        .unwrap();
+        std::fs::write(&path, format!("{}\nagent_id: {agent_id}\n", B64.encode(key.to_bytes())))
+            .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
     (relay, agent_id)
@@ -995,12 +805,8 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
     let (relay, _) = shared_relay(&h, &mut ap, dir.path(), |_| {}).await;
     // a CI job connects to the relay socket with its token
     let now = now_ts(&h);
-    let (mut c, pend) = pair_on(
-        relay.socket_path(),
-        &mut ap,
-        Tok::new(&stub.base, now).build(),
-    )
-    .await;
+    let (mut c, pend) =
+        pair_on(relay.socket_path(), &mut ap, Tok::new(&stub.base, now).build()).await;
     assert!(pend.caller.relay.is_some() && pend.caller.oidc.is_some());
     let Response::AccessPending { request_id } =
         c.access("switch", "SW_PASS=password", false).await
@@ -1017,14 +823,10 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
     // the grant serves the next job without asking again
     let (mut c2, _) = Client::connect(
         relay.socket_path(),
-        ClientAuth::Oidc {
-            jwt: SecretValue::new(Tok::new(&stub.base, now).build()),
-        },
+        ClientAuth::Oidc { jwt: SecretValue::new(Tok::new(&stub.base, now).build()) },
     )
     .await;
-    assert!(granted(
-        &c2.access("switch", "SW_PASS=password", false).await
-    ));
+    assert!(granted(&c2.access("switch", "SW_PASS=password", false).await));
 }
 
 // ------------------------------------------------------------------- jobs sockets (ADR 0030)
@@ -1044,10 +846,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         o.jobs_vault_socket = Some(v);
     })
     .await;
-    assert_eq!(
-        relay.jobs_socket_paths(),
-        [j_agent.clone(), j_vault.clone()]
-    );
+    assert_eq!(relay.jobs_socket_paths(), [j_agent.clone(), j_vault.clone()]);
     let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&j_agent), 0o660);
     assert_eq!(mode(&jobs), 0o750);
@@ -1056,35 +855,20 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
 
     // bearer token, approver secret, key and pairing hellos are refused on the jobs socket
     for auth in [
-        ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_dummy-token-never-valid"),
-        },
-        ClientAuth::Approver {
-            secret: SecretValue::new("dummy-approver-secret"),
-        },
-        ClientAuth::Ed25519 {
-            agent_id: AgentId::new(),
-        },
-        ClientAuth::Pairing {
-            display_name: "evil".into(),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new("sesa_dummy-token-never-valid") },
+        ClientAuth::Approver { secret: SecretValue::new("dummy-approver-secret") },
+        ClientAuth::Ed25519 { agent_id: AgentId::new() },
+        ClientAuth::Pairing { display_name: "evil".into() },
     ] {
         let (_c, reply) = Client::connect(&j_agent, auth).await;
-        let HelloReply::Rejected { code, message } = reply else {
-            panic!("{reply:?}")
-        };
+        let HelloReply::Rejected { code, message } = reply else { panic!("{reply:?}") };
         assert_eq!(code, ErrorCode::Unauthorized);
         assert!(message.contains("CI job tokens only"), "{message}");
     }
     // an OIDC hello works, is marked as coming in on the jobs listener and reaches the approver
     let now = now_ts(&h);
     let (mut c, pend) = pair_on(&j_agent, &mut ap, Tok::new(&stub.base, now).build()).await;
-    let route = pend
-        .caller
-        .relay
-        .as_ref()
-        .and_then(|r| r.route.as_ref())
-        .expect("route");
+    let route = pend.caller.relay.as_ref().and_then(|r| r.route.as_ref()).expect("route");
     assert_eq!(route.listener.as_deref(), Some("jobs"));
     assert!(pend.caller.relay.as_ref().unwrap().is_jobs_listener());
     let Response::AccessPending { request_id } =
@@ -1093,23 +877,16 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         panic!()
     };
     let p = next_access(&mut ap).await;
-    assert_eq!(
-        decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await,
-        Response::Ok
-    );
+    assert_eq!(decide(&mut ap, p.id, GrantDuration::For(3600), None, false).await, Response::Ok);
     assert!(granted(&c.call(Request::WaitDecision { request_id }).await));
 
     // the Vault API socket of the jobs: jwt login works and the token reads the lease
     let login = json!({"role": "gitlab", "jwt": Tok::new(&stub.base, now).build()}).to_string();
     let mut http = unix(&j_vault).await;
-    let (st, body) = http
-        .req("POST", "v1/auth/jwt/login", None, Some(&login))
-        .await;
+    let (st, body) = http.req("POST", "v1/auth/jwt/login", None, Some(&login)).await;
     assert_eq!(st, 200, "{body}");
     let tok = body["auth"]["client_token"].as_str().unwrap().to_owned();
-    let (st, _) = http
-        .req("GET", "v1/auth/token/lookup-self", Some(&tok), None)
-        .await;
+    let (st, _) = http.req("GET", "v1/auth/token/lookup-self", Some(&tok), None).await;
     assert_eq!(st, 200);
 
     // the daemon does not rely on the relay: a signed hello of the jobs listener followed by a
@@ -1144,10 +921,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
-                auth: ClientAuth::Relay {
-                    relay_id: agent_id,
-                    hello: rh.clone(),
-                },
+                auth: ClientAuth::Relay { relay_id: agent_id, hello: rh.clone() },
                 hints: None,
             },
         )
@@ -1159,9 +933,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         let ch = B64.decode(challenge).unwrap();
         use ed25519_dalek::Signer as _;
         let signature = B64.encode(key.sign(&relay_message(&ch, &rh)).to_bytes());
-        write_frame(&mut wr, &ClientProof { signature })
-            .await
-            .unwrap();
+        write_frame(&mut wr, &ClientProof { signature }).await.unwrap();
         assert!(matches!(
             read_frame::<_, HelloReply>(&mut rd).await.unwrap(),
             HelloReply::Accepted(_)
@@ -1181,9 +953,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
         .await
         .unwrap();
         let reply: HelloReply = read_frame(&mut rd).await.unwrap();
-        let HelloReply::Rejected { code, message } = reply else {
-            panic!("{reply:?}")
-        };
+        let HelloReply::Rejected { code, message } = reply else { panic!("{reply:?}") };
         // on the jobs listener the daemon refuses the kind of hello; elsewhere the token is
         // simply not a valid one
         assert_eq!(
@@ -1211,9 +981,7 @@ async fn jobs_socket_needs_its_own_directory() {
     opts.jobs_socket = Some(dir.path().join("run/jobs.sock"));
     // a group that does not exist: the sockets stay closed
     opts.jobs_vault_socket = Some(dir.path().join("jobs/vault.sock"));
-    opts.jobs_group = Some(sesa_core::config::JobsGroup::Name(
-        "no-such-group-sesa-test".into(),
-    ));
+    opts.jobs_group = Some(sesa_core::config::JobsGroup::Name("no-such-group-sesa-test".into()));
     let relay = Relay::start(opts).await.unwrap();
     assert!(relay.jobs_socket_paths().is_empty());
     assert!(!dir.path().join("run/jobs.sock").exists());

@@ -117,14 +117,8 @@ impl VaultScope {
     fn encode(&self) -> String {
         match self {
             Self::Personal => "personal".to_owned(),
-            Self::Org {
-                org,
-                collection: None,
-            } => format!("org:{}", encode_segment(org)),
-            Self::Org {
-                org,
-                collection: Some(c),
-            } => {
+            Self::Org { org, collection: None } => format!("org:{}", encode_segment(org)),
+            Self::Org { org, collection: Some(c) } => {
                 format!("org:{}/col:{}", encode_segment(org), encode_segment(c))
             }
         }
@@ -132,9 +126,7 @@ impl VaultScope {
 }
 
 fn parse_org(seg: &str) -> Result<String, ItemRefError> {
-    let v = seg
-        .strip_prefix("org:")
-        .ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
+    let v = seg.strip_prefix("org:").ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
     if v.is_empty() {
         return Err(ItemRefError::Empty);
     }
@@ -142,9 +134,7 @@ fn parse_org(seg: &str) -> Result<String, ItemRefError> {
 }
 
 fn parse_col(seg: &str) -> Result<String, ItemRefError> {
-    let v = seg
-        .strip_prefix("col:")
-        .ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
+    let v = seg.strip_prefix("col:").ok_or_else(|| ItemRefError::Scope(seg.to_owned()))?;
     if v.is_empty() {
         return Err(ItemRefError::Empty);
     }
@@ -249,12 +239,7 @@ impl fmt::Display for ItemRefInput {
                 ItemKey::Name(n) => f.write_str(n),
             };
         };
-        write!(
-            f,
-            "{SCHEME}{}/{}/",
-            encode_segment(i.as_str()),
-            encode_segment(a.as_str())
-        )?;
+        write!(f, "{SCHEME}{}/{}/", encode_segment(i.as_str()), encode_segment(a.as_str()))?;
         if let Some(s) = &self.scope {
             write!(f, "{}/", s.encode())?;
         }
@@ -313,12 +298,7 @@ mod tests {
     use super::*;
 
     fn r(scope: VaultScope, item: ItemKey) -> ItemRef {
-        ItemRef {
-            instance: "home".into(),
-            account: "alice".into(),
-            scope,
-            item,
-        }
+        ItemRef { instance: "home".into(), account: "alice".into(), scope, item }
     }
 
     #[test]
@@ -328,24 +308,15 @@ mod tests {
             r(VaultScope::Personal, ItemKey::Id(id)),
             r(VaultScope::Personal, ItemKey::Name("DB prod/main".into())),
             r(
-                VaultScope::Org {
-                    org: "Acme Inc".into(),
-                    collection: None,
-                },
+                VaultScope::Org { org: "Acme Inc".into(), collection: None },
                 ItemKey::Name("x".into()),
             ),
             r(
-                VaultScope::Org {
-                    org: "a:b".into(),
-                    collection: Some("Ops/Prod".into()),
-                },
+                VaultScope::Org { org: "a:b".into(), collection: Some("Ops/Prod".into()) },
                 ItemKey::Name("ü€".into()),
             ),
             r(
-                VaultScope::Org {
-                    org: id.to_string(),
-                    collection: Some(id.to_string()),
-                },
+                VaultScope::Org { org: id.to_string(), collection: Some(id.to_string()) },
                 ItemKey::Id(id),
             ),
             // a name that looks like a uuid stays a name
@@ -360,16 +331,11 @@ mod tests {
     #[test]
     fn known_strings() {
         let c = r(
-            VaultScope::Org {
-                org: "Acme Inc".into(),
-                collection: Some("ops".into()),
-            },
+            VaultScope::Org { org: "Acme Inc".into(), collection: Some("ops".into()) },
             ItemKey::Name("db".into()),
         );
         assert_eq!(c.to_string(), "vw://home/alice/org:Acme%20Inc/col:ops/db");
-        let p = "vw://home/alice/personal/github"
-            .parse::<ItemRef>()
-            .unwrap();
+        let p = "vw://home/alice/personal/github".parse::<ItemRef>().unwrap();
         assert_eq!(p.scope, VaultScope::Personal);
         assert_eq!(p.item, ItemKey::Name("github".into()));
     }
@@ -380,21 +346,12 @@ mod tests {
         assert!(!i.is_full());
         assert_eq!(i.item, ItemKey::Name("github".into()));
         let u = "7c1e0000-0000-4000-8000-000000000001";
-        assert!(matches!(
-            u.parse::<ItemRefInput>().unwrap().item,
-            ItemKey::Id(_)
-        ));
+        assert!(matches!(u.parse::<ItemRefInput>().unwrap().item, ItemKey::Id(_)));
         let i: ItemRefInput = "vw://home/alice/github".parse().unwrap();
         assert!(i.scope.is_none() && i.instance.is_some());
         assert_eq!(i.to_string(), "vw://home/alice/github");
-        assert_eq!(
-            "github".parse::<ItemRefInput>().unwrap().to_string(),
-            "github"
-        );
-        assert_eq!(
-            i.into_full().unwrap_err(),
-            ItemRefError::Incomplete("scope")
-        );
+        assert_eq!("github".parse::<ItemRefInput>().unwrap().to_string(), "github");
+        assert_eq!(i.into_full().unwrap_err(), ItemRefError::Incomplete("scope"));
         assert!("github".parse::<ItemRef>().is_err());
     }
 

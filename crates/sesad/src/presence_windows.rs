@@ -89,13 +89,8 @@ struct Console {
 /// attached to (which must be the console of `pid`).
 fn stdio_of(pid: u32) -> StdioState {
     // SAFETY: plain call.
-    let process = unsafe {
-        OpenProcess(
-            PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION,
-            0,
-            pid,
-        )
-    };
+    let process =
+        unsafe { OpenProcess(PROCESS_DUP_HANDLE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {
         return if io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
             StdioState::Inaccessible
@@ -140,11 +135,7 @@ fn stdio_of(pid: u32) -> StdioState {
 fn inspect(pid: u32, members: Vec<u32>) -> Option<Console> {
     // SAFETY: plain call.
     let window = unsafe { GetConsoleWindow() } as usize as u64;
-    (window != 0).then(|| Console {
-        window,
-        stdio: stdio_of(pid),
-        members,
-    })
+    (window != 0).then(|| Console { window, stdio: stdio_of(pid), members })
 }
 
 fn console_of(pid: u32) -> Option<Console> {
@@ -198,11 +189,7 @@ pub fn read_term(pid: u32) -> Option<ProcTerm> {
     let (sid, tty_nr) = console
         .and_then(|c| Some((session_leader(&chain, &c.members)?, c.window)))
         .unwrap_or((0, 0));
-    Some(ProcTerm {
-        sid,
-        tty_nr,
-        start_ticks,
-    })
+    Some(ProcTerm { sid, tty_nr, start_ticks })
 }
 
 /// Display name of a console.
@@ -245,11 +232,7 @@ pub fn classify_gui(
     _allow_ld_env: bool,
 ) -> Result<(u64, u64), NotGui> {
     let denied = |e: &io::Error| {
-        if super::is_denied(e) {
-            NotGui::ProcInaccessible
-        } else {
-            NotGui::OtherExecutable
-        }
+        if super::is_denied(e) { NotGui::ProcInaccessible } else { NotGui::OtherExecutable }
     };
     let image = process_image_nt(pid).map_err(|e| denied(&e))?;
     let mut saw_candidate = false;
@@ -276,11 +259,7 @@ pub fn classify_gui(
         }
         return exe_identity(pid).map_err(|e| denied(&e));
     }
-    Err(if saw_candidate {
-        NotGui::OtherExecutable
-    } else {
-        NotGui::NoGuiBinary
-    })
+    Err(if saw_candidate { NotGui::OtherExecutable } else { NotGui::NoGuiBinary })
 }
 
 #[cfg(test)]
@@ -305,20 +284,11 @@ mod tests {
         let chain = [p(30, 3), p(20, 2), p(10, 1)];
         let shell = session_leader(&chain, &[30, 20]).unwrap();
         // the next command of the same shell
-        assert_eq!(
-            session_leader(&[p(31, 9), p(20, 2), p(10, 1)], &[31, 20]),
-            Some(shell)
-        );
+        assert_eq!(session_leader(&[p(31, 9), p(20, 2), p(10, 1)], &[31, 20]), Some(shell));
         // a process that only attached to the console has no ancestor there
-        assert_ne!(
-            session_leader(&[p(99, 9), p(98, 8)], &[99, 20]),
-            Some(shell)
-        );
+        assert_ne!(session_leader(&[p(99, 9), p(98, 8)], &[99, 20]), Some(shell));
         // a reused pid of the shell is another session
-        assert_ne!(
-            session_leader(&[p(32, 9), p(20, 7)], &[32, 20]),
-            Some(shell)
-        );
+        assert_ne!(session_leader(&[p(32, 9), p(20, 7)], &[32, 20]), Some(shell));
         assert_eq!(session_leader(&chain, &[1]), None);
     }
 
@@ -352,10 +322,7 @@ mod tests {
             classify_gui(me, 0, &[d.path().join("missing")], false),
             Err(NotGui::NoGuiBinary)
         );
-        assert_eq!(
-            exe_identity(me).unwrap(),
-            crate::os::file_identity(&exe).unwrap()
-        );
+        assert_eq!(exe_identity(me).unwrap(), crate::os::file_identity(&exe).unwrap());
         // a build directory that others may write (CI runners) is refused
         let trusted = [Some(exe.as_path()), exe.parent()]
             .into_iter()
@@ -367,14 +334,10 @@ mod tests {
         }
         // an installed program: running from a private directory, whatever the case of the
         // configured path. (Canonical: the temporary directory may be given in 8.3 form.)
-        let private = sesa_platform::fs::canonicalize(d.path())
-            .unwrap()
-            .join("installed");
+        let private = sesa_platform::fs::canonicalize(d.path()).unwrap().join("installed");
         sesa_platform::fs::create_private_dir_all(&private).unwrap();
         let installed = private.join("sesa-gui.exe");
-        let cmd = sesa_platform::windows::system_directory()
-            .unwrap()
-            .join("cmd.exe");
+        let cmd = sesa_platform::windows::system_directory().unwrap().join("cmd.exe");
         std::fs::copy(cmd, &installed).unwrap();
         let mut child = std::process::Command::new(&installed)
             .args(["/c", "ping -n 30 127.0.0.1"])

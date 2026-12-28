@@ -34,10 +34,9 @@ impl Inner {
             ev.item = Some(g.item.display_name.clone());
             ev.detail = Some("grant expired".into());
             self.audit.record(ev);
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: id,
-                status: GrantStatus::Expired,
-            });
+            let _ = self
+                .events
+                .send(Event::GrantChanged { grant_id: id, status: GrantStatus::Expired });
         }
         let agents = self.store.agents().unwrap_or_default();
         {
@@ -57,8 +56,7 @@ impl Inner {
         }
         for g in self.store.all_grants().unwrap_or_default() {
             let done = g.status == GrantStatus::Consumed
-                && g.last_access_at
-                    .is_some_and(|t| now - t > PRUNE_CONSUMED_AFTER);
+                && g.last_access_at.is_some_and(|t| now - t > PRUNE_CONSUMED_AFTER);
             if done {
                 let _ = self.store.delete_grant(g.id);
             }

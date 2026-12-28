@@ -47,9 +47,8 @@ pub(crate) fn gui_name() -> String {
 /// `sesa-gui` next to `current_exe`, else the first match in `path`.
 pub fn find_gui(current_exe: Option<PathBuf>, path: Option<&str>) -> Option<PathBuf> {
     let name = gui_name();
-    let next_to = current_exe
-        .and_then(|e| e.parent().map(|d| d.join(&name)))
-        .filter(|p| p.is_file());
+    let next_to =
+        current_exe.and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
     next_to.or_else(|| {
         std::env::split_paths(path?)
             .filter(|d| !d.as_os_str().is_empty())
@@ -60,15 +59,12 @@ pub fn find_gui(current_exe: Option<PathBuf>, path: Option<&str>) -> Option<Path
 
 impl GuiLauncher for ProcessLauncher {
     fn launch(&self) -> std::io::Result<()> {
-        let exe = find_gui(
-            std::env::current_exe().ok(),
-            std::env::var("PATH").ok().as_deref(),
-        )
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "sesa-gui not found"))?;
+        let exe = find_gui(std::env::current_exe().ok(), std::env::var("PATH").ok().as_deref())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "sesa-gui not found")
+            })?;
         let mut cmd = Command::new(exe);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         // not stopped by what stops the daemon
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);

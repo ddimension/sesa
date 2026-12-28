@@ -219,10 +219,7 @@ async fn sign_with_decision(
     let t = tokio::spawn(async move { c.sign(&blob, &data, flags).await });
     let p = next_ssh_pending(ap).await;
     let info = ssh_info(&p);
-    assert_eq!(
-        decide(ap, p.id, approve, duration, pattern).await,
-        Response::Ok
-    );
+    assert_eq!(decide(ap, p.id, approve, duration, pattern).await, Response::Ok);
     (t.await.unwrap(), info)
 }
 
@@ -236,10 +233,7 @@ async fn disabled_by_default_and_read_only_when_enabled() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(ssh_socket(&h))
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = std::fs::metadata(ssh_socket(&h)).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
     }
     let mut c = SshClient::connect(&h).await;
@@ -274,11 +268,7 @@ async fn expose_modes() {
     assert_eq!(ids[0].0, k1.blob());
     assert_eq!(ids[0].1, "deploy key");
     // all_in_scope: both SSH-key items, but not the login items
-    let h2 = start(
-        "[ssh_agent]\nenabled = true\nexpose = \"all_in_scope\"\n",
-        &keys,
-    )
-    .await;
+    let h2 = start("[ssh_agent]\nenabled = true\nexpose = \"all_in_scope\"\n", &keys).await;
     let mut ids: Vec<_> = SshClient::connect(&h2).await.list().await;
     ids.sort();
     assert_eq!(ids.len(), 2);
@@ -287,13 +277,8 @@ async fn expose_modes() {
     assert!(SshClient::connect(&h3).await.list().await.is_empty());
     // status view lists every identity with its flags
     let mut ap = h3.approver().await;
-    let Response::SshAgentInfo {
-        enabled,
-        running,
-        expose,
-        identities,
-        ..
-    } = ap.call(Request::SshAgentInfo).await
+    let Response::SshAgentInfo { enabled, running, expose, identities, .. } =
+        ap.call(Request::SshAgentInfo).await
     else {
         panic!("ssh_agent_info");
     };
@@ -312,17 +297,8 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
     let data = b"data to sign";
 
     // Denied: the client gets FAILURE.
-    let (sig, info) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        data,
-        0,
-        false,
-        GrantDuration::Once,
-        None,
-    )
-    .await;
+    let (sig, info) =
+        sign_with_decision(&h, &mut ap, &k.blob(), data, 0, false, GrantDuration::Once, None).await;
     assert!(sig.is_none());
     assert_eq!(info.fingerprint, k.fingerprint());
     assert_eq!(info.key_name, "deploy key");
@@ -331,29 +307,11 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
     assert!(!info.process_chain.is_empty());
 
     // Approved once: valid signature, the next request asks again.
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        data,
-        0,
-        true,
-        GrantDuration::Once,
-        None,
-    )
-    .await;
+    let (sig, _) =
+        sign_with_decision(&h, &mut ap, &k.blob(), data, 0, true, GrantDuration::Once, None).await;
     assert!(verify(&k, data, &sig.expect("signature")));
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        data,
-        0,
-        true,
-        GrantDuration::Once,
-        None,
-    )
-    .await;
+    let (sig, _) =
+        sign_with_decision(&h, &mut ap, &k.blob(), data, 0, true, GrantDuration::Once, None).await;
     assert!(sig.is_some());
 
     // Remembered for an hour: signs without a new approval.
@@ -370,10 +328,7 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
     .await;
     assert!(sig.is_some());
     let mut c = SshClient::connect(&h).await;
-    let sig = c
-        .sign(&k.blob(), b"second", 0)
-        .await
-        .expect("remembered grant");
+    let sig = c.sign(&k.blob(), b"second", 0).await.expect("remembered grant");
     assert!(verify(&k, b"second", &sig));
     // A different key blob is not an identity of this agent.
     let other = TestKey::new(Algorithm::Ed25519);
@@ -383,23 +338,14 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
     let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
         panic!("grants");
     };
-    let g = grants
-        .iter()
-        .find(|g| g.mapping.to_string().contains("ssh.sign"))
-        .expect("ssh grant");
+    let g = grants.iter().find(|g| g.mapping.to_string().contains("ssh.sign")).expect("ssh grant");
     assert_eq!(g.mapping.to_string(), "SSH_SIGN=ssh.sign");
     assert!(g.uses >= 1);
 
     // Audit: signed / denied outcomes, never the data or the key.
     let events = h.daemon.audit_tail(1000);
-    let ssh: Vec<_> = events
-        .iter()
-        .filter(|e| e.kind == AuditKind::SshSign)
-        .collect();
-    assert!(
-        ssh.iter()
-            .any(|e| e.detail.as_deref().unwrap().contains("outcome=denied"))
-    );
+    let ssh: Vec<_> = events.iter().filter(|e| e.kind == AuditKind::SshSign).collect();
+    assert!(ssh.iter().any(|e| e.detail.as_deref().unwrap().contains("outcome=denied")));
     assert!(ssh.iter().any(|e| {
         let d = e.detail.as_deref().unwrap();
         d.contains("outcome=signed") && d.contains(&k.fingerprint())
@@ -413,9 +359,7 @@ async fn sign_needs_approval_deny_approve_once_and_remember() {
 #[tokio::test]
 async fn rsa_flags_and_ecdsa_through_the_socket() {
     let rsa = TestKey::new(Algorithm::Rsa { hash: None });
-    let ec = TestKey::new(Algorithm::Ecdsa {
-        curve: ssh_key::EcdsaCurve::NistP256,
-    });
+    let ec = TestKey::new(Algorithm::Ecdsa { curve: ssh_key::EcdsaCurve::NistP256 });
     let h = start(
         "[ssh_agent]\nenabled = true\nexpose = \"all_in_scope\"\n",
         &[("rsa key", &rsa), ("ec key", &ec)],
@@ -483,36 +427,18 @@ async fn session_bind_host_and_host_bound_grants() {
     assert_eq!(info.data_kind, "ssh_userauth");
     assert_eq!(info.user.as_deref(), Some("sesa"));
     assert_eq!(info.host.as_deref(), Some("a.example.org"));
-    assert_eq!(
-        info.host_key.as_deref(),
-        Some(host_a.fingerprint().as_str())
-    );
+    assert_eq!(info.host_key.as_deref(), Some(host_a.fingerprint().as_str()));
     assert_eq!(info.forwarded, Some(false));
-    assert_eq!(
-        info.command,
-        format!("ssh-sign a.example.org {}", host_a.fingerprint())
-    );
+    assert_eq!(info.command, format!("ssh-sign a.example.org {}", host_a.fingerprint()));
     // A pattern for another host is refused, the right one remembers the grant for host A only.
     assert!(matches!(
-        decide(
-            &mut ap,
-            p.id,
-            true,
-            GrantDuration::For(3600),
-            Some("ssh-sign b.example.org *")
-        )
-        .await,
+        decide(&mut ap, p.id, true, GrantDuration::For(3600), Some("ssh-sign b.example.org *"))
+            .await,
         Response::Error { .. }
     ));
     assert_eq!(
-        decide(
-            &mut ap,
-            p.id,
-            true,
-            GrantDuration::For(3600),
-            Some("ssh-sign a.example.org *")
-        )
-        .await,
+        decide(&mut ap, p.id, true, GrantDuration::For(3600), Some("ssh-sign a.example.org *"))
+            .await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_some());
@@ -521,11 +447,7 @@ async fn session_bind_host_and_host_bound_grants() {
     let mut c = SshClient::connect(&h).await;
     let sid2 = [2u8; 32];
     assert_eq!(c.bind(&host_a, &sid2, false).await, wire::SUCCESS);
-    assert!(
-        c.sign(&k.blob(), &userauth_data(&sid2, "sesa"), 0)
-            .await
-            .is_some()
-    );
+    assert!(c.sign(&k.blob(), &userauth_data(&sid2, "sesa"), 0).await.is_some());
 
     // Host B (forwarded): not covered, asks again and shows the forwarding flag.
     let mut c = SshClient::connect(&h).await;
@@ -536,10 +458,7 @@ async fn session_bind_host_and_host_bound_grants() {
     let p = next_ssh_pending(&mut ap).await;
     let info = ssh_info(&p);
     assert_eq!(info.host, None);
-    assert_eq!(
-        info.host_key.as_deref(),
-        Some(host_b.fingerprint().as_str())
-    );
+    assert_eq!(info.host_key.as_deref(), Some(host_b.fingerprint().as_str()));
     assert_eq!(info.forwarded, Some(true));
     decide(&mut ap, p.id, false, GrantDuration::Once, None).await;
     assert!(t.await.unwrap().is_none());
@@ -565,17 +484,8 @@ async fn sshsig_namespace_is_shown() {
     put_string(&mut data, b"");
     put_string(&mut data, b"sha512");
     put_string(&mut data, &[0u8; 64]);
-    let (sig, info) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        &data,
-        0,
-        true,
-        GrantDuration::Once,
-        None,
-    )
-    .await;
+    let (sig, info) =
+        sign_with_decision(&h, &mut ap, &k.blob(), &data, 0, true, GrantDuration::Once, None).await;
     assert!(sig.is_some());
     assert_eq!(info.data_kind, "sshsig");
     assert_eq!(info.namespace.as_deref(), Some("git"));
@@ -593,12 +503,8 @@ async fn locked_account_lists_nothing_and_notifies_once() {
     // No identities from the locked account; SIGN fails.
     assert!(c.list().await.is_empty());
     assert!(c.sign(&k.blob(), b"x", 0).await.is_none());
-    let ev = ap
-        .event_where(|e| matches!(e, Event::UnlockNeeded { .. }))
-        .await;
-    let Event::UnlockNeeded { account, .. } = ev else {
-        unreachable!()
-    };
+    let ev = ap.event_where(|e| matches!(e, Event::UnlockNeeded { .. })).await;
+    let Event::UnlockNeeded { account, .. } = ev else { unreachable!() };
     assert_eq!(account, AccountId::new("alice"));
     // One notice per minute: further requests stay quiet.
     for _ in 0..3 {
@@ -631,17 +537,9 @@ async fn config_reload_starts_and_stops_the_socket() {
     std::fs::write(&h.config_path, config(CFG_LIST)).unwrap();
     h.reload_accepting().await;
     let mut ap = h.approver().await;
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        b"x",
-        0,
-        true,
-        GrantDuration::For(3600),
-        None,
-    )
-    .await;
+    let (sig, _) =
+        sign_with_decision(&h, &mut ap, &k.blob(), b"x", 0, true, GrantDuration::For(3600), None)
+            .await;
     assert!(sig.is_some());
     std::fs::write(&h.config_path, config("[ssh_agent]\nenabled = true\n")).unwrap();
     h.reload_accepting().await;
@@ -661,9 +559,8 @@ fn have(tool: &str) -> bool {
 fn auto_approve(mut ap: Client) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
-            let Event::NewApprovalRequest { pending } = ap
-                .event_where(|e| matches!(e, Event::NewApprovalRequest { .. }))
-                .await
+            let Event::NewApprovalRequest { pending } =
+                ap.event_where(|e| matches!(e, Event::NewApprovalRequest { .. })).await
             else {
                 continue;
             };
@@ -682,11 +579,7 @@ fn openssh(cmd: &str, dir: &std::path::Path) -> std::process::Command {
             .unwrap()
             .join("OpenSSH")
             .join(format!("{cmd}.exe"));
-        let program = if shipped.is_file() {
-            shipped.into_os_string()
-        } else {
-            cmd.into()
-        };
+        let program = if shipped.is_file() { shipped.into_os_string() } else { cmd.into() };
         (
             std::process::Command::new(program),
             // Win32-OpenSSH reads its profile, ProgramData config and temp dirs from these
@@ -751,11 +644,7 @@ async fn real_openssh_tools_list_and_sign() {
     let pubfile = d.join("deploy.pub");
     std::fs::write(&pubfile, format!("{} deploy key\n", k.public_line())).unwrap();
     std::fs::write(d.join("message.txt"), b"signed by the sesa agent\n").unwrap();
-    std::fs::write(
-        d.join("allowed_signers"),
-        format!("tester {}\n", k.public_line()),
-    )
-    .unwrap();
+    std::fs::write(d.join("allowed_signers"), format!("tester {}\n", k.public_line())).unwrap();
     let fp = k.fingerprint();
     let out = tokio::task::spawn_blocking({
         let (d, sock) = (d.clone(), sock.clone());
@@ -766,16 +655,7 @@ async fn real_openssh_tools_list_and_sign() {
                 &d,
                 &sock,
                 "ssh-keygen",
-                &[
-                    "-Y",
-                    "sign",
-                    "-U",
-                    "-f",
-                    "deploy.pub",
-                    "-n",
-                    "git",
-                    "message.txt",
-                ],
+                &["-Y", "sign", "-U", "-f", "deploy.pub", "-n", "git", "message.txt"],
             );
             let v = openssh("ssh-keygen", &d)
                 .args([
@@ -850,9 +730,7 @@ async fn registered_agent_is_attributed_by_project() {
     let cwd = std::env::current_dir().unwrap();
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "Claude".into(),
-        },
+        ClientAuth::Pairing { display_name: "Claude".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -868,8 +746,7 @@ async fn registered_agent_is_attributed_by_project() {
     else {
         panic!("pair_start");
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!("pair_wait");
     };
@@ -878,9 +755,7 @@ async fn registered_agent_is_attributed_by_project() {
     let t = tokio::spawn(async move { c.sign(&blob, b"x", 0).await });
     let pending = next_ssh_pending(&mut ap).await;
     assert_eq!(pending.agent_name, "Claude");
-    let PendingKind::Access { agent_id: a, .. } = &pending.kind else {
-        panic!()
-    };
+    let PendingKind::Access { agent_id: a, .. } = &pending.kind else { panic!() };
     assert_eq!(*a, agent_id);
     decide(&mut ap, pending.id, true, GrantDuration::Once, None).await;
     assert!(t.await.unwrap().is_some());
@@ -901,33 +776,19 @@ async fn sign_honours_always_confirm() {
     let h = start(CFG_LIST, &[("deploy key", &k)]).await;
     let mut ap = h.approver().await;
     let data = b"data to sign";
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        data,
-        0,
-        true,
-        GrantDuration::For(3600),
-        None,
-    )
-    .await;
+    let (sig, _) =
+        sign_with_decision(&h, &mut ap, &k.blob(), data, 0, true, GrantDuration::For(3600), None)
+            .await;
     assert!(sig.is_some());
     let mut c = SshClient::connect(&h).await;
     assert!(c.sign(&k.blob(), b"covered", 0).await.is_some());
 
     // item policy: every signature needs a confirmation
     let b = h.factory.backend(&AccountId::new("alice")).unwrap();
-    let item = b
-        .resolve(&"vw://home/alice/personal/deploy key".parse().unwrap())
-        .await
-        .unwrap()
-        .id;
+    let item = b.resolve(&"vw://home/alice/personal/deploy key".parse().unwrap()).await.unwrap().id;
     b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
     let confirm_of = |p: &PendingApproval| match &p.kind {
-        PendingKind::Access {
-            why, confirm_use, ..
-        } => (*why, confirm_use.clone()),
+        PendingKind::Access { why, confirm_use, .. } => (*why, confirm_use.clone()),
         _ => panic!("not an access request"),
     };
     let mut c = SshClient::connect(&h).await;
@@ -936,32 +797,15 @@ async fn sign_honours_always_confirm() {
     let p = next_ssh_pending(&mut ap).await;
     let (why, ci) = confirm_of(&p);
     assert_eq!(why, sesa_core::policy::ApprovalReason::ConfirmUse);
-    assert_eq!(
-        ci.unwrap().reason,
-        sesa_core::item_policy::ConfirmReason::ItemPolicy
-    );
-    assert_eq!(
-        decide(&mut ap, p.id, true, GrantDuration::Once, None).await,
-        Response::Ok
-    );
+    assert_eq!(ci.unwrap().reason, sesa_core::item_policy::ConfirmReason::ItemPolicy);
+    assert_eq!(decide(&mut ap, p.id, true, GrantDuration::Once, None).await, Response::Ok);
     assert!(verify(&k, data, &t.await.unwrap().expect("signature")));
 
     // denied: this signature only, the grant stays
-    let (sig, _) = sign_with_decision(
-        &h,
-        &mut ap,
-        &k.blob(),
-        data,
-        0,
-        false,
-        GrantDuration::Once,
-        None,
-    )
-    .await;
+    let (sig, _) =
+        sign_with_decision(&h, &mut ap, &k.blob(), data, 0, false, GrantDuration::Once, None).await;
     assert!(sig.is_none());
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].status, sesa_core::model::GrantStatus::Active);
 

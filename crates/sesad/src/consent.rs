@@ -151,12 +151,7 @@ fn describe_pending(p: &PendingApproval, c: &Choice<'_>) -> String {
         (true, Some(h)) => format!("{} on {}", clean(&p.agent_name, 40), clean(h, 40)),
         _ => clean(&p.agent_name, 40),
     };
-    let picked = c
-        .items
-        .iter()
-        .map(|i| clean(i, 40))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let picked = c.items.iter().map(|i| clean(i, 40)).collect::<Vec<_>>().join(", ");
     let command = |cmd: &Option<String>| {
         cmd.as_deref()
             .filter(|s| !s.is_empty())
@@ -164,23 +159,12 @@ fn describe_pending(p: &PendingApproval, c: &Choice<'_>) -> String {
             .unwrap_or_default()
     };
     let reveal = |m: AccessMode| {
-        if m == AccessMode::Reveal {
-            "REVEAL "
-        } else {
-            ""
-        }
+        if m == AccessMode::Reveal { "REVEAL " } else { "" }
     };
     let mut timed = true;
     let what = match &p.kind {
         PendingKind::Access {
-            item,
-            item_display,
-            mapping,
-            mode,
-            why,
-            command: cmd,
-            ssh,
-            ..
+            item, item_display, mapping, mode, why, command: cmd, ssh, ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| key_name(&item.item));
             let name = clean(&name, 60);
@@ -191,55 +175,29 @@ fn describe_pending(p: &PendingApproval, c: &Choice<'_>) -> String {
                 format!("one {}use of `{name}`{}", reveal(*mode), command(cmd))
             } else {
                 let fields = clean(c.mapping.unwrap_or(&mapping.to_string()), 60);
-                format!(
-                    "{}access to `{name}` ({fields}){}",
-                    reveal(*mode),
-                    command(cmd)
-                )
+                format!("{}access to `{name}` ({fields}){}", reveal(*mode), command(cmd))
             }
         }
-        PendingKind::PickItem {
-            mode,
-            command: cmd,
-            login,
-            ..
-        } => {
+        PendingKind::PickItem { mode, command: cmd, login, .. } => {
             timed = !*login;
             let verb = if *login { "log in with" } else { "access to" };
             format!("{}{verb} `{picked}`{}", reveal(*mode), command(cmd))
         }
-        PendingKind::Multi {
-            parts,
-            mode,
-            command: cmd,
-            ..
-        } => {
+        PendingKind::Multi { parts, mode, command: cmd, .. } => {
             let mut names: Vec<String> = parts
                 .iter()
                 .map(|x| {
-                    let n = x
-                        .item_display
-                        .clone()
-                        .unwrap_or_else(|| key_name(&x.item.item));
+                    let n = x.item_display.clone().unwrap_or_else(|| key_name(&x.item.item));
                     clean(&n, 30)
                 })
                 .collect();
             names.extend(c.items.iter().map(|i| clean(i, 30)));
-            format!(
-                "{}access to {}{}",
-                reveal(*mode),
-                clean(&names.join(", "), 160),
-                command(cmd)
-            )
+            format!("{}access to {}{}", reveal(*mode), clean(&names.join(", "), 160), command(cmd))
         }
         PendingKind::CaptureCommand { command: cmd, .. } => {
             format!("run `{}`", clean(cmd, 100))
         }
-        PendingKind::Send {
-            item_display,
-            recipient_hint,
-            ..
-        } => {
+        PendingKind::Send { item_display, recipient_hint, .. } => {
             timed = false;
             format!(
                 "share `{}` with {} by Send",
@@ -269,11 +227,7 @@ fn describe_pending(p: &PendingApproval, c: &Choice<'_>) -> String {
     if c.relay_trust == Some(RelayTrust::Personal) || c.remote_trust == Some(RelayTrust::Personal) {
         extra.push("trust: personal".to_owned());
     }
-    let extra = if extra.is_empty() {
-        String::new()
-    } else {
-        format!(" [{}]", extra.join(", "))
-    };
+    let extra = if extra.is_empty() { String::new() } else { format!(" [{}]", extra.join(", ")) };
     format!("sesa: allow {who}: {what}{extra}")
 }
 
@@ -354,10 +308,11 @@ impl Inner {
     /// Names what is being allowed, from the daemon's own records.
     async fn consent_message(self: &Arc<Self>, req: &Request) -> Result<String, Response> {
         let agent_name = |id| {
-            self.store.agent(id).ok().flatten().map_or_else(
-                || "unknown agent".to_owned(),
-                |a| clean(&a.display_name, 40),
-            )
+            self.store
+                .agent(id)
+                .ok()
+                .flatten()
+                .map_or_else(|| "unknown agent".to_owned(), |a| clean(&a.display_name, 40))
         };
         let gone = || err(ErrorCode::NotFound, "no such pending request");
         Ok(match req {
@@ -373,38 +328,21 @@ impl Inner {
             }
             Request::ConfigDecide { hash, .. } => {
                 // Never let a decision pass unasked: it may become pending a moment later.
-                let p = self
-                    .guard
-                    .pending_info()
-                    .filter(|p| p.hash == *hash)
-                    .ok_or_else(|| {
-                        err(
-                            ErrorCode::Conflict,
-                            "no pending configuration change with that hash (it changed or was \
+                let p = self.guard.pending_info().filter(|p| p.hash == *hash).ok_or_else(|| {
+                    err(
+                        ErrorCode::Conflict,
+                        "no pending configuration change with that hash (it changed or was \
                              decided; query it again)",
-                        )
-                    })?;
+                    )
+                })?;
                 let keys: Vec<_> = p.weakenings.iter().map(|w| w.key.as_str()).collect();
-                format!(
-                    "sesa: accept weaker settings: {}",
-                    clean(&keys.join(", "), 250)
-                )
+                format!("sesa: accept weaker settings: {}", clean(&keys.join(", "), 250))
             }
-            Request::CreateGrant {
-                agent_id,
-                item,
-                duration,
-                command_pattern,
-                ..
-            } => format!(
+            Request::CreateGrant { agent_id, item, duration, command_pattern, .. } => format!(
                 "sesa: create a grant for {}: `{}` [{duration}{}]",
                 agent_name(*agent_id),
                 self.item_name(item).await,
-                if command_pattern.is_none() {
-                    ", any command"
-                } else {
-                    ""
-                }
+                if command_pattern.is_none() { ", any command" } else { "" }
             ),
             Request::UpdateGrant { grant_id, .. } => {
                 let g = self
@@ -422,10 +360,7 @@ impl Inner {
             Request::SetAgentScope { agent_id, .. } => {
                 format!("sesa: change the search scope of {}", agent_name(*agent_id))
             }
-            Request::SetRenewInterval {
-                agent_id,
-                renew_secs,
-            } => format!(
+            Request::SetRenewInterval { agent_id, renew_secs } => format!(
                 "sesa: set the lease of {} to {}",
                 agent_name(*agent_id),
                 sesa_core::duration::format_secs(*renew_secs)
@@ -438,17 +373,15 @@ impl Inner {
                 agent_name(*agent_id),
                 trust.map_or("inherited", RelayTrust::as_str)
             ),
-            Request::SetItemPolicy { item, .. } => format!(
-                "sesa: stop asking for every use of `{}`",
-                self.item_name(item).await
-            ),
+            Request::SetItemPolicy { item, .. } => {
+                format!("sesa: stop asking for every use of `{}`", self.item_name(item).await)
+            }
             Request::InboxPlace { secret_id, .. } => {
                 format!("sesa: place the inbox secret {secret_id} in the vault")
             }
-            Request::GrantsAdopt { rows, .. } => format!(
-                "sesa: adopt {} unsigned grant(s)",
-                rows.as_ref().map_or(0, Vec::len)
-            ),
+            Request::GrantsAdopt { rows, .. } => {
+                format!("sesa: adopt {} unsigned grant(s)", rows.as_ref().map_or(0, Vec::len))
+            }
             Request::HostForget { host } => {
                 format!("sesa: forget the SSH host keys of `{}`", clean(host, 80))
             }
@@ -517,10 +450,7 @@ impl Inner {
                     }
                     _ => Vec::new(),
                 };
-                format!(
-                    "{} (hub `{hub}`)",
-                    describe_decision(&pending, request, items)
-                )
+                format!("{} (hub `{hub}`)", describe_decision(&pending, request, items))
             }
             other => format!("sesa: allow `{}` on the hub `{hub}`", other.type_name()),
         })

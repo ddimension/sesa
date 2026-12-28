@@ -62,9 +62,7 @@ impl Env {
             .env("SESA_STATE_DIR", self.daemon.state_dir())
             .args(args)
             .stdin(Stdio::null());
-        tokio::task::spawn_blocking(move || c.output().unwrap())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
     }
 
     async fn wait(&self, ok: impl Fn(&Daemon) -> bool) {
@@ -92,37 +90,23 @@ async fn get_set_unset() {
 
     // stricter: applied at once, comment layout kept
     std::fs::write(&cfg_path, format!("# keep me\n{CONFIG}")).unwrap();
-    let o = env
-        .out(&["config", "set", "policy.allow_reveal", "false"])
-        .await;
+    let o = env.out(&["config", "set", "policy.allow_reveal", "false"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
-    let o = env
-        .out(&["config", "set", "lock.idle_lock_secs", "15m"])
-        .await;
+    let o = env.out(&["config", "set", "lock.idle_lock_secs", "15m"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let file = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(
-        file.contains("# keep me") && file.contains("idle_lock_secs = 900"),
-        "{file}"
-    );
+    assert!(file.contains("# keep me") && file.contains("idle_lock_secs = 900"), "{file}");
     let o = env.out(&["config", "get", "lock.idle_lock_secs"]).await;
     assert_eq!(text(&o.stdout).trim(), "900 (15m)");
-    let o = env
-        .out(&["--json", "config", "get", "lock.idle_lock_secs"])
-        .await;
+    let o = env.out(&["--json", "config", "get", "lock.idle_lock_secs"]).await;
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
-    assert_eq!(
-        (&v["value"], &v["set"], &v["guarded"]),
-        (&900.into(), &true.into(), &true.into())
-    );
+    assert_eq!((&v["value"], &v["set"], &v["guarded"]), (&900.into(), &true.into(), &true.into()));
     // the daemon reloads on SIGHUP: wait for it
     env.wait(|d| d.config().lock.idle_lock_secs == 900).await;
     assert_eq!(env.daemon.config().lock.idle_lock_secs, 900);
 
     // weaker: held, reported in the output
-    let o = env
-        .out(&["config", "set", "policy.allow_reveal", "true"])
-        .await;
+    let o = env.out(&["config", "set", "policy.allow_reveal", "true"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let out = text(&o.stdout);
     assert!(out.contains("policy.allow_reveal = true"), "{out}");
@@ -133,35 +117,21 @@ async fn get_set_unset() {
     let o = env.out(&["config", "unset", "policy.allow_reveal"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let file = std::fs::read_to_string(&cfg_path).unwrap();
-    assert!(
-        !file.contains("allow_reveal") && file.contains("# keep me"),
-        "{file}"
-    );
+    assert!(!file.contains("allow_reveal") && file.contains("# keep me"), "{file}");
 
     // errors name the key and write nothing
     let before = std::fs::read_to_string(&cfg_path).unwrap();
-    let o = env
-        .out(&["config", "set", "policy.verify_max_per_hour", "500"])
-        .await;
+    let o = env.out(&["config", "set", "policy.verify_max_per_hour", "500"]).await;
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("policy.verify_max_per_hour"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("policy.verify_max_per_hour"), "{}", text(&o.stderr));
     let o = env.out(&["config", "set", "policy.nonsense", "1"]).await;
     assert!(!o.status.success() && text(&o.stderr).contains("unknown setting"));
-    let o = env
-        .out(&["config", "set", "policy.allow_reveal", "maybe"])
-        .await;
+    let o = env.out(&["config", "set", "policy.allow_reveal", "maybe"]).await;
     assert!(!o.status.success());
     assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), before);
 
     // the list shows every setting with its source
     let o = env.out(&["config", "get"]).await;
     let out = text(&o.stdout);
-    assert!(
-        out.contains("lock.idle_lock_secs") && out.contains("file"),
-        "{out}"
-    );
+    assert!(out.contains("lock.idle_lock_secs") && out.contains("file"), "{out}");
 }

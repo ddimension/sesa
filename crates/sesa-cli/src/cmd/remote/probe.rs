@@ -46,9 +46,7 @@ pub fn normalize_bin_dir(s: &str) -> Result<String, String> {
         ));
     }
     if !(s.starts_with('/') || s.starts_with("$HOME") || s.starts_with("${HOME}")) {
-        return Err(format!(
-            "the bin dir must be absolute or start with $HOME: {s:?}"
-        ));
+        return Err(format!("the bin dir must be absolute or start with $HOME: {s:?}"));
     }
     Ok(s)
 }
@@ -139,10 +137,7 @@ pub struct Source {
 }
 
 fn sha_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Candidate directories, first match wins. The Unix system paths are never used on Windows:
@@ -158,10 +153,7 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     }
     // Windows: next to the installed programs (the desktop does not run these binaries).
     #[cfg(windows)]
-    if let Some(d) = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(Path::to_path_buf))
-    {
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
         v.push(d.join("remote").join("linux-x86_64-musl"));
     }
     let root = std::env::var_os("SESA_RELEASE_ROOT").map(PathBuf::from);
@@ -189,9 +181,7 @@ const PAYLOAD: [&str; 3] = ["sesa", "sesad", "SHA256SUMS"];
 #[cfg(unix)]
 pub fn check_source_dir(dir: &Path) -> Result<(), String> {
     use std::os::unix::fs::MetadataExt;
-    let dir_abs = dir
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let dir_abs = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
     // The directory and everything above it (a sticky directory keeps others from renaming).
     for (i, d) in dir_abs.ancestors().enumerate() {
         let m = std::fs::metadata(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -235,14 +225,7 @@ pub fn find_dir(explicit: Option<&Path>) -> Option<PathBuf> {
 pub fn dir_version(dir: &Path) -> Option<String> {
     run_version(dir)
         .or_else(|| bundled_version(dir))
-        .or_else(|| {
-            dir.canonicalize()
-                .ok()?
-                .parent()?
-                .file_name()?
-                .to_str()
-                .map(str::to_owned)
-        })
+        .or_else(|| dir.canonicalize().ok()?.parent()?.file_name()?.to_str().map(str::to_owned))
 }
 
 /// `sesad --version` of the directory (the binaries are Linux binaries: only runnable on Unix).
@@ -290,11 +273,7 @@ pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
             .collect();
         return Err(format!(
             "no static sesa/sesad found (looked in: {}{refused}); build them with scripts/build.sh or scripts/build-static.sh, or pass --source DIR",
-            candidates
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
         ));
     };
     let sums = std::fs::read_to_string(dir.join("SHA256SUMS"))
@@ -319,11 +298,7 @@ pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
         files.push((name, data, sha));
     }
     let version = dir_version(&dir).ok_or("cannot determine the version of the binaries")?;
-    Ok(Source {
-        dir,
-        version,
-        files,
-    })
+    Ok(Source { dir, version, files })
 }
 
 /// Copies the binaries atomically: upload to a temp name, verify sha256 remotely, chmod 0755, rename.
@@ -362,10 +337,7 @@ mod tests {
             Path::new("/usr/lib/sesa/remote/linux-x86_64-musl")
         );
         // An explicit directory is the only candidate.
-        assert_eq!(
-            source_candidates(Some(Path::new("/x"))),
-            vec![PathBuf::from("/x")]
-        );
+        assert_eq!(source_candidates(Some(Path::new("/x"))), vec![PathBuf::from("/x")]);
     }
 
     #[cfg(windows)]
@@ -415,10 +387,7 @@ mod tests {
 
     #[test]
     fn bin_dir_rules() {
-        assert_eq!(
-            normalize_bin_dir("~/.local/bin").unwrap(),
-            "$HOME/.local/bin"
-        );
+        assert_eq!(normalize_bin_dir("~/.local/bin").unwrap(), "$HOME/.local/bin");
         assert_eq!(normalize_bin_dir("/opt/sesa/bin").unwrap(), "/opt/sesa/bin");
         assert!(normalize_bin_dir("bin").is_err());
         assert!(normalize_bin_dir("/a;rm -rf /").is_err());
@@ -454,11 +423,7 @@ mod tests {
         let s = load_source(Some(d.path())).unwrap();
         assert_eq!(s.files.len(), 2);
         std::fs::write(d.path().join("sesad"), b"tampered").unwrap();
-        assert!(
-            load_source(Some(d.path()))
-                .unwrap_err()
-                .contains("does not match")
-        );
+        assert!(load_source(Some(d.path())).unwrap_err().contains("does not match"));
         assert!(load_source(Some(Path::new("/nonexistent-sesa"))).is_err());
     }
 }

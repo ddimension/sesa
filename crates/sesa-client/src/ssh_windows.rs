@@ -40,14 +40,8 @@ $s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64St
 
 /// The arguments of `powershell` for [`BOOTSTRAP`].
 fn bootstrap_args() -> String {
-    let utf16: Vec<u8> = BOOTSTRAP
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    format!(
-        "{POWERSHELL_ARGS}{}",
-        base64::engine::general_purpose::STANDARD.encode(utf16)
-    )
+    let utf16: Vec<u8> = BOOTSTRAP.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!("{POWERSHELL_ARGS}{}", base64::engine::general_purpose::STANDARD.encode(utf16))
 }
 
 /// The remote command line, the same for every run.
@@ -186,13 +180,8 @@ mod tests {
     use super::*;
 
     fn decode_utf16(b64: &str) -> String {
-        let b = base64::engine::general_purpose::STANDARD
-            .decode(b64)
-            .unwrap();
-        let u: Vec<u16> = b
-            .chunks(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        let b = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let u: Vec<u16> = b.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         String::from_utf16(&u).unwrap()
     }
 
@@ -203,23 +192,17 @@ mod tests {
         assert!(!line.contains(['\n', '\'', '"', '&', '|', '%']));
         assert!(line.len() < 2000, "{}", line.len());
         assert_eq!(decode_utf16(line.rsplit(' ').next().unwrap()), BOOTSTRAP);
-        for (shell, command) in [
-            (RemoteShell::Cmd, "echo 'hi' & echo \u{fc}"),
-            (RemoteShell::Powershell, "Get-Item x"),
-        ] {
+        for (shell, command) in
+            [(RemoteShell::Cmd, "echo 'hi' & echo \u{fc}"), (RemoteShell::Powershell, "Get-Item x")]
+        {
             let env = [("A".to_owned(), "v".to_owned())];
             let (remote, payload) =
                 crate::ssh_exec::remote_command_for(shell, command, &env, &[]).unwrap();
             assert_eq!(remote, line);
             let payload = String::from_utf8(payload.unwrap().to_vec()).unwrap();
             let (first, rest) = payload.split_once('\n').unwrap();
-            let sent = base64::engine::general_purpose::STANDARD
-                .decode(first)
-                .unwrap();
-            assert_eq!(
-                String::from_utf8(sent).unwrap(),
-                script(shell, command, false).unwrap()
-            );
+            let sent = base64::engine::general_purpose::STANDARD.decode(first).unwrap();
+            assert_eq!(String::from_utf8(sent).unwrap(), script(shell, command, false).unwrap());
             assert_eq!(rest, "A=dg==\n.\n");
         }
     }
@@ -331,9 +314,7 @@ mod tests {
                 let mut s = script(shell, command, files).unwrap();
                 if files {
                     let from = s.find("$a=New-Object Security").unwrap();
-                    let to = s
-                        .find("[Environment]::SetEnvironmentVariable('SESA_FILES'")
-                        .unwrap();
+                    let to = s.find("[Environment]::SetEnvironmentVariable('SESA_FILES'").unwrap();
                     s.replace_range(from..to, "");
                 }
                 self.raw(&format!("{}\n{protocol}", b64(&s)))
@@ -383,10 +364,7 @@ mod tests {
             for stdin in ["", "\n", "A\n"] {
                 let (code, out, err) = h.raw(stdin);
                 assert_eq!(code, 125, "{stdin:?}: {out}{err}");
-                assert!(
-                    err.contains("sesa: cannot read the wrapper script"),
-                    "{err}"
-                );
+                assert!(err.contains("sesa: cannot read the wrapper script"), "{err}");
             }
         }
 
@@ -411,13 +389,7 @@ mod tests {
             assert_eq!(code, 7, "{out}{err}");
             assert_eq!(
                 out.lines().collect::<Vec<_>>(),
-                [
-                    "v\u{e4}lue \u{20ac}",
-                    "from-the-file",
-                    "nl=5",
-                    "stdin=0",
-                    "q=a'b\u{2019}c"
-                ],
+                ["v\u{e4}lue \u{20ac}", "from-the-file", "nl=5", "stdin=0", "q=a'b\u{2019}c"],
                 "{err}"
             );
             assert_eq!(h.leftovers(), 0);
@@ -450,11 +422,8 @@ mod tests {
         #[test]
         fn the_comspec_child_gets_the_command_values_files_and_a_closed_stdin() {
             let Some(h) = Host::new() else { return };
-            let protocol = format!(
-                "@cfg={}\nSESA_T={}\n.\n",
-                b64("from-the-file"),
-                b64("v\u{e4}lue")
-            );
+            let protocol =
+                format!("@cfg={}\nSESA_T={}\n.\n", b64("from-the-file"), b64("v\u{e4}lue"));
             let command = "echo $SESA_T; cat $SESA_FILES/cfg; echo; echo stdin=$(wc -c); exit 9";
             let (code, out, err) = h.run(RemoteShell::Cmd, command, true, &protocol);
             assert_eq!(code, 9, "{out}{err}");
@@ -485,10 +454,7 @@ mod tests {
             // without files a file line is an invalid variable name
             let (code, _, err) =
                 h.run(RemoteShell::Cmd, "echo ran", false, &format!("@a={x}\n.\n"));
-            assert!(
-                code == 125 && err.contains("invalid variable name"),
-                "{err}"
-            );
+            assert!(code == 125 && err.contains("invalid variable name"), "{err}");
         }
     }
 
@@ -529,11 +495,8 @@ mod tests {
 
         #[test]
         fn delivers_values_and_files_and_passes_the_exit_code() {
-            let stdin = format!(
-                "@cfg={}\nSESA_T={}\n.\n",
-                b64("from-the-file"),
-                b64("v\u{e4}lue 1")
-            );
+            let stdin =
+                format!("@cfg={}\nSESA_T={}\n.\n", b64("from-the-file"), b64("v\u{e4}lue 1"));
             for (shell, command) in [
                 (
                     RemoteShell::Cmd,
@@ -577,17 +540,11 @@ mod tests {
 
         #[test]
         fn exit_codes_without_an_explicit_exit() {
-            for (command, want) in [
-                ("cmd /c exit 5", 5),
-                ("Get-Item C:\\nope-sesa", 1),
-                ("'ok'", 0),
-            ] {
-                let (code, out) = run(
-                    RemoteShell::Powershell,
-                    command,
-                    false,
-                    &format!("A={}\n.\n", b64("v")),
-                );
+            for (command, want) in
+                [("cmd /c exit 5", 5), ("Get-Item C:\\nope-sesa", 1), ("'ok'", 0)]
+            {
+                let (code, out) =
+                    run(RemoteShell::Powershell, command, false, &format!("A={}\n.\n", b64("v")));
                 assert_eq!(code, want, "{command}: {out}");
             }
         }

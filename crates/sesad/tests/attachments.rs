@@ -19,9 +19,7 @@ use uuid::Uuid;
 
 const ITEM: &str = "vw://home/alice/personal/tls-demo";
 const PEM: &[u8] = b"-----BEGIN DUMMY CERTIFICATE-----\nZHVtbXktY2VydC1saW5lLW9uZS0wMDAx\nZHVtbXktY2VydC1saW5lLXR3by0wMDAy\n-----END DUMMY CERTIFICATE-----\n";
-const BIN: &[u8] = &[
-    0x00, 0xff, 0xfe, 0x10, 0x80, 0x00, 0x7f, 0xc3, 0x28, 0xa0, 0xa1,
-];
+const BIN: &[u8] = &[0x00, 0xff, 0xfe, 0x10, 0x80, 0x00, 0x7f, 0xc3, 0x28, 0xa0, 0xa1];
 
 fn alice() -> AccountId {
     AccountId::from("alice")
@@ -72,14 +70,7 @@ async fn delivery_is_base64_binary_and_covered_by_name_only() {
         )
         .await;
     let (vals, binary) = values(&r);
-    let get = |n: &str| {
-        vals.iter()
-            .find(|(t, _)| t == n)
-            .unwrap()
-            .1
-            .expose()
-            .to_owned()
-    };
+    let get = |n: &str| vals.iter().find(|(t, _)| t == n).unwrap().1.expose().to_owned();
     assert_eq!(get("CERT"), b64(PEM));
     assert_eq!(get("BLOB"), b64(BIN));
     assert_eq!(get("NAME"), b64(b"spaces in names are fine\n"));
@@ -103,9 +94,7 @@ async fn star_does_not_cover_or_include_attachments() {
     let (h, _) = harness(BASE_CONFIG).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let r = agent
-        .access_approved(&mut ap, ITEM, "ALL=*", GrantDuration::For(3600))
-        .await;
+    let r = agent.access_approved(&mut ap, ITEM, "ALL=*", GrantDuration::For(3600)).await;
     let (vals, binary) = values(&r);
     assert!(binary.is_empty(), "`*` must not deliver attachments");
     assert!(vals.iter().all(|(t, _)| !t.contains("FILE")), "{vals:?}");
@@ -119,27 +108,16 @@ async fn star_does_not_cover_or_include_attachments() {
 async fn descriptors_list_names_and_sizes_never_content() {
     let (h, _) = harness(BASE_CONFIG).await;
     let mut ap = h.approver().await;
-    let Response::Items { items } = ap
-        .call(Request::ListItems {
-            account: None,
-            scope_of: None,
-        })
-        .await
+    let Response::Items { items } =
+        ap.call(Request::ListItems { account: None, scope_of: None }).await
     else {
         panic!("items")
     };
     let it = items.iter().find(|i| i.item.name == "tls-demo").unwrap();
-    let att: Vec<_> = it
-        .item
-        .fields
-        .iter()
-        .filter(|f| f.selector.is_attachment())
-        .collect();
+    let att: Vec<_> = it.item.fields.iter().filter(|f| f.selector.is_attachment()).collect();
     assert_eq!(att.len(), 3);
-    let pem = att
-        .iter()
-        .find(|f| f.selector == FieldSelector::Attachment("dummy.pem".into()))
-        .unwrap();
+    let pem =
+        att.iter().find(|f| f.selector == FieldSelector::Attachment("dummy.pem".into())).unwrap();
     assert_eq!(pem.size, Some(PEM.len() as u64));
     let json = serde_json::to_string(&items).unwrap();
     assert!(!json.contains("DUMMY CERTIFICATE") && !json.contains(&b64(PEM)));
@@ -169,12 +147,7 @@ async fn size_limit_gives_a_clear_error() {
     }
     // small attachments still work with the same limit
     let r = agent
-        .access_approved(
-            &mut ap,
-            ITEM,
-            "C=attachment:dummy.pem",
-            GrantDuration::For(3600),
-        )
+        .access_approved(&mut ap, ITEM, "C=attachment:dummy.pem", GrantDuration::For(3600))
         .await;
     assert!(matches!(r, Response::AccessGranted { .. }), "{r:?}");
 }
@@ -234,9 +207,7 @@ async fn create_att(
             generate,
             value: content.map(|c| SecretValue::new(b64(c))),
             captured: false,
-            source: content.map(|_| SecretSource::File {
-                path: "secrets/client.pem".into(),
-            }),
+            source: content.map(|_| SecretSource::File { path: "secrets/client.pem".into() }),
             purpose: "client certificate".into(),
             binary: content.is_some(),
         })
@@ -249,60 +220,28 @@ async fn agent_created_attachment_new_item_roundtrip() {
     let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let r = create_att(
-        &mut agent,
-        new_target("agent tls", "attachment:client.pem"),
-        None,
-        Some(BIN),
-    )
-    .await;
-    let Response::SecretCreated {
-        secret_id,
-        grant_id,
-        selector,
-        origin,
-        ..
-    } = r
-    else {
+    let r =
+        create_att(&mut agent, new_target("agent tls", "attachment:client.pem"), None, Some(BIN))
+            .await;
+    let Response::SecretCreated { secret_id, grant_id, selector, origin, .. } = r else {
         panic!("{r:?}")
     };
     assert_eq!(selector, "attachment:client.pem");
     assert_eq!(origin, SecretOrigin::ImportedFile);
     // the inbox item holds the uploaded attachment, and shows its size
-    let Response::Inbox { entries } = ap.call(Request::InboxList).await else {
-        panic!()
-    };
-    let e = entries
-        .iter()
-        .find(|e| e.secret.secret_id == secret_id)
-        .unwrap();
+    let Response::Inbox { entries } = ap.call(Request::InboxList).await else { panic!() };
+    let e = entries.iter().find(|e| e.secret.secret_id == secret_id).unwrap();
     assert_eq!(e.attachment_size, Some(BIN.len() as u64));
-    assert_eq!(
-        b.attachment_content(e.secret.item_id, "client.pem")
-            .unwrap(),
-        BIN
-    );
-    assert!(
-        serde_json::to_string(&entries)
-            .unwrap()
-            .find(&b64(BIN))
-            .is_none()
-    );
+    assert_eq!(b.attachment_content(e.secret.item_id, "client.pem").unwrap(), BIN);
+    assert!(serde_json::to_string(&entries).unwrap().find(&b64(BIN)).is_none());
     // usable at once through the automatic grant
     let r = agent.access_grant(grant_id.unwrap(), None, true).await;
     let (vals, binary) = values(&r);
     assert_eq!(vals[0].1.expose(), b64(BIN));
     assert_eq!(binary.len(), 1);
     // placement keeps the attachment
-    let r = ap
-        .call(Request::InboxPlace {
-            secret_id,
-            placement: Placement::default(),
-        })
-        .await;
-    let Response::Placed { item_id, .. } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::InboxPlace { secret_id, placement: Placement::default() }).await;
+    let Response::Placed { item_id, .. } = r else { panic!("{r:?}") };
     assert_eq!(b.attachment_content(item_id, "client.pem").unwrap(), BIN);
     let r = agent.access_grant(grant_id.unwrap(), None, true).await;
     assert_eq!(values(&r).0[0].1.expose(), b64(BIN));
@@ -314,27 +253,14 @@ async fn agent_created_attachment_for_existing_item_and_generated_content() {
     let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let target = SecretTarget::Existing {
-        item: ITEM.into(),
-        field: "attachment:extra.bin".into(),
-    };
+    let target = SecretTarget::Existing { item: ITEM.into(), field: "attachment:extra.bin".into() };
     let r = create_att(&mut agent, target, None, Some(b"\x01\x02extra\xff")).await;
-    let Response::SecretCreated { secret_id, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::SecretCreated { secret_id, .. } = r else { panic!("{r:?}") };
     // not on the target before placement
     assert!(b.attachment_content(id, "extra.bin").is_none());
-    let r = ap
-        .call(Request::InboxPlace {
-            secret_id,
-            placement: Placement::default(),
-        })
-        .await;
+    let r = ap.call(Request::InboxPlace { secret_id, placement: Placement::default() }).await;
     assert!(matches!(r, Response::Placed { .. }), "{r:?}");
-    assert_eq!(
-        b.attachment_content(id, "extra.bin").unwrap(),
-        b"\x01\x02extra\xff"
-    );
+    assert_eq!(b.attachment_content(id, "extra.bin").unwrap(), b"\x01\x02extra\xff");
     // generated content (hex) as an attachment
     let r = create_att(
         &mut agent,
@@ -343,20 +269,10 @@ async fn agent_created_attachment_for_existing_item_and_generated_content() {
         None,
     )
     .await;
-    let Response::SecretCreated {
-        secret_id, origin, ..
-    } = r
-    else {
-        panic!("{r:?}")
-    };
+    let Response::SecretCreated { secret_id, origin, .. } = r else { panic!("{r:?}") };
     assert_eq!(origin, SecretOrigin::Generated);
-    let Response::Inbox { entries } = ap.call(Request::InboxList).await else {
-        panic!()
-    };
-    let e = entries
-        .iter()
-        .find(|e| e.secret.secret_id == secret_id)
-        .unwrap();
+    let Response::Inbox { entries } = ap.call(Request::InboxList).await else { panic!() };
+    let e = entries.iter().find(|e| e.secret.secret_id == secret_id).unwrap();
     let got = b.attachment_content(e.secret.item_id, "key.hex").unwrap();
     assert_eq!(got.len(), 32);
     assert!(got.iter().all(u8::is_ascii_hexdigit));
@@ -369,13 +285,9 @@ async fn agent_created_attachment_limits_and_validation() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let items_before = b.item_ids().len();
-    let r = create_att(
-        &mut agent,
-        new_target("too big", "attachment:big.bin"),
-        None,
-        Some(&[1u8; 65]),
-    )
-    .await;
+    let r =
+        create_att(&mut agent, new_target("too big", "attachment:big.bin"), None, Some(&[1u8; 65]))
+            .await;
     match r {
         Response::Error { code, message } => {
             assert_eq!(code, ErrorCode::BadRequest);
@@ -400,9 +312,5 @@ async fn agent_created_attachment_limits_and_validation() {
         })
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
-    assert_eq!(
-        b.item_ids().len(),
-        items_before,
-        "nothing may be left behind"
-    );
+    assert_eq!(b.item_ids().len(), items_before, "nothing may be left behind");
 }

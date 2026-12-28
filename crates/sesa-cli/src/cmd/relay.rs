@@ -18,10 +18,8 @@ use crate::ctx::{CliError, Ctx, EXIT_DENIED, EXIT_OK, EXIT_UNREACHABLE, Res};
 
 pub async fn run(ctx: &Ctx, cmd: RelayCmd) -> Res<u8> {
     if cfg!(windows) {
-        return Err(
-            CliError::err("`sesa relay` runs on the remote Linux host, not on Windows")
-                .hint("run it on that host: ssh <host> sesa relay status"),
-        );
+        return Err(CliError::err("`sesa relay` runs on the remote Linux host, not on Windows")
+            .hint("run it on that host: ssh <host> sesa relay status"));
     }
     match cmd {
         RelayCmd::Pair { force, forward } => pair(ctx, force, forward).await,
@@ -56,11 +54,7 @@ fn prune(ctx: &Ctx) -> Res<u8> {
             eprintln!("sesa: cannot remove {}", p.display());
         }
     }
-    Ok(if failed.is_empty() {
-        EXIT_OK
-    } else {
-        crate::ctx::EXIT_ERROR
-    })
+    Ok(if failed.is_empty() { EXIT_OK } else { crate::ctx::EXIT_ERROR })
 }
 
 /// Environment variable that names the forward to use (like the agent clients).
@@ -69,24 +63,14 @@ const ENV_UPSTREAM: &str = "SESA_UPSTREAM";
 /// Legacy single upstream: `[relay] upstream`, else `upstream.sock` next to the local socket.
 fn legacy_upstream(ctx: &Ctx) -> PathBuf {
     ctx.paths.config.as_ref().map_or_else(
-        || {
-            ctx.paths
-                .socket
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("upstream.sock")
-        },
+        || ctx.paths.socket.parent().unwrap_or_else(|| Path::new(".")).join("upstream.sock"),
         |c| c.relay_upstream(&ctx.paths.socket),
     )
 }
 
 fn identity(ctx: &Ctx) -> (String, String, String) {
-    let host = ctx
-        .paths
-        .config
-        .as_ref()
-        .and_then(|c| c.relay.as_ref())
-        .and_then(|r| r.host.clone());
+    let host =
+        ctx.paths.config.as_ref().and_then(|c| c.relay.as_ref()).and_then(|r| r.host.clone());
     sesa_client::proto::relay::local_identity(host.as_deref())
 }
 
@@ -179,9 +163,7 @@ async fn choose_forward(ctx: &Ctx, explicit: Option<PathBuf>) -> Res<PathBuf> {
     }
     let mut names = Vec::new();
     for f in &live {
-        let n = desktop_of(f)
-            .await
-            .map_or_else(|| "unknown desktop".to_owned(), |(_, n)| n);
+        let n = desktop_of(f).await.map_or_else(|| "unknown desktop".to_owned(), |(_, n)| n);
         names.push((n, f.clone()));
     }
     Err(CliError::err(forward::ambiguous_message(&names)))
@@ -191,14 +173,14 @@ async fn pair(ctx: &Ctx, force: bool, forward_opt: Option<PathBuf>) -> Res<u8> {
     let cfg_dir = ctx.config_dir();
     let up = choose_forward(ctx, forward_opt).await?;
     let (host, user, machine_id) = identity(ctx);
-    let c = Client::connect_pairing(&up, &format!("relay:{host}"), ClientKind::Cli)
-        .await
-        .map_err(|e| {
+    let c = Client::connect_pairing(&up, &format!("relay:{host}"), ClientKind::Cli).await.map_err(
+        |e| {
             CliError::from(e).hint(format!(
                 "is the ssh session with RemoteForward active? forward socket: {}",
                 up.display()
             ))
-        })?;
+        },
+    )?;
     let (desktop_id, desktop_name) = c.desktop_info().await.map_err(|e| {
         CliError::from(e).hint("the laptop daemon is too old for per-desktop keys; update it")
     })?;
@@ -225,22 +207,16 @@ async fn pair(ctx: &Ctx, force: bool, forward_opt: Option<PathBuf>) -> Res<u8> {
         .pair_start_relay(
             &format!("relay:{host}"),
             key.public_key_b64(),
-            RelayInfo {
-                host: host.clone(),
-                user,
-                machine_id,
-                trust: None,
-            },
+            RelayInfo { host: host.clone(), user, machine_id, trust: None },
         )
         .await?;
     eprintln!(
         "Relay pairing request {rid} with desktop {desktop_name} ({desktop_id})\nCode: {code}\nKey fingerprint: {fp}\nWaiting for approval on the laptop (the approval shows host `{host}` and this fingerprint)..."
     );
     match c.pair_wait(rid).await? {
-        PairOutcome::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("relay pairing denied: {reason}"),
-        )),
+        PairOutcome::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("relay pairing denied: {reason}")))
+        }
         PairOutcome::Paired { agent_id, .. } => {
             forward::ensure_private_dir(&forward::relays_dir(&cfg_dir))
                 .map_err(|e| CliError::err(format!("cannot create the relays directory: {e}")))?;
@@ -277,19 +253,9 @@ struct Row {
     this_session: bool,
 }
 
-fn key_info(
-    p: &Path,
-) -> (
-    Option<String>,
-    Option<sesa_core::ids::AgentId>,
-    Option<AgentKey>,
-) {
+fn key_info(p: &Path) -> (Option<String>, Option<sesa_core::ids::AgentId>, Option<AgentKey>) {
     match AgentKey::load(p) {
-        Ok(k) => (
-            Some(key_fingerprint(&k.public_key_b64())),
-            k.agent_id(),
-            Some(k),
-        ),
+        Ok(k) => (Some(key_fingerprint(&k.public_key_b64())), k.agent_id(), Some(k)),
         Err(_) => (None, None, None),
     }
 }
@@ -349,9 +315,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
     let mut rows: Vec<Row> = Vec::new();
     let mut used_keys: Vec<String> = Vec::new();
     let legacy_path = forward::legacy_key_path(&cfg_dir);
-    let legacy = AgentKey::load(&legacy_path)
-        .ok()
-        .filter(|k| k.agent_id().is_some());
+    let legacy = AgentKey::load(&legacy_path).ok().filter(|k| k.agent_id().is_some());
     let mut stale: Vec<PathBuf> = Vec::new();
     for f in forwards(ctx) {
         let live = is_live(&f).await;
@@ -420,9 +384,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         });
     }
     if let Some(k) = &legacy
-        && !rows
-            .iter()
-            .any(|r| r.key_file.as_deref() == Some(&legacy_path))
+        && !rows.iter().any(|r| r.key_file.as_deref() == Some(&legacy_path))
     {
         rows.push(Row {
             desktop_id: None,
@@ -463,15 +425,8 @@ async fn status(ctx: &Ctx) -> Res<u8> {
         println!(
             "\ndesktop:      {}{}{}",
             r.desktop.as_deref().unwrap_or("(not reachable)"),
-            r.desktop_id
-                .as_deref()
-                .map(|i| format!(" [{i}]"))
-                .unwrap_or_default(),
-            if r.this_session {
-                "  <- this ssh session"
-            } else {
-                ""
-            }
+            r.desktop_id.as_deref().map(|i| format!(" [{i}]")).unwrap_or_default(),
+            if r.this_session { "  <- this ssh session" } else { "" }
         );
         println!(
             "  forward:    {}",
@@ -479,11 +434,7 @@ async fn status(ctx: &Ctx) -> Res<u8> {
                 Some(f) => format!(
                     "{} ({})",
                     f.display(),
-                    if r.forward_live {
-                        "live"
-                    } else {
-                        "not answering"
-                    }
+                    if r.forward_live { "live" } else { "not answering" }
                 ),
                 None => "none".to_owned(),
             }

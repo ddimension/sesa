@@ -84,13 +84,8 @@ impl Desk {
                 remote_socket: None,
             })
             .await;
-        let Response::HubAttached { public_key, .. } = r else {
-            panic!("{r:?}")
-        };
-        assert_eq!(
-            public_key.split_whitespace().nth(1),
-            self.pubkey().split_whitespace().nth(1)
-        );
+        let Response::HubAttached { public_key, .. } = r else { panic!("{r:?}") };
+        assert_eq!(public_key.split_whitespace().nth(1), self.pubkey().split_whitespace().nth(1));
         let fwd = self.forward(hub_name);
         std::fs::create_dir_all(fwd.parent().unwrap()).unwrap();
         let _ = std::fs::remove_file(&fwd);
@@ -113,10 +108,7 @@ impl Desk {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        panic!(
-            "hub link did not reach `{state}`: {:?}",
-            self.target(c, name).await
-        );
+        panic!("hub link did not reach `{state}`: {:?}", self.target(c, name).await);
     }
 }
 
@@ -149,48 +141,30 @@ async fn enrolled_desktop_attaches_and_refused_ones_are_audited() {
     let ben = Desk::new(BASE_CONFIG).await;
     // the approver socket exists, private to the service user (no group configured)
     let mode = std::os::unix::fs::PermissionsExt::mode(
-        &std::fs::metadata(approver_sock(&hub))
-            .unwrap()
-            .permissions(),
+        &std::fs::metadata(approver_sock(&hub)).unwrap().permissions(),
     ) & 0o777;
     assert_eq!(mode, 0o600);
     enroll(&hub, "", &[("anna", &anna, true)]).await;
 
     let mut ca = anna.attach(&hub, "hub1", "anna").await;
     let t = anna.wait_state(&mut ca, "hub1", "attached").await;
-    assert!(
-        t.hub_id.is_some() && t.can_unlock && t.locked == Some(false),
-        "{t:?}"
-    );
+    assert!(t.hub_id.is_some() && t.can_unlock && t.locked == Some(false), "{t:?}");
 
     // a desktop whose key is not enrolled is not attached and the hub audits the refusal
     let mut cb = ben.attach(&hub, "hub1", "ben").await;
     let t = ben.wait_state(&mut cb, "hub1", "not_enrolled").await;
-    assert!(
-        t.last_error.unwrap().contains("enroll it"),
-        "hint to enroll"
-    );
+    assert!(t.last_error.unwrap().contains("enroll it"), "hint to enroll");
     // the claimed name of an enrolled approver with another key is refused as well
     let mut cb2 = ben.attach(&hub, "hub2", "anna").await;
     ben.wait_state(&mut cb2, "hub2", "not_enrolled").await;
     let audit = hub_audit(&hub);
+    assert!(audit.iter().any(|e| e.kind == AuditKind::RemoteApproverRefused
+        && e.detail.as_deref().unwrap_or("").contains("name=ben")));
+    assert!(audit.iter().any(|e| e.kind == AuditKind::RemoteApproverRefused
+        && e.detail.as_deref().unwrap_or("").contains("bad signature")));
     assert!(
-        audit
-            .iter()
-            .any(|e| e.kind == AuditKind::RemoteApproverRefused
-                && e.detail.as_deref().unwrap_or("").contains("name=ben"))
-    );
-    assert!(
-        audit
-            .iter()
-            .any(|e| e.kind == AuditKind::RemoteApproverRefused
-                && e.detail.as_deref().unwrap_or("").contains("bad signature"))
-    );
-    assert!(
-        audit
-            .iter()
-            .any(|e| e.kind == AuditKind::RemoteApproverConnected
-                && e.approver.as_deref() == Some("anna"))
+        audit.iter().any(|e| e.kind == AuditKind::RemoteApproverConnected
+            && e.approver.as_deref() == Some("anna"))
     );
     // the hub's status lists the approver as connected
     let mut hub_ap = hub.approver().await;
@@ -208,13 +182,7 @@ async fn enrolled_desktop_attaches_and_refused_ones_are_audited() {
 async fn raw_hello(
     sock: &std::path::Path,
     auth: ClientAuth,
-) -> (
-    HelloReply,
-    Option<(
-        tokio::net::unix::OwnedReadHalf,
-        tokio::net::unix::OwnedWriteHalf,
-    )>,
-) {
+) -> (HelloReply, Option<(tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf)>) {
     let s = UnixStream::connect(sock).await.unwrap();
     let (mut rd, mut wr) = s.into_split();
     write_frame(
@@ -242,53 +210,22 @@ async fn the_approver_socket_accepts_remote_approvers_only() {
     // agent, approver and pairing roles are refused on it
     let secret = hub.secret();
     for auth in [
-        ClientAuth::Approver {
-            secret: SecretValue::new(secret),
-        },
-        ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_whatever"),
-        },
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(secret) },
+        ClientAuth::AgentToken { token: SecretValue::new("sesa_whatever") },
+        ClientAuth::Pairing { display_name: "x".into() },
     ] {
         let (r, _) = raw_hello(&sock, auth).await;
-        assert!(
-            matches!(
-                r,
-                HelloReply::Rejected {
-                    code: ErrorCode::Forbidden,
-                    ..
-                }
-            ),
-            "{r:?}"
-        );
+        assert!(matches!(r, HelloReply::Rejected { code: ErrorCode::Forbidden, .. }), "{r:?}");
     }
     // a remote approver hello is refused on the daemon socket
     let (r, _) = raw_hello(
         hub.daemon.socket_path(),
-        ClientAuth::RemoteApprover {
-            name: "anna".into(),
-            desktop_id: "d".into(),
-        },
+        ClientAuth::RemoteApprover { name: "anna".into(), desktop_id: "d".into() },
     )
     .await;
+    assert!(matches!(r, HelloReply::Rejected { code: ErrorCode::Forbidden, .. }), "{r:?}");
     assert!(
-        matches!(
-            r,
-            HelloReply::Rejected {
-                code: ErrorCode::Forbidden,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
-    assert!(
-        hub_audit(&hub)
-            .iter()
-            .filter(|e| e.kind == AuditKind::RemoteApproverRefused)
-            .count()
-            >= 3
+        hub_audit(&hub).iter().filter(|e| e.kind == AuditKind::RemoteApproverRefused).count() >= 3
     );
 }
 
@@ -302,10 +239,7 @@ async fn handshake_as(
 ) -> HelloReply {
     let (r, io) = raw_hello(
         sock,
-        ClientAuth::RemoteApprover {
-            name: name.into(),
-            desktop_id: desktop.into(),
-        },
+        ClientAuth::RemoteApprover { name: name.into(), desktop_id: desktop.into() },
     )
     .await;
     let (mut rd, mut wr) = io.unwrap();
@@ -315,14 +249,7 @@ async fn handshake_as(
     let hub_id = hub_override.map(str::to_owned).or(hub_id).unwrap();
     let raw = B64.decode(challenge).unwrap();
     let sig = key.sign(&approver_message(&raw, &hub_id, desktop, name));
-    write_frame(
-        &mut wr,
-        &ClientProof {
-            signature: B64.encode(sig.to_bytes()),
-        },
-    )
-    .await
-    .unwrap();
+    write_frame(&mut wr, &ClientProof { signature: B64.encode(sig.to_bytes()) }).await.unwrap();
     read_frame(&mut rd).await.unwrap()
 }
 
@@ -333,101 +260,36 @@ async fn the_proof_is_bound_to_hub_desktop_name_and_connection() {
     enroll(&hub, "", &[("anna", &anna, false)]).await;
     let sock = approver_sock(&hub);
     let ok = handshake_as(&sock, &anna.key, "anna", "desk-1", None).await;
-    assert!(
-        matches!(
-            ok,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Approver,
-                ..
-            })
-        ),
-        "{ok:?}"
-    );
+    assert!(matches!(ok, HelloReply::Accepted(ServerHello { role: Role::Approver, .. })), "{ok:?}");
     // a signature for another hub id (a relayed challenge) fails
     let bad = handshake_as(&sock, &anna.key, "anna", "desk-1", Some("another-hub")).await;
-    assert!(
-        matches!(
-            bad,
-            HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                ..
-            }
-        ),
-        "{bad:?}"
-    );
+    assert!(matches!(bad, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }), "{bad:?}");
     // another key under the enrolled name fails, a free-form name is malformed
     let other = SigningKey::from_bytes(&[9u8; 32]);
     let bad = handshake_as(&sock, &other, "anna", "desk-1", None).await;
-    assert!(matches!(
-        bad,
-        HelloReply::Rejected {
-            code: ErrorCode::Unauthorized,
-            ..
-        }
-    ));
+    assert!(matches!(bad, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }));
     let bad = handshake_as(&sock, &anna.key, "anna; rm", "desk-1", None).await;
-    assert!(
-        matches!(
-            bad,
-            HelloReply::Rejected {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{bad:?}"
-    );
+    assert!(matches!(bad, HelloReply::Rejected { code: ErrorCode::BadRequest, .. }), "{bad:?}");
     // the proof of one connection does not work on the next one (fresh challenge)
     let (r, io) = raw_hello(
         &sock,
-        ClientAuth::RemoteApprover {
-            name: "anna".into(),
-            desktop_id: "desk-1".into(),
-        },
+        ClientAuth::RemoteApprover { name: "anna".into(), desktop_id: "desk-1".into() },
     )
     .await;
-    let HelloReply::Challenge {
-        challenge: c1,
-        hub_id,
-    } = r
-    else {
-        panic!()
-    };
+    let HelloReply::Challenge { challenge: c1, hub_id } = r else { panic!() };
     let hub_id = hub_id.unwrap();
-    let sig = anna.key.sign(&approver_message(
-        &B64.decode(&c1).unwrap(),
-        &hub_id,
-        "desk-1",
-        "anna",
-    ));
+    let sig =
+        anna.key.sign(&approver_message(&B64.decode(&c1).unwrap(), &hub_id, "desk-1", "anna"));
     drop(io);
     let (_r2, io2) = raw_hello(
         &sock,
-        ClientAuth::RemoteApprover {
-            name: "anna".into(),
-            desktop_id: "desk-1".into(),
-        },
+        ClientAuth::RemoteApprover { name: "anna".into(), desktop_id: "desk-1".into() },
     )
     .await;
     let (mut rd, mut wr) = io2.unwrap();
-    write_frame(
-        &mut wr,
-        &ClientProof {
-            signature: B64.encode(sig.to_bytes()),
-        },
-    )
-    .await
-    .unwrap();
+    write_frame(&mut wr, &ClientProof { signature: B64.encode(sig.to_bytes()) }).await.unwrap();
     let r: HelloReply = read_frame(&mut rd).await.unwrap();
-    assert!(
-        matches!(
-            r,
-            HelloReply::Rejected {
-                code: ErrorCode::Unauthorized,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }), "{r:?}");
 }
 
 #[tokio::test]
@@ -444,15 +306,10 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
     // an agent pairs on the hub; the pairing request reaches both desktops, ben approves it
     let (mut p, _) = Client::connect(
         hub.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "ci".into(),
-        },
+        ClientAuth::Pairing { display_name: "ci".into() },
     )
     .await;
-    let Response::PairPending {
-        request_id: pair_id,
-        ..
-    } = p
+    let Response::PairPending { request_id: pair_id, .. } = p
         .call(Request::PairStart {
             display_name: "ci".into(),
             public_key: None,
@@ -465,8 +322,7 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
     else {
         panic!()
     };
-    cb.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { .. })))
-        .await;
+    cb.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { .. }))).await;
     let r = cb
         .call(Request::Hub {
             hub: "hub1".into(),
@@ -491,11 +347,7 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
         })
         .await;
     assert_eq!(r, Response::Ok, "{r:?}");
-    let Response::Paired { token, .. } = p
-        .call(Request::PairWait {
-            request_id: pair_id,
-        })
-        .await
+    let Response::Paired { token, .. } = p.call(Request::PairWait { request_id: pair_id }).await
     else {
         panic!()
     };
@@ -522,17 +374,9 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
         .await;
     cb.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { pending } if matches!(pending.kind, PendingKind::Access { .. }))))
         .await;
-    let Event::Hub {
-        event,
-        hub: hub_name,
-    } = ea
-    else {
-        panic!()
-    };
+    let Event::Hub { event, hub: hub_name } = ea else { panic!() };
     assert_eq!(hub_name, "hub1");
-    let Event::NewApprovalRequest { pending } = *event else {
-        panic!()
-    };
+    let Event::NewApprovalRequest { pending } = *event else { panic!() };
     let decide = |approve| Request::Hub {
         hub: "hub1".into(),
         request: Box::new(Request::Decide {
@@ -557,27 +401,19 @@ async fn first_decision_wins_and_the_audit_names_the_approver() {
     assert_eq!(ca.call(decide(true)).await, Response::Ok);
     let lost = cb.call(decide(false)).await;
     assert_eq!(code(&lost), Some(ErrorCode::NotFound), "{lost:?}");
-    let by = cb
-        .event_where(|e| is_hub_event(e, |e| matches!(e, Event::ApprovalDecidedBy { .. })))
-        .await;
-    let Event::Hub { event, .. } = by else {
-        panic!()
-    };
+    let by =
+        cb.event_where(|e| is_hub_event(e, |e| matches!(e, Event::ApprovalDecidedBy { .. }))).await;
+    let Event::Hub { event, .. } = by else { panic!() };
     assert!(
         matches!(*event, Event::ApprovalDecidedBy { ref by, outcome: ApprovalOutcome::Approved, .. } if by == "anna"),
         "{event:?}"
     );
-    assert!(matches!(
-        agent.recv(id).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.recv(id).await, Response::AccessGranted { .. }));
 
     // the audit of the hub names the approver on the pairing and on the decision
     let audit = hub_audit(&hub);
     let by_name = |kind: AuditKind, who: &str| {
-        audit
-            .iter()
-            .any(|e| e.kind == kind && e.approver.as_deref() == Some(who))
+        audit.iter().any(|e| e.kind == kind && e.approver.as_deref() == Some(who))
     };
     assert!(
         by_name(AuditKind::AgentPaired, "ben") || by_name(AuditKind::ApprovalGranted, "ben"),
@@ -605,9 +441,7 @@ async fn remote_unlock_needs_the_right_and_is_audited() {
     let r = cb
         .call(Request::Hub {
             hub: "hub1".into(),
-            request: Box::new(Request::LoginStart {
-                account: "alice".into(),
-            }),
+            request: Box::new(Request::LoginStart { account: "alice".into() }),
         })
         .await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
@@ -620,19 +454,10 @@ async fn remote_unlock_needs_the_right_and_is_audited() {
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
 
     // anna unlocks through the local daemon: password and TOTP travel to the hub only
-    let hub_req = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
-    let id = ca
-        .send(hub_req(Request::LoginStart {
-            account: "alice".into(),
-        }))
-        .await;
-    let Response::LoginPrompt {
-        session,
-        kind: LoginPromptKind::MasterPassword,
-    } = ca.recv(id).await
+    let hub_req = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
+    let id = ca.send(hub_req(Request::LoginStart { account: "alice".into() })).await;
+    let Response::LoginPrompt { session, kind: LoginPromptKind::MasterPassword } =
+        ca.recv(id).await
     else {
         panic!("expected the master password prompt")
     };
@@ -644,25 +469,11 @@ async fn remote_unlock_needs_the_right_and_is_audited() {
         .await,
         Response::Ok
     );
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::Totp,
-        ..
-    } = ca.recv(id).await
-    else {
+    let Response::LoginPrompt { kind: LoginPromptKind::Totp, .. } = ca.recv(id).await else {
         panic!("expected the TOTP prompt")
     };
-    ca.call(hub_req(Request::LoginInput {
-        session,
-        value: SecretValue::new("424242"),
-    }))
-    .await;
-    assert!(matches!(
-        ca.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
+    ca.call(hub_req(Request::LoginInput { session, value: SecretValue::new("424242") })).await;
+    assert!(matches!(ca.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
     // the state of the target follows
     for _ in 0..100 {
         if anna.target(&mut ca, "hub1").await.locked == Some(false) {
@@ -672,19 +483,13 @@ async fn remote_unlock_needs_the_right_and_is_audited() {
     }
     assert_eq!(anna.target(&mut ca, "hub1").await.locked, Some(false));
     let audit = hub_audit(&hub);
-    let unlocked = audit
-        .iter()
-        .find(|e| e.kind == AuditKind::Unlocked)
-        .unwrap();
+    let unlocked = audit.iter().find(|e| e.kind == AuditKind::Unlocked).unwrap();
     assert_eq!(unlocked.approver.as_deref(), Some("anna"));
     // no secret anywhere in the audit
     let text = format!("{audit:?}");
     assert!(!text.contains(secrets::MASTER_PASSWORD) && !text.contains("424242"));
     // locking works for her, too, and is attributed
-    assert_eq!(
-        ca.call(hub_req(Request::Lock { account: None })).await,
-        Response::Ok
-    );
+    assert_eq!(ca.call(hub_req(Request::Lock { account: None })).await, Response::Ok);
     assert!(
         hub_audit(&hub)
             .iter()
@@ -699,10 +504,7 @@ async fn remote_config_accept_works_but_not_for_enrollment() {
     enroll(&hub, "", &[("anna", &anna, false)]).await;
     let mut ca = anna.attach(&hub, "hub1", "anna").await;
     anna.wait_state(&mut ca, "hub1", "attached").await;
-    let hub_req = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
+    let hub_req = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
 
     // a weakening of the policy is held on the hub; anna accepts it from her desktop
     let toml = std::fs::read_to_string(&hub.config_path)
@@ -710,10 +512,7 @@ async fn remote_config_accept_works_but_not_for_enrollment() {
         .replace("allow_unlimited = true", "allow_unlimited = false");
     // (the base config has allow_unlimited = true; lowering is not a weakening: raise instead)
     let toml = toml.replace("allow_unlimited = false", "allow_unlimited = true");
-    let toml = toml.replace(
-        "approval_timeout_secs = 120",
-        "approval_timeout_secs = 100000",
-    );
+    let toml = toml.replace("approval_timeout_secs = 120", "approval_timeout_secs = 100000");
     std::fs::write(&hub.config_path, toml).unwrap();
     hub.daemon.reload_config().await.unwrap();
     let Response::ConfigPending { pending: Some(p) } =
@@ -721,27 +520,11 @@ async fn remote_config_accept_works_but_not_for_enrollment() {
     else {
         panic!("a held change")
     };
-    assert!(
-        p.weakenings
-            .iter()
-            .any(|w| w.key == "policy.approval_timeout"),
-        "{p:?}"
-    );
-    let r = ca
-        .call(hub_req(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        }))
-        .await;
-    assert!(
-        matches!(r, Response::ConfigPending { pending: None }),
-        "{r:?}"
-    );
+    assert!(p.weakenings.iter().any(|w| w.key == "policy.approval_timeout"), "{p:?}");
+    let r = ca.call(hub_req(Request::ConfigDecide { hash: p.hash.clone(), accept: true })).await;
+    assert!(matches!(r, Response::ConfigPending { pending: None }), "{r:?}");
     let audit = hub_audit(&hub);
-    let acc = audit
-        .iter()
-        .rfind(|e| e.kind == AuditKind::ConfigChangeAccepted)
-        .unwrap();
+    let acc = audit.iter().rfind(|e| e.kind == AuditKind::ConfigChangeAccepted).unwrap();
     assert_eq!(acc.approver.as_deref(), Some("anna"));
 
     // enrolling another approver (or a notification target) needs the hub's own terminal
@@ -759,12 +542,7 @@ async fn remote_config_accept_works_but_not_for_enrollment() {
         panic!("a held change")
     };
     assert!(p.weakenings.iter().any(|w| w.key == "hub.approver"));
-    let r = ca
-        .call(hub_req(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        }))
-        .await;
+    let r = ca.call(hub_req(Request::ConfigDecide { hash: p.hash.clone(), accept: true })).await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
     // rejecting is fine for her; the hub's terminal can still accept
     assert!(hub.daemon.config_pending().is_some());
@@ -778,17 +556,10 @@ async fn remote_approvers_get_no_local_only_requests_and_losing_the_enrollment_e
     enroll(&hub, "", &[("anna", &anna, true)]).await;
     let mut ca = anna.attach(&hub, "hub1", "anna").await;
     anna.wait_state(&mut ca, "hub1", "attached").await;
-    let hub_req = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
-    for req in [
-        Request::ApproverPresence,
-        Request::QuickUnlock {
-            account: "alice".into(),
-            pin: None,
-        },
-    ] {
+    let hub_req = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
+    for req in
+        [Request::ApproverPresence, Request::QuickUnlock { account: "alice".into(), pin: None }]
+    {
         let name = req.type_name();
         let r = ca.call(hub_req(req)).await;
         assert!(code(&r).is_some(), "{name}: {r:?}");
@@ -797,41 +568,24 @@ async fn remote_approvers_get_no_local_only_requests_and_losing_the_enrollment_e
     let r = ca.call(hub_req(Request::HubTargets)).await;
     assert_eq!(code(&r), Some(ErrorCode::BadRequest), "{r:?}");
     // reads work
-    assert!(matches!(
-        ca.call(hub_req(Request::ListPending)).await,
-        Response::Pending { .. }
-    ));
+    assert!(matches!(ca.call(hub_req(Request::ListPending)).await, Response::Pending { .. }));
     // revoke: the entry disappears (applies at once), the connection ends, the key is refused
     std::fs::write(&hub.config_path, hub_cfg("")).unwrap();
     hub.daemon.reload_config().await.unwrap();
     anna.wait_state(&mut ca, "hub1", "not_enrolled").await;
     assert!(hub_audit(&hub).iter().any(|e| {
         e.kind == AuditKind::RemoteApproverRefused
-            && e.detail
-                .as_deref()
-                .unwrap_or("")
-                .contains("enrollment removed")
+            && e.detail.as_deref().unwrap_or("").contains("enrollment removed")
     }));
     let r = ca.call(hub_req(Request::ListPending)).await;
     assert_eq!(code(&r), Some(ErrorCode::Unavailable), "{r:?}");
     // detach removes the target
-    assert_eq!(
-        ca.call(Request::HubDetach {
-            name: "hub1".into()
-        })
-        .await,
-        Response::Ok
-    );
-    let Response::HubTargets { targets, .. } = ca.call(Request::HubTargets).await else {
-        panic!()
-    };
+    assert_eq!(ca.call(Request::HubDetach { name: "hub1".into() }).await, Response::Ok);
+    let Response::HubTargets { targets, .. } = ca.call(Request::HubTargets).await else { panic!() };
     assert!(targets.is_empty());
     assert!(matches!(
         ca.call(hub_req(Request::ListPending)).await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
 }
 
@@ -849,9 +603,7 @@ async fn the_desktop_enforces_presence_before_it_signs_for_a_cli() {
     // the attach itself needs presence too: use the daemon API through a raw connection
     let (mut c, reply) = Client::connect(
         anna.h.daemon.socket_path(),
-        ClientAuth::Approver {
-            secret: SecretValue::new(anna.h.secret()),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(anna.h.secret()) },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)));
@@ -865,15 +617,10 @@ async fn the_desktop_enforces_presence_before_it_signs_for_a_cli() {
         .await;
     assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
     for req in [
+        Request::Hub { hub: "hub1".into(), request: Box::new(Request::ListPending) },
         Request::Hub {
             hub: "hub1".into(),
-            request: Box::new(Request::ListPending),
-        },
-        Request::Hub {
-            hub: "hub1".into(),
-            request: Box::new(Request::LoginStart {
-                account: "alice".into(),
-            }),
+            request: Box::new(Request::LoginStart { account: "alice".into() }),
         },
         Request::HubTargets,
     ] {
@@ -882,21 +629,14 @@ async fn the_desktop_enforces_presence_before_it_signs_for_a_cli() {
         assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{name}: {r:?}");
     }
     // no hub connection was made on behalf of the refused caller
-    assert!(
-        !hub_audit(&hub)
-            .iter()
-            .any(|e| e.kind == AuditKind::RemoteApproverConnected)
-    );
+    assert!(!hub_audit(&hub).iter().any(|e| e.kind == AuditKind::RemoteApproverConnected));
 }
 
 #[tokio::test]
 async fn the_group_of_the_approver_socket_is_applied_or_the_socket_stays_private() {
     // an unknown group: the socket stays 0600
-    let hub = start_hub(
-        "approver_group = \"sesa-no-such-group\"\n",
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let hub =
+        start_hub("approver_group = \"sesa-no-such-group\"\n", MockFactory::new().unlocked()).await;
     let mode = |p: &std::path::Path| {
         std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(p).unwrap().permissions())
             & 0o777
@@ -906,19 +646,13 @@ async fn the_group_of_the_approver_socket_is_applied_or_the_socket_stays_private
     let gid = std::fs::metadata(&hub.config_path)
         .map(|m| std::os::unix::fs::MetadataExt::gid(&m))
         .unwrap();
-    let gname = std::fs::read_to_string("/etc/group")
-        .unwrap()
-        .lines()
-        .find_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            (f.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(gid)).then(|| f[0].to_owned())
-        });
+    let gname = std::fs::read_to_string("/etc/group").unwrap().lines().find_map(|l| {
+        let f: Vec<&str> = l.split(':').collect();
+        (f.get(2).and_then(|g| g.parse::<u32>().ok()) == Some(gid)).then(|| f[0].to_owned())
+    });
     if let Some(g) = gname {
-        let hub = start_hub(
-            &format!("approver_group = \"{g}\"\n"),
-            MockFactory::new().unlocked(),
-        )
-        .await;
+        let hub =
+            start_hub(&format!("approver_group = \"{g}\"\n"), MockFactory::new().unlocked()).await;
         assert_eq!(mode(&approver_sock(&hub)), 0o660);
     }
     // a custom location
@@ -1011,9 +745,7 @@ async fn pairing_requests(hub: &H, names: &[&str]) {
     for n in names {
         let (mut p, _) = Client::connect(
             hub.daemon.socket_path(),
-            ClientAuth::Pairing {
-                display_name: (*n).into(),
-            },
+            ClientAuth::Pairing { display_name: (*n).into() },
         )
         .await;
         let r = p
@@ -1061,21 +793,9 @@ async fn notifications_are_minimal_debounced_and_authenticated() {
     pairing_requests(&hub, &["agent-alpha", "agent-beta", "agent-gamma"]).await;
     wait_for(&stub, 1).await;
     let g = &stub.all()[0];
-    assert!(
-        g.body.starts_with("3 approval(s) pending on hub "),
-        "{}",
-        g.body
-    );
-    assert!(
-        !g.body.contains("agent-"),
-        "minimal detail has no names: {}",
-        g.body
-    );
-    assert!(
-        g.headers.contains("authorization: bearer tk-dummy-123"),
-        "{}",
-        g.headers
-    );
+    assert!(g.body.starts_with("3 approval(s) pending on hub "), "{}", g.body);
+    assert!(!g.body.contains("agent-"), "minimal detail has no names: {}", g.body);
+    assert!(g.headers.contains("authorization: bearer tk-dummy-123"), "{}", g.headers);
     assert!(g.headers.contains("title: sesa hub "), "{}", g.headers);
     assert!(g.headers.starts_with("post /sesa-topic"), "{}", g.headers);
     // no second message for the same batch
@@ -1085,28 +805,12 @@ async fn notifications_are_minimal_debounced_and_authenticated() {
     let t0 = std::time::Instant::now();
     pairing_requests(&hub, &["agent-delta"]).await;
     wait_for(&stub, 2).await;
-    assert!(
-        t0.elapsed() >= Duration::from_millis(300),
-        "rate limit: {:?}",
-        t0.elapsed()
-    );
-    assert!(
-        stub.all()[1].body.starts_with("4 approval(s) pending"),
-        "{}",
-        stub.all()[1].body
-    );
+    assert!(t0.elapsed() >= Duration::from_millis(300), "rate limit: {:?}", t0.elapsed());
+    assert!(stub.all()[1].body.starts_with("4 approval(s) pending"), "{}", stub.all()[1].body);
     // audit: sent, no URL, no token
     let audit = hub_audit(&hub);
-    let sent = audit
-        .iter()
-        .find(|e| e.kind == AuditKind::HubNotifySent)
-        .unwrap();
-    assert!(
-        sent.detail
-            .as_deref()
-            .unwrap()
-            .contains("channels=ntfy pending=3 detail=minimal")
-    );
+    let sent = audit.iter().find(|e| e.kind == AuditKind::HubNotifySent).unwrap();
+    assert!(sent.detail.as_deref().unwrap().contains("channels=ntfy pending=3 detail=minimal"));
     let text = format!("{audit:?}");
     assert!(!text.contains("tk-dummy-123") && !text.contains("127.0.0.1"));
 }
@@ -1125,11 +829,7 @@ async fn notification_details_names_use_the_webhook_and_failures_are_audited() {
     pairing_requests(&hub, &["agent-alpha"]).await;
     wait_for(&stub, 1).await;
     let g = &stub.all()[0];
-    assert!(
-        g.headers.contains("content-type: application/json"),
-        "{}",
-        g.headers
-    );
+    assert!(g.headers.contains("content-type: application/json"), "{}", g.headers);
     assert!(!g.headers.contains("authorization"));
     let doc: serde_json::Value = serde_json::from_str(&g.body).unwrap();
     assert_eq!(doc["event"], "approvals_pending");
@@ -1138,23 +838,15 @@ async fn notification_details_names_use_the_webhook_and_failures_are_audited() {
     assert!(doc["message"].as_str().unwrap().contains("agent-alpha"));
     // the ntfy channel pointed at a closed port: audited without the URL
     for _ in 0..40 {
-        if hub_audit(&hub)
-            .iter()
-            .any(|e| e.kind == AuditKind::HubNotifyFailed)
-        {
+        if hub_audit(&hub).iter().any(|e| e.kind == AuditKind::HubNotifyFailed) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let failed = hub_audit(&hub)
-        .into_iter()
-        .find(|e| e.kind == AuditKind::HubNotifyFailed)
-        .unwrap();
+    let failed =
+        hub_audit(&hub).into_iter().find(|e| e.kind == AuditKind::HubNotifyFailed).unwrap();
     let d = failed.detail.unwrap();
-    assert!(
-        d.starts_with("channel=ntfy") && !d.contains("127.0.0.1"),
-        "{d}"
-    );
+    assert!(d.starts_with("channel=ntfy") && !d.contains("127.0.0.1"), "{d}");
 }
 
 /// The ssh of a hub link ends: the exit status and the last stderr lines (bounded) reach the
@@ -1223,10 +915,7 @@ async fn a_failing_ssh_of_a_link_is_reported_with_its_stderr() {
         .find(|e| e.kind == AuditKind::HubLinkFailed)
         .expect("hub_link_failed in the audit");
     let d = ev.detail.unwrap();
-    assert!(
-        d.contains("hub=hub1") && d.contains("Connection refused"),
-        "{d}"
-    );
+    assert!(d.contains("hub=hub1") && d.contains("Connection refused"), "{d}");
 }
 
 struct NoGui;
@@ -1245,11 +934,7 @@ impl sesad::gui_launch::GuiLauncher for NoGui {
 #[tokio::test]
 async fn a_desktop_daemon_serves_remote_approvers() {
     let toml = hub_cfg("desktop = true");
-    assert!(
-        !sesa_core::config::Config::from_toml_str(&toml)
-            .unwrap()
-            .headless(false)
-    );
+    assert!(!sesa_core::config::Config::from_toml_str(&toml).unwrap().headless(false));
     let office = H::start_opts(&toml, MockFactory::new().unlocked(), None, |o| {
         tunables(o);
         o.gui_launcher = Some(std::sync::Arc::new(NoGui));
@@ -1258,9 +943,7 @@ async fn a_desktop_daemon_serves_remote_approvers() {
     let laptop = Desk::new(BASE_CONFIG).await;
     // the approver socket is open and private
     let mode = std::os::unix::fs::PermissionsExt::mode(
-        &std::fs::metadata(approver_sock(&office))
-            .unwrap()
-            .permissions(),
+        &std::fs::metadata(approver_sock(&office)).unwrap().permissions(),
     ) & 0o777;
     assert_eq!(mode, 0o600);
     enroll(&office, "desktop = true", &[("laptop", &laptop, true)]).await;
@@ -1268,10 +951,7 @@ async fn a_desktop_daemon_serves_remote_approvers() {
     let t = laptop.wait_state(&mut c, "office", "attached").await;
     assert!(t.can_unlock, "{t:?}");
     let r = c
-        .call(Request::Hub {
-            hub: "office".into(),
-            request: Box::new(Request::ListPending),
-        })
+        .call(Request::Hub { hub: "office".into(), request: Box::new(Request::ListPending) })
         .await;
     assert!(matches!(r, Response::Pending { .. }), "{r:?}");
     // the status reports the desktop mode and the approver
@@ -1301,17 +981,11 @@ async fn remote_inbox_needs_the_unlock_right() {
     let mut cb = ben.attach(&hub, "hub1", "ben").await;
     anna.wait_state(&mut ca, "hub1", "attached").await;
     ben.wait_state(&mut cb, "hub1", "attached").await;
-    let via = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
+    let via = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
     let id = sesa_core::ids::SecretId::new();
     let inbox = [
         Request::InboxList,
-        Request::InboxPlace {
-            secret_id: id,
-            placement: Default::default(),
-        },
+        Request::InboxPlace { secret_id: id, placement: Default::default() },
         Request::InboxDiscard { secret_id: id },
         Request::PlacementOptions { account: None },
     ];
@@ -1324,10 +998,7 @@ async fn remote_inbox_needs_the_unlock_right() {
     let r = ca.call(via(Request::InboxList)).await;
     assert!(matches!(r, Response::Inbox { .. }), "{r:?}");
     let r = ca
-        .call(via(Request::SetItemPolicy {
-            item: "x".into(),
-            confirm: Default::default(),
-        }))
+        .call(via(Request::SetItemPolicy { item: "x".into(), confirm: Default::default() }))
         .await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
 }
@@ -1341,24 +1012,15 @@ async fn remote_approver_reads_settings_without_secrets() {
     enroll(&hub, "", &[("anna", &anna, false)]).await;
     let mut ca = anna.attach(&hub, "hub1", "anna").await;
     anna.wait_state(&mut ca, "hub1", "attached").await;
-    let r = ca
-        .call(Request::Hub {
-            hub: "hub1".into(),
-            request: Box::new(Request::SettingsGet),
-        })
-        .await;
-    let Response::Settings { view } = r else {
-        panic!("settings expected: {r:?}")
-    };
+    let r =
+        ca.call(Request::Hub { hub: "hub1".into(), request: Box::new(Request::SettingsGet) }).await;
+    let Response::Settings { view } = r else { panic!("settings expected: {r:?}") };
     assert!(view.values.contains_key("policy.allow_reveal"));
     // no key names secret material and no value carries key material (the values "pin" and
     // "password" of `approver.methods` are method names)
     for k in view.values.keys() {
         let leaf = k.rsplit('.').next().unwrap();
-        assert!(
-            !["password", "secret", "passphrase", "private_key"].contains(&leaf),
-            "{k}"
-        );
+        assert!(!["password", "secret", "passphrase", "private_key"].contains(&leaf), "{k}");
     }
     let text = serde_json::to_string(&view).unwrap();
     assert!(!text.contains("-----BEGIN") && !text.contains("PRIVATE KEY"));
@@ -1375,39 +1037,22 @@ async fn sso_login_of_a_remote_approver_is_relayed_and_a_local_one_is_not() {
     let mut cb = ben.attach(&hub, "hub1", "ben").await;
     anna.wait_state(&mut ca, "hub1", "attached").await;
     ben.wait_state(&mut cb, "hub1", "attached").await;
-    let hub_req = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
+    let hub_req = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
 
     // without `can_unlock` no sign-in can be started at all
-    let r = cb
-        .call(hub_req(Request::LoginStart {
-            account: "alice".into(),
-        }))
-        .await;
+    let r = cb.call(hub_req(Request::LoginStart { account: "alice".into() })).await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
 
     // a remote approver is asked to relay the redirect
-    let id = ca
-        .send(hub_req(Request::LoginStart {
-            account: "alice".into(),
-        }))
-        .await;
-    let Response::LoginPrompt {
-        session,
-        kind: LoginPromptKind::OpenBrowser { relay, .. },
-    } = ca.recv(id).await
+    let id = ca.send(hub_req(Request::LoginStart { account: "alice".into() })).await;
+    let Response::LoginPrompt { session, kind: LoginPromptKind::OpenBrowser { relay, .. } } =
+        ca.recv(id).await
     else {
         panic!("expected the open_browser prompt")
     };
     assert!(relay);
     // a wrong query fails the login (validated on the hub), a prefix-less input is ignored
-    ca.call(hub_req(Request::LoginInput {
-        session,
-        value: SecretValue::new("ignored"),
-    }))
-    .await;
+    ca.call(hub_req(Request::LoginInput { session, value: SecretValue::new("ignored") })).await;
     assert_eq!(
         ca.call(hub_req(Request::LoginInput {
             session,
@@ -1416,10 +1061,7 @@ async fn sso_login_of_a_remote_approver_is_relayed_and_a_local_one_is_not() {
         .await,
         Response::Ok
     );
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::MasterPassword,
-        ..
-    } = ca.recv(id).await
+    let Response::LoginPrompt { kind: LoginPromptKind::MasterPassword, .. } = ca.recv(id).await
     else {
         panic!("expected the master password prompt after the relayed callback")
     };
@@ -1427,19 +1069,12 @@ async fn sso_login_of_a_remote_approver_is_relayed_and_a_local_one_is_not() {
 
     // a login on the hub itself keeps the old behaviour
     let mut local = hub.approver().await;
-    let id = local
-        .send(Request::LoginStart {
-            account: "alice".into(),
-        })
-        .await;
+    let id = local.send(Request::LoginStart { account: "alice".into() }).await;
     let r = local.recv(id).await;
     assert!(
         matches!(
             r,
-            Response::LoginPrompt {
-                kind: LoginPromptKind::OpenBrowser { relay: false, .. },
-                ..
-            }
+            Response::LoginPrompt { kind: LoginPromptKind::OpenBrowser { relay: false, .. }, .. }
         ),
         "{r:?}"
     );
@@ -1476,12 +1111,8 @@ async fn the_desktop_verifies_before_a_decision_goes_to_the_hub() {
     anna.wait_state(&mut ca, "hub1", "attached").await;
 
     pairing_requests(&hub, &["ci"]).await;
-    ca.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { .. })))
-        .await;
-    let hub_req = |request| Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(request),
-    };
+    ca.event_where(|e| is_hub_event(e, |e| matches!(e, Event::NewApprovalRequest { .. }))).await;
+    let hub_req = |request| Request::Hub { hub: "hub1".into(), request: Box::new(request) };
     let Response::Pending { requests } = ca.call(hub_req(Request::ListPending)).await else {
         panic!("pending")
     };

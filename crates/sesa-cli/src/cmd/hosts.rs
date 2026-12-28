@@ -19,18 +19,12 @@ pub async fn run(ctx: &Ctx, c: HostsCmd) -> Res<u8> {
 }
 
 fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// `web1.example.org:2222` (the port only when it is not 22).
 pub fn destination(h: &HostInfo) -> String {
-    if h.port == 22 {
-        h.hostname.clone()
-    } else {
-        format!("{}:{}", h.hostname, h.port)
-    }
+    if h.port == 22 { h.hostname.clone() } else { format!("{}:{}", h.hostname, h.port) }
 }
 
 /// Login column: the remembered vault key, `local-agent` and/or `password: <login item>`, or `-`.
@@ -44,11 +38,7 @@ pub fn key_label(h: &HostInfo) -> String {
     if let Some(p) = &h.password_item {
         parts.push(format!("password: {}", clean(p)));
     }
-    if parts.is_empty() {
-        "-".to_owned()
-    } else {
-        parts.join(", ")
-    }
+    if parts.is_empty() { "-".to_owned() } else { parts.join(", ") }
 }
 
 /// System column: the pretty name or the uname.
@@ -56,14 +46,9 @@ pub fn system_label(h: &HostInfo) -> String {
     h.facts
         .as_ref()
         .and_then(|f| {
-            f.os_pretty_name
-                .clone()
-                .or_else(|| f.uname.clone())
-                .or_else(|| {
-                    f.shell
-                        .filter(|s| s.is_windows())
-                        .map(|s| format!("Windows ({})", s.as_str()))
-                })
+            f.os_pretty_name.clone().or_else(|| f.uname.clone()).or_else(|| {
+                f.shell.filter(|s| s.is_windows()).map(|s| format!("Windows ({})", s.as_str()))
+            })
         })
         .map_or_else(|| "-".to_owned(), |s| clean(&s))
 }
@@ -102,9 +87,7 @@ async fn list(ctx: &Ctx, query: Option<String>) -> Res<u8> {
             h.user.as_deref().map_or_else(|| "-".into(), clean),
             key_label(h),
             system_label(h),
-            h.last_seen
-                .as_ref()
-                .map_or_else(|| "-".into(), |s| ts(s.at)),
+            h.last_seen.as_ref().map_or_else(|| "-".into(), |s| ts(s.at)),
         ]);
     }
     print!("{}", table(&rows));
@@ -115,15 +98,8 @@ async fn list(ctx: &Ctx, query: Option<String>) -> Res<u8> {
 pub fn render(h: &HostInfo) -> String {
     let mut o = String::new();
     o.push_str(&format!("Host:         {}\n", clean(&h.name)));
-    o.push_str(&format!(
-        "Destination:  {}:{}\n",
-        clean(&h.hostname),
-        h.port
-    ));
-    o.push_str(&format!(
-        "User:         {}\n",
-        h.user.as_deref().map_or_else(|| "-".into(), clean)
-    ));
+    o.push_str(&format!("Destination:  {}:{}\n", clean(&h.hostname), h.port));
+    o.push_str(&format!("User:         {}\n", h.user.as_deref().map_or_else(|| "-".into(), clean)));
     o.push_str(&format!("Host keys:    {}\n", keys_text(&h.host_keys)));
     o.push_str(&format!("Key:          {}", key_label(h)));
     if let Some(fp) = &h.key_fingerprint {
@@ -152,10 +128,7 @@ pub fn render(h: &HostInfo) -> String {
         }
     }
     if let Some(t) = h.forward_agent_used {
-        o.push_str(&format!(
-            "Agent fwd:    forwarded on the last run at {}\n",
-            ts(t)
-        ));
+        o.push_str(&format!("Agent fwd:    forwarded on the last run at {}\n", ts(t)));
     }
     if let Some(f) = &h.facts {
         for (label, v) in [
@@ -263,12 +236,7 @@ async fn rekey(ctx: &Ctx, host: &str, yes: bool) -> Res<u8> {
         return Ok(EXIT_OK);
     }
     if !ctx.json {
-        eprintln!(
-            "Host {} ({}:{})",
-            clean(&h.name),
-            clean(&h.hostname),
-            h.port
-        );
+        eprintln!("Host {} ({}:{})", clean(&h.name), clean(&h.hostname), h.port);
         eprintln!("  stored keys:  {}", keys_text(&pv.old));
         eprintln!("  offered now:  {}", keys_text(&pv.new));
     }
@@ -359,14 +327,8 @@ mod tests {
 
     #[test]
     fn host_lookup_by_name_hostname_and_port() {
-        let all = vec![
-            host("web1", "web1.example.org", 22),
-            host("web1", "10.0.0.9", 2222),
-        ];
-        assert_eq!(
-            find(&all, "web1.example.org").unwrap().hostname,
-            "web1.example.org"
-        );
+        let all = vec![host("web1", "web1.example.org", 22), host("web1", "10.0.0.9", 2222)];
+        assert_eq!(find(&all, "web1.example.org").unwrap().hostname, "web1.example.org");
         assert_eq!(find(&all, "10.0.0.9:2222").unwrap().port, 2222);
         assert!(find(&all, "web1").is_err(), "ambiguous");
         assert!(find(&all, "nope").is_err());

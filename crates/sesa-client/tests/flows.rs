@@ -61,10 +61,7 @@ impl H {
         opts.pairing_min_interval = Duration::ZERO;
         opts.login_timeout = Duration::from_secs(5);
         opts.session_source = None;
-        Self {
-            daemon: Daemon::start(opts).await.unwrap(),
-            dir,
-        }
+        Self { daemon: Daemon::start(opts).await.unwrap(), dir }
     }
 
     async fn approver(&self) -> Client {
@@ -108,13 +105,9 @@ async fn ed25519_pairing_key_file_and_connect() {
     let h = H::start(MockFactory::new().unlocked()).await;
     let approver = h.approver().await;
     let key = AgentKey::generate();
-    let p = Client::connect_pairing(h.daemon.socket_path(), "keyed", ClientKind::Cli)
-        .await
-        .unwrap();
-    let (rid, _) = p
-        .pair_start_with_key("keyed", Some(key.public_key_b64()))
-        .await
-        .unwrap();
+    let p =
+        Client::connect_pairing(h.daemon.socket_path(), "keyed", ClientKind::Cli).await.unwrap();
+    let (rid, _) = p.pair_start_with_key("keyed", Some(key.public_key_b64())).await.unwrap();
     let mut d = DecideParams::deny(rid);
     d.approve = true;
     d.renew_secs = Some(3600);
@@ -128,26 +121,20 @@ async fn ed25519_pairing_key_file_and_connect() {
     let path = sesa_client::agent_key::key_path(h.dir.path(), "keyed").unwrap();
     key.with_agent_id(agent_id).save(&path).unwrap();
     let creds = load_creds(
-        &CredSources {
-            agent: Some("keyed".into()),
-            ..Default::default()
-        },
+        &CredSources { agent: Some("keyed".into()), ..Default::default() },
         &cfg,
         |_| None,
     )
     .unwrap();
     assert!(matches!(creds, AgentCreds::Key(_)));
-    let agent = Client::connect_creds(h.daemon.socket_path(), &creds, ClientKind::Cli)
-        .await
-        .unwrap();
+    let agent =
+        Client::connect_creds(h.daemon.socket_path(), &creds, ClientKind::Cli).await.unwrap();
     assert_eq!(agent.role(), &sesa_client::Role::Agent { agent_id });
     assert!(agent.list_grants().await.unwrap().is_empty());
     // A different key under the same agent id is rejected.
     let other = AgentKey::generate().with_agent_id(agent_id);
     assert!(
-        Client::connect_agent_key(h.daemon.socket_path(), &other, ClientKind::Cli)
-            .await
-            .is_err()
+        Client::connect_agent_key(h.daemon.socket_path(), &other, ClientKind::Cli).await.is_err()
     );
 }
 
@@ -177,14 +164,11 @@ async fn approver_agent_flow_with_events() {
     // Agent blocks (wait=true) while the approver decides on the pushed event.
     let a2 = agent.clone();
     let waiter = tokio::spawn(async move {
-        a2.access_blocking(params("DB_PASS=password,U=username", true))
-            .await
+        a2.access_blocking(params("DB_PASS=password,U=username", true)).await
     });
     let pending = loop {
-        let ev = tokio::time::timeout(Duration::from_secs(5), events.recv())
-            .await
-            .unwrap()
-            .unwrap();
+        let ev =
+            tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap().unwrap();
         if let Event::NewApprovalRequest { pending } = ev
             && matches!(pending.kind, sesa_client::proto::PendingKind::Access { .. })
         {
@@ -207,10 +191,7 @@ async fn approver_agent_flow_with_events() {
 
     // Second access is covered by the grant.
     assert!(matches!(
-        agent
-            .access(params("DB_PASS=password", false))
-            .await
-            .unwrap(),
+        agent.access(params("DB_PASS=password", false)).await.unwrap(),
         AccessOutcome::Granted { .. }
     ));
     assert_eq!(agent.list_grants().await.unwrap().len(), 1);
@@ -243,14 +224,8 @@ async fn role_errors_and_denial() {
     else {
         panic!()
     };
-    approver
-        .decide(DecideParams::deny(request_id))
-        .await
-        .unwrap();
-    assert!(matches!(
-        agent.wait_decision(request_id).await.unwrap(),
-        AccessOutcome::Denied { .. }
-    ));
+    approver.decide(DecideParams::deny(request_id)).await.unwrap();
+    assert!(matches!(agent.wait_decision(request_id).await.unwrap(), AccessOutcome::Denied { .. }));
 }
 
 #[tokio::test]
@@ -264,17 +239,11 @@ async fn login_prompt_stream() {
         match kind {
             LoginPromptKind::MasterPassword => {
                 seen.push("pw");
-                login
-                    .input(session, SecretValue::new(secrets::MASTER_PASSWORD))
-                    .await
-                    .unwrap();
+                login.input(session, SecretValue::new(secrets::MASTER_PASSWORD)).await.unwrap();
             }
             LoginPromptKind::Totp => {
                 seen.push("totp");
-                login
-                    .input(session, SecretValue::new("123456"))
-                    .await
-                    .unwrap();
+                login.input(session, SecretValue::new("123456")).await.unwrap();
             }
             LoginPromptKind::Done => break,
             other => panic!("unexpected {other:?}"),
@@ -284,10 +253,7 @@ async fn login_prompt_stream() {
     let st = approver.status().await.unwrap();
     assert_eq!(st[0].status, sesa_client::BackendStatus::Unlocked);
     approver.lock(None).await.unwrap();
-    assert_eq!(
-        approver.status().await.unwrap()[0].status,
-        sesa_client::BackendStatus::Locked
-    );
+    assert_eq!(approver.status().await.unwrap()[0].status, sesa_client::BackendStatus::Locked);
 }
 
 #[tokio::test]
@@ -329,9 +295,7 @@ async fn closed_connection_is_reported() {
         features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
-        auth: sesa_client::proto::ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
+        auth: sesa_client::proto::ClientAuth::Pairing { display_name: "x".into() },
         hints: None,
     };
     let c = Client::connect(&sock, hello).await.unwrap();
@@ -343,9 +307,7 @@ async fn closed_connection_is_reported() {
             features: Vec::new(),
             version: PROTOCOL_VERSION,
             client: ClientKind::Cli,
-            auth: sesa_client::proto::ClientAuth::Pairing {
-                display_name: "x".into(),
-            },
+            auth: sesa_client::proto::ClientAuth::Pairing { display_name: "x".into() },
             hints: None,
         },
     )
@@ -411,28 +373,14 @@ async fn exec_capture_masks_all_encodings_and_enforces_output_modes() {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        c.stdin
-            .take()
-            .unwrap()
-            .write_all(secrets::PASSWORD.as_bytes())
-            .unwrap();
+        c.stdin.take().unwrap().write_all(secrets::PASSWORD.as_bytes()).unwrap();
         String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap()
     };
     let cmd =
         "echo $DB_PASS; echo $DB_PASS | base64; echo err >&2; echo $SESA_TOKEN_FILE-x; exit 3";
     // Masked (clears SESA_TOKEN* as well).
-    let r = exec_approved(
-        &h,
-        &approver,
-        &agent,
-        shell_spec(cmd),
-        OutputMode::Masked,
-        None,
-    )
-    .await;
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let r = exec_approved(&h, &approver, &agent, shell_spec(cmd), OutputMode::Masked, None).await;
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert_eq!(o.exit_code, 3);
     assert_eq!(o.output_mode, OutputMode::Masked);
     assert!(o.stdout.contains("<concealed by sesa>"), "{}", o.stdout);
@@ -443,9 +391,7 @@ async fn exec_capture_masks_all_encodings_and_enforces_output_modes() {
     // Truncation (after masking).
     let mut s = shell_spec("head -c 5000 /dev/zero | tr '\\0' a");
     s.max_output = 100;
-    let ExecResult::Ran(o) = run_with_secrets(&agent, s).await.unwrap() else {
-        panic!()
-    };
+    let ExecResult::Ran(o) = run_with_secrets(&agent, s).await.unwrap() else { panic!() };
     assert!(o.truncated);
     assert_eq!(o.stdout.len(), 100);
 }
@@ -465,9 +411,7 @@ async fn exec_output_modes_drop_output() {
             None,
         )
         .await;
-        let ExecResult::Ran(o) = r else {
-            panic!("{r:?}")
-        };
+        let ExecResult::Ran(o) = r else { panic!("{r:?}") };
         assert_eq!(o.output_mode, mode);
         assert_eq!(o.exit_code, want_code, "{mode}");
         assert!(o.stdout.is_empty() && o.stderr.is_empty(), "{mode}");
@@ -483,9 +427,7 @@ async fn exec_timeout_kills_process_group() {
     s.timeout = Some(Duration::from_millis(500));
     let t = std::time::Instant::now();
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert!(o.timed_out);
     assert!(t.elapsed() < Duration::from_secs(10));
     assert_ne!(o.exit_code, 0);
@@ -507,12 +449,8 @@ async fn exec_command_binding_requires_matching_command() {
     .await;
     assert!(matches!(r, ExecResult::Ran(_)));
     // Matching command: runs without a prompt.
-    let r = run_with_secrets(&agent, shell_spec("echo ok-two"))
-        .await
-        .unwrap();
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let r = run_with_secrets(&agent, shell_spec("echo ok-two")).await.unwrap();
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert_eq!(o.stdout.trim(), "ok-two");
     // Not matching: pending when not waiting.
     let mut s = shell_spec("cat /etc/hostname");
@@ -531,10 +469,7 @@ async fn approve_next(
     let pending = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Event::NewApprovalRequest { pending } = events.recv().await.unwrap()
-                && !matches!(
-                    pending.kind,
-                    sesa_client::proto::PendingKind::Pairing { .. }
-                )
+                && !matches!(pending.kind, sesa_client::proto::PendingKind::Pairing { .. })
             {
                 break pending;
             }
@@ -559,14 +494,10 @@ async fn grant_id_is_returned_and_reusable_by_handle() {
     // first call: approval, response carries the grant id and the item name
     let a = agent.clone();
     let first = tokio::spawn(async move {
-        run_with_secrets(&a, shell_spec("test -n \"$DB_PASS\""))
-            .await
-            .unwrap()
+        run_with_secrets(&a, shell_spec("test -n \"$DB_PASS\"")).await.unwrap()
     });
     approve_next(&approver, &mut events, None, None).await;
-    let ExecResult::Ran(o) = first.await.unwrap() else {
-        panic!()
-    };
+    let ExecResult::Ran(o) = first.await.unwrap() else { panic!() };
     assert_eq!(o.exit_code, 0);
     assert_eq!(o.item_name.as_deref(), Some("demo-login"));
     let gid = o.grant_id;
@@ -577,9 +508,7 @@ async fn grant_id_is_returned_and_reusable_by_handle() {
         ExecCommand::Shell("test -n \"$DB_PASS\"".into()),
     );
     spec.capture = true;
-    let ExecResult::Ran(o2) = run_with_secrets(&agent, spec).await.unwrap() else {
-        panic!()
-    };
+    let ExecResult::Ran(o2) = run_with_secrets(&agent, spec).await.unwrap() else { panic!() };
     assert_eq!(o2.grant_id, gid);
     assert_eq!(o2.exit_code, 0);
     // a revoked handle is rejected with a machine-readable code
@@ -590,10 +519,7 @@ async fn grant_id_is_returned_and_reusable_by_handle() {
     assert!(
         matches!(
             r,
-            ExecResult::GrantRejected {
-                code: sesa_core::policy::GrantRejection::Revoked,
-                ..
-            }
+            ExecResult::GrantRejected { code: sesa_core::policy::GrantRejection::Revoked, .. }
         ),
         "{r:?}"
     );
@@ -621,9 +547,7 @@ async fn itemless_exec_gets_grant_id_after_the_approver_picked() {
         Some("DB_USER=username,DB_PASS=password"),
     )
     .await;
-    let ExecResult::Ran(o) = run.await.unwrap() else {
-        panic!()
-    };
+    let ExecResult::Ran(o) = run.await.unwrap() else { panic!() };
     assert_eq!(o.exit_code, 0);
     assert_eq!(o.item_name.as_deref(), Some("demo-login"));
     // the grant shows up in the agent's own list with its mapping
@@ -648,10 +572,7 @@ async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
     std::fs::write(&tpl, "p={{ DB_PASS }}\n").unwrap();
     let spec = |cmd: &str| {
         let mut s = shell_spec(cmd);
-        s.render = vec![sesa_render::RenderSpec {
-            template: tpl.clone(),
-            target: None,
-        }];
+        s.render = vec![sesa_render::RenderSpec { template: tpl.clone(), target: None }];
         s.cwd = Some(dir.path().to_path_buf());
         s
     };
@@ -659,23 +580,16 @@ async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
     let mut s = spec("test -f {{file:t.conf}} && sleep 30");
     s.timeout = Some(Duration::from_millis(500));
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert!(o.timed_out);
-    let left = std::fs::read_dir(runtime.join("sesa/render"))
-        .map(|d| d.count())
-        .unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left, 0, "render dir removed after the timeout");
     // unknown placeholder: usage error without values
     std::fs::write(&tpl, "p={{ NOPE }}\n").unwrap();
     let a = agent.clone();
     let e = run_with_secrets(&a, spec("true")).await.unwrap_err();
     let msg = e.to_string();
-    assert!(
-        msg.contains("NOPE") && !msg.contains(secrets::PASSWORD),
-        "{msg}"
-    );
+    assert!(msg.contains("NOPE") && !msg.contains(secrets::PASSWORD), "{msg}");
 }
 
 /// Tests that set `XDG_RUNTIME_DIR` (process-wide) run one at a time.
@@ -695,10 +609,7 @@ fn files_spec(cmd: &str, mapping: &str, targets: &[&str]) -> ExecSpec {
 
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
-    Sha256::digest(b)
-        .iter()
-        .map(|x| format!("{x:02x}"))
-        .collect()
+    Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
 #[tokio::test]
@@ -711,11 +622,8 @@ async fn exec_delivers_attachments_as_files_in_all_modes() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
     std::fs::create_dir_all(&runtime).unwrap();
-    std::fs::set_permissions(
-        &runtime,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
+    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .unwrap();
     // only this test sets the variable among the tests of this file that deliver files
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
     let pem_hash = sha256_hex(secrets::ATTACH_PEM.as_bytes());
@@ -733,9 +641,7 @@ async fn exec_delivers_attachments_as_files_in_all_modes() {
             s.command = ExecCommand::Shell("sha256sum < \"$CERT\"; sha256sum < \"$BLOB\"".into());
         }
         let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
-        let ExecResult::Ran(o) = r else {
-            panic!("{r:?}")
-        };
+        let ExecResult::Ran(o) = r else { panic!("{r:?}") };
         let out = o.stdout.clone();
         assert_eq!(o.exit_code, 0, "{mode:?}: {out} {}", o.stderr);
         assert!(out.contains(&pem_hash), "{mode:?}: {out}");
@@ -743,9 +649,7 @@ async fn exec_delivers_attachments_as_files_in_all_modes() {
         assert!(!out.contains("DUMMY CERTIFICATE"));
     }
     // nothing is left in the private render dir
-    let left = std::fs::read_dir(runtime.join("sesa/render"))
-        .map(|d| d.count())
-        .unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left, 0, "file dirs removed after the commands ended");
 }
 
@@ -759,38 +663,25 @@ async fn exec_attachment_lines_are_masked_and_tmpfs_is_removed_after_timeout() {
     let dir = tempfile::tempdir().unwrap();
     let runtime = dir.path().join("run");
     std::fs::create_dir_all(&runtime).unwrap();
-    std::fs::set_permissions(
-        &runtime,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )
-    .unwrap();
+    std::fs::set_permissions(&runtime, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+        .unwrap();
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &runtime) };
     // text attachment: printing the file is masked line-wise
     let mut s = files_spec("cat \"$CERT\"", "CERT=attachment:dummy.pem", &["CERT"]);
     s.file_mode = Some(FileMode::Tmpfs);
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     let out = o.stdout.clone();
     assert!(out.contains("concealed by sesa"), "{out}");
     assert!(!out.contains("ZHVtbXktY2VydC1saW5l"), "{out}");
     // timeout kills the command; the tmpfs file is removed
-    let mut s = files_spec(
-        "test -f \"$CERT\" && sleep 30",
-        "CERT=attachment:dummy.pem",
-        &["CERT"],
-    );
+    let mut s = files_spec("test -f \"$CERT\" && sleep 30", "CERT=attachment:dummy.pem", &["CERT"]);
     s.file_mode = Some(FileMode::Tmpfs);
     s.timeout = Some(Duration::from_millis(500));
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert!(o.timed_out);
-    let left = std::fs::read_dir(runtime.join("sesa/render"))
-        .map(|d| d.count())
-        .unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
     assert_eq!(left, 0, "tmpfs dir removed after the timeout");
     // an attachment target without --file is refused, `*` never delivers attachments
     let mut s = files_spec("true", "CERT=attachment:dummy.pem", &[]);

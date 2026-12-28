@@ -51,11 +51,7 @@ enum Style {
 
 fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Plan {
     let sock = &ctx.paths.socket;
-    let host = if mount_dir {
-        sock.parent().unwrap_or(sock).to_path_buf()
-    } else {
-        sock.clone()
-    };
+    let host = if mount_dir { sock.parent().unwrap_or(sock).to_path_buf() } else { sock.clone() };
     let bin = sesa_bin.map(Path::to_path_buf).or_else(|| {
         super::remote::probe::source_candidates(None)
             .into_iter()
@@ -81,10 +77,7 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
                 "{} is dynamically linked; container images need the static build (linux-x86_64-musl)",
                 bin_path.display()
             )),
-            None => Some(format!(
-                "{} is not a Linux x86-64 ELF64 executable",
-                bin_path.display()
-            )),
+            None => Some(format!("{} is not a Linux x86-64 ELF64 executable", bin_path.display())),
         },
         Err(_) => Some(format!(
             "{} does not exist; install the static sesa build (`scripts/install.sh` puts it in ~/.local/share/sesa/remote/linux-x86_64-musl/) or pass --sesa-bin",
@@ -102,21 +95,12 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
 /// The text of `sesa integrate devcontainer`.
 pub fn devcontainer_text(p: &Plan, existing: Option<&Path>) -> String {
     let sock_mount = if p.mount_dir {
-        format!(
-            "source={},target=/run/sesa,type=bind,readonly",
-            p.socket_host
-        )
+        format!("source={},target=/run/sesa,type=bind,readonly", p.socket_host)
     } else {
-        format!(
-            "source={},target={CONTAINER_SOCKET},type=bind,readonly",
-            p.socket_host
-        )
+        format!("source={},target={CONTAINER_SOCKET},type=bind,readonly", p.socket_host)
     };
     let where_ = match existing {
-        Some(f) => format!(
-            "Merge this into {} (comments there stay as they are):",
-            f.display()
-        ),
+        Some(f) => format!("Merge this into {} (comments there stay as they are):", f.display()),
         None => "Put this into .devcontainer/devcontainer.json (there is none yet):".to_owned(),
     };
     let mut o = String::new();
@@ -193,22 +177,17 @@ After a restart of sesad restart the container (the single-socket mount points t
 
 pub fn devcontainer(ctx: &Ctx, a: &DevcontainerArgs) -> Res<u8> {
     let p = plan(ctx, a.sesa_bin.as_deref(), a.mount_dir, Style::Devcontainer);
-    let existing = [
-        a.dir.join(".devcontainer/devcontainer.json"),
-        a.dir.join(".devcontainer.json"),
-    ]
-    .into_iter()
-    .find(|f| f.is_file());
+    let existing =
+        [a.dir.join(".devcontainer/devcontainer.json"), a.dir.join(".devcontainer.json")]
+            .into_iter()
+            .find(|f| f.is_file());
     print!("{}", devcontainer_text(&p, existing.as_deref()));
     Ok(EXIT_OK)
 }
 
 pub fn compose(ctx: &Ctx, a: &ComposeArgs) -> Res<u8> {
     let p = plan(ctx, a.sesa_bin.as_deref(), a.mount_dir, Style::Compose);
-    print!(
-        "{}",
-        compose_text(&p, a.service.as_deref().unwrap_or("app"))
-    );
+    print!("{}", compose_text(&p, a.service.as_deref().unwrap_or("app")));
     Ok(EXIT_OK)
 }
 
@@ -271,15 +250,9 @@ mod tests {
         // SAFETY of the environment: the test only reads variables set by the harness.
         if let Some(h) = std::env::var_os("HOME") {
             let p = Path::new(&h).join(".local/x");
-            assert_eq!(
-                portable(&p, Style::Devcontainer),
-                "${localEnv:HOME}/.local/x"
-            );
+            assert_eq!(portable(&p, Style::Devcontainer), "${localEnv:HOME}/.local/x");
             assert_eq!(portable(&p, Style::Compose), "${HOME}/.local/x");
         }
-        assert_eq!(
-            portable(Path::new("/opt/sesa/sesa"), Style::Compose),
-            "/opt/sesa/sesa"
-        );
+        assert_eq!(portable(Path::new("/opt/sesa/sesa"), Style::Compose), "/opt/sesa/sesa");
     }
 }

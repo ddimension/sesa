@@ -56,11 +56,7 @@ pub fn safe_remote_path(p: &str) -> Result<(), String> {
                     '\'' | '"' | '`' | '\\' | ';' | '&' | '|' | '<' | '>' | '(' | ')' | '*' | '?'
                 )
         });
-    if bad {
-        Err(format!("unsupported characters in the remote path {p:?}"))
-    } else {
-        Ok(())
-    }
+    if bad { Err(format!("unsupported characters in the remote path {p:?}")) } else { Ok(()) }
 }
 
 impl RealSsh {
@@ -92,11 +88,7 @@ impl RealSsh {
 
     fn run(&self, mut cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Out, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
-        cmd.stderr(if pass_stderr {
-            Stdio::inherit()
-        } else {
-            Stdio::piped()
-        });
+        cmd.stderr(if pass_stderr { Stdio::inherit() } else { Stdio::piped() });
         let mut child = cmd.spawn().map_err(|e| format!("cannot run ssh: {e}"))?;
         let mut si = child.stdin.take().ok_or("no stdin")?;
         let data = stdin.to_vec();
@@ -123,11 +115,7 @@ impl RealSsh {
             c.arg("-F").arg(f);
         }
         c.args(["-O", "exit", "--"]).arg(&self.host);
-        let _ = c
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 }
 
@@ -152,10 +140,7 @@ impl Transport for RealSsh {
         if o.ok() {
             Ok(())
         } else {
-            Err(format!(
-                "upload to {path} failed (exit {}): {}",
-                o.code, o.stderr
-            ))
+            Err(format!("upload to {path} failed (exit {}): {}", o.code, o.stderr))
         }
     }
 }

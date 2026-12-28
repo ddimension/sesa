@@ -56,24 +56,17 @@ impl std::fmt::Debug for VerifyCtx {
 }
 
 fn clean(s: &str, max: usize) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(max)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_owned()
 }
 
 impl VerifyCtx {
     /// What the approver sees (no candidate).
     pub fn info(&self, why: ApprovalReason) -> VerifyInfo {
         let source = match &self.source {
-            VerifySource::File { path } => VerifySource::File {
-                path: clean(path, 300),
-            },
-            VerifySource::Command { command } => VerifySource::Command {
-                command: clean(command, 300),
-            },
+            VerifySource::File { path } => VerifySource::File { path: clean(path, 300) },
+            VerifySource::Command { command } => {
+                VerifySource::Command { command: clean(command, 300) }
+            }
             other => other.clone(),
         };
         VerifyInfo {
@@ -216,10 +209,7 @@ impl Inner {
             (None, None) => return bad("give `item` (or a grant handle) to compare with"),
         };
         let mapping = match EnvName::new("SESA_VERIFY").and_then(|t| {
-            Mapping::new(vec![MappingEntry {
-                target: t,
-                selector: selector.clone(),
-            }])
+            Mapping::new(vec![MappingEntry { target: t, selector: selector.clone() }])
         }) {
             Ok(m) => m,
             Err(e) => return bad(e.to_string()),
@@ -238,20 +228,14 @@ impl Inner {
             renders: Vec::new(),
             helper: None,
         };
-        let p = match self
-            .prepare_with(agent_id, caller, args, &item, Some(mapping))
-            .await
-        {
+        let p = match self.prepare_with(agent_id, caller, args, &item, Some(mapping)).await {
             Ok(p) => p,
             Err(r) => {
                 if let Response::AccessDenied { reason } = &r {
                     self.audit_denied(agent_id, caller, None, reason);
                 }
                 return match r {
-                    Response::Error {
-                        code: ErrorCode::NotFound,
-                        message,
-                    } => err(
+                    Response::Error { code: ErrorCode::NotFound, message } => err(
                         ErrorCode::NotFound,
                         format!(
                             "{message} (nothing was compared; request_access with the same item \
@@ -282,38 +266,27 @@ impl Inner {
         let over_limit =
             self.verify_log.count(&key, now) >= cfg.policy.verify_max_per_hour as usize;
         let mut decision =
-            cfg.policy
-                .evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
-        if let Decision::NeedApproval {
-            why: ApprovalReason::LeaseExpired,
-        } = decision
-        {
+            cfg.policy.evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
+        if let Decision::NeedApproval { why: ApprovalReason::LeaseExpired } = decision {
             let mut probe = agent.clone();
             sesa_core::policy::renew(&mut probe, now);
             if let d @ Decision::NeedApproval { .. } =
-                cfg.policy
-                    .evaluate(now, p.unlocked, &probe, &grants, &p.req, &p.resolved)
+                cfg.policy.evaluate(now, p.unlocked, &probe, &grants, &p.req, &p.resolved)
             {
                 decision = d;
             }
         }
         if over_limit && matches!(decision, Decision::Allow { .. }) {
-            decision = Decision::NeedApproval {
-                why: ApprovalReason::ManyCompares,
-            };
+            decision = Decision::NeedApproval { why: ApprovalReason::ManyCompares };
         }
         // A live grant covers the compare; the item policy or the grant may still ask for a
         // fresh confirmation of this use (I1).
         let mut confirm = None;
         if let Decision::Allow { grant_id } = decision
-            && let Some(ci) = self
-                .confirm_needed(&p.backend, p.summary.id, grant_id)
-                .await
+            && let Some(ci) = self.confirm_needed(&p.backend, p.summary.id, grant_id).await
         {
             confirm = Some(ci);
-            decision = Decision::NeedApproval {
-                why: ApprovalReason::ConfirmUse,
-            };
+            decision = Decision::NeedApproval { why: ApprovalReason::ConfirmUse };
         }
         match decision {
             Decision::Allow { grant_id } => {
@@ -328,9 +301,7 @@ impl Inner {
             Decision::Deny { why } => {
                 drop(op);
                 self.audit_denied(agent_id, caller, Some(&p.summary.name), deny_text(why));
-                Response::AccessDenied {
-                    reason: deny_text(why).to_owned(),
-                }
+                Response::AccessDenied { reason: deny_text(why).to_owned() }
             }
             Decision::NeedApproval { why } => {
                 drop(op);
@@ -348,10 +319,7 @@ impl Inner {
                     ssh: None,
                     helper: None,
                     outside_scope: p.outside_scope,
-                    verify: Some(Box::new(VerifyCtx {
-                        many_compares: over_limit,
-                        ..vctx
-                    })),
+                    verify: Some(Box::new(VerifyCtx { many_compares: over_limit, ..vctx })),
                     confirm,
                     item_hosts: Vec::new(),
                 };
@@ -387,13 +355,12 @@ impl Inner {
                 .map(|stored| equal_ct(&stored, &v.candidate))
         } else {
             use secrecy::ExposeSecret;
-            backend
-                .read_fields(summary.id, std::slice::from_ref(&v.selector))
-                .await
-                .and_then(|mut vals| match vals.pop() {
+            backend.read_fields(summary.id, std::slice::from_ref(&v.selector)).await.and_then(
+                |mut vals| match vals.pop() {
                     Some((_, s)) => Ok(equal_ct(s.expose_secret().as_bytes(), &v.candidate)),
                     None => Err(BackendError::Internal("no value returned".into())),
-                })
+                },
+            )
         };
         let now = self.clock.now();
         let agent_id = agent.id;
@@ -427,11 +394,7 @@ impl Inner {
             return err(ErrorCode::NotFound, "grant vanished");
         };
         sesa_core::policy::apply_access(&mut agent, &mut grant, now);
-        if let Err(e) = self
-            .store
-            .put_agent(&agent)
-            .and_then(|()| self.store.put_grant(&grant))
-        {
+        if let Err(e) = self.store.put_agent(&agent).and_then(|()| self.store.put_grant(&grant)) {
             return internal(&e);
         }
         audit(
@@ -440,11 +403,7 @@ impl Inner {
                 if matched { "match" } else { "no_match" },
                 v.audit_label(),
                 // The compare limit was exceeded and an approver confirmed the warning.
-                if v.many_compares {
-                    " many_compares=1"
-                } else {
-                    ""
-                }
+                if v.many_compares { " many_compares=1" } else { "" }
             ),
             Some(grant.id),
         );
@@ -455,11 +414,7 @@ impl Inner {
             });
         }
         Response::Verified {
-            result: if matched {
-                VerifyResult::Match
-            } else {
-                VerifyResult::NoMatch
-            },
+            result: if matched { VerifyResult::Match } else { VerifyResult::NoMatch },
             grant_id: Some(grant.id),
             item_name: Some(summary.name.clone()),
             secret_id: Some(secret_id_of(&grant)).filter(|s| !s.is_empty()),
@@ -501,15 +456,10 @@ mod tests {
     /// Known answer computed with Python `hmac`.
     #[test]
     fn tag_known_answer() {
-        let hex = tag_with(&[9; 32], b"sesa verify")
-            .iter()
-            .fold(String::new(), |mut s, b| {
-                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
-                s
-            });
-        assert_eq!(
-            hex,
-            "4948a7a134ff6eaacae98e05fcdc513b7f636bb4205710dbb2b9df64f210dd2b"
-        );
+        let hex = tag_with(&[9; 32], b"sesa verify").iter().fold(String::new(), |mut s, b| {
+            let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+            s
+        });
+        assert_eq!(hex, "4948a7a134ff6eaacae98e05fcdc513b7f636bb4205710dbb2b9df64f210dd2b");
     }
 }

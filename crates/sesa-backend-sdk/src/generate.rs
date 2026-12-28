@@ -28,12 +28,7 @@ pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
         GenSpec::Password { .. } => {
             return sesa_core::pwgen::generate_password(spec);
         }
-        GenSpec::Passphrase {
-            words,
-            separator,
-            capitalize,
-            include_number,
-        } => {
+        GenSpec::Passphrase { words, separator, capitalize, include_number } => {
             let req = PassphraseGeneratorRequest {
                 num_words: *words,
                 word_separator: separator.clone(),
@@ -45,10 +40,9 @@ pub fn generate(spec: &GenSpec) -> Result<SecretString, SecretError> {
                 .passphrase(req)
                 .map_err(|e| err(format!("passphrase generator: {e}")))?
         }
-        GenSpec::Hex { bytes } => random_bytes(usize::from(*bytes))?
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
+        GenSpec::Hex { bytes } => {
+            random_bytes(usize::from(*bytes))?.iter().map(|b| format!("{b:02x}")).collect()
+        }
         GenSpec::Base64 { bytes } => {
             base64::engine::general_purpose::STANDARD.encode(random_bytes(usize::from(*bytes))?)
         }
@@ -85,10 +79,7 @@ mod tests {
     #[test]
     fn password_length_and_classes() {
         for len in [8u8, 24, 128] {
-            assert_eq!(
-                g(&pw(len, true, true, true, SymbolSet::None, false)).len(),
-                len as usize
-            );
+            assert_eq!(g(&pw(len, true, true, true, SymbolSet::None, false)).len(), len as usize);
         }
         let digits_only = g(&pw(40, false, false, true, SymbolSet::None, false));
         assert!(digits_only.chars().all(|c| c.is_ascii_digit()));
@@ -124,10 +115,7 @@ mod tests {
         };
         let p = g(&s);
         assert_eq!(p.split('-').count(), 6);
-        assert!(
-            p.split('-')
-                .all(|w| w.chars().next().unwrap().is_uppercase())
-        );
+        assert!(p.split('-').all(|w| w.chars().next().unwrap().is_uppercase()));
         assert!(p.chars().any(|c| c.is_ascii_digit()));
         assert!(
             generate(&GenSpec::Passphrase {
@@ -144,18 +132,9 @@ mod tests {
     fn hex_base64_uuid() {
         let h = g(&GenSpec::Hex { bytes: 16 });
         assert_eq!(h.len(), 32);
-        assert!(
-            h.chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
+        assert!(h.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
         let b = g(&GenSpec::Base64 { bytes: 33 });
-        assert_eq!(
-            base64::engine::general_purpose::STANDARD
-                .decode(&b)
-                .unwrap()
-                .len(),
-            33
-        );
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&b).unwrap().len(), 33);
         let u = g(&GenSpec::Uuid);
         assert_eq!(uuid::Uuid::parse_str(&u).unwrap().get_version_num(), 4);
         assert_ne!(g(&GenSpec::Hex { bytes: 16 }), h);

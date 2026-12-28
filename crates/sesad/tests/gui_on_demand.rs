@@ -42,13 +42,9 @@ async fn start(config: &str, fake: &Arc<Fake>) -> (Daemon, tempfile::TempDir) {
 }
 
 async fn pair_request(d: &Daemon) {
-    let (mut p, _) = Client::connect(
-        d.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "agent".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(d.socket_path(), ClientAuth::Pairing { display_name: "agent".into() })
+            .await;
     let r = p
         .call(Request::PairStart {
             display_name: "agent".into(),

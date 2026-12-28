@@ -93,13 +93,7 @@ impl H {
         opts.quick_kdf = sesad::quick::KdfParams::light();
         tweak(&mut opts);
         let daemon = Daemon::start(opts).await.unwrap();
-        Self {
-            daemon,
-            clock,
-            factory,
-            dir,
-            config_path,
-        }
+        Self { daemon, clock, factory, dir, config_path }
     }
 
     pub async fn unlocked() -> Self {
@@ -125,9 +119,7 @@ impl H {
             self.daemon.socket_path(),
             PROTOCOL_VERSION,
             ClientKind::Cli,
-            ClientAuth::Approver {
-                secret: SecretValue::new(self.secret()),
-            },
+            ClientAuth::Approver { secret: SecretValue::new(self.secret()) },
             None,
             None,
             Vec::new(),
@@ -141,9 +133,7 @@ impl H {
     pub async fn approver(&self) -> Client {
         let (mut c, reply) = Client::connect(
             self.daemon.socket_path(),
-            ClientAuth::Approver {
-                secret: SecretValue::new(self.secret()),
-            },
+            ClientAuth::Approver { secret: SecretValue::new(self.secret()) },
         )
         .await;
         assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -154,9 +144,7 @@ impl H {
     pub async fn connect_agent(&self, token: &str) -> (Client, HelloReply) {
         Client::connect(
             self.daemon.socket_path(),
-            ClientAuth::AgentToken {
-                token: SecretValue::new(token),
-            },
+            ClientAuth::AgentToken { token: SecretValue::new(token) },
         )
         .await
     }
@@ -165,18 +153,10 @@ impl H {
     pub async fn pair(&self, approver: &mut Client, name: &str) -> (Client, String) {
         let (mut p, reply) = Client::connect(
             self.daemon.socket_path(),
-            ClientAuth::Pairing {
-                display_name: name.into(),
-            },
+            ClientAuth::Pairing { display_name: name.into() },
         )
         .await;
-        assert!(matches!(
-            reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Pairing,
-                ..
-            })
-        ));
+        assert!(matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Pairing, .. })));
         let Response::PairPending { request_id, .. } = p
             .call(Request::PairStart {
                 display_name: name.into(),
@@ -190,9 +170,7 @@ impl H {
         else {
             panic!("pair_start")
         };
-        approver
-            .decide(request_id, true, GrantDuration::Once, Some(3600))
-            .await;
+        approver.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
         let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
             panic!("pair_wait")
         };
@@ -200,10 +178,7 @@ impl H {
         let (c, reply) = self.connect_agent(&token).await;
         assert!(matches!(
             reply,
-            HelloReply::Accepted(ServerHello {
-                role: Role::Agent { .. },
-                ..
-            })
+            HelloReply::Accepted(ServerHello { role: Role::Agent { .. }, .. })
         ));
         (c, token)
     }
@@ -287,28 +262,15 @@ impl Client {
     ) -> (Self, HelloReply) {
         let s = LocalStream::connect(sock).await.unwrap();
         let (mut rd, mut wr) = s.into_split();
-        write_frame(
-            &mut wr,
-            &ClientHello {
-                features,
-                version,
-                client: kind,
-                auth,
-                hints,
-            },
-        )
-        .await
-        .unwrap();
+        write_frame(&mut wr, &ClientHello { features, version, client: kind, auth, hints })
+            .await
+            .unwrap();
         let mut reply: HelloReply = read_frame(&mut rd).await.unwrap();
         if let HelloReply::Challenge { challenge, .. } = &reply {
             use base64::Engine as _;
-            let ch = base64::engine::general_purpose::STANDARD
-                .decode(challenge)
-                .unwrap();
+            let ch = base64::engine::general_purpose::STANDARD.decode(challenge).unwrap();
             let signature = proof.expect("challenge but no proof")(&ch);
-            write_frame(&mut wr, &ClientProof { signature })
-                .await
-                .unwrap();
+            write_frame(&mut wr, &ClientProof { signature }).await.unwrap();
             reply = read_frame(&mut rd).await.unwrap();
         }
         let (rtx, resp) = mpsc::unbounded_channel();
@@ -321,24 +283,13 @@ impl Client {
                 }
             }
         });
-        (
-            Self {
-                wr,
-                resp,
-                ev,
-                stash: VecDeque::new(),
-                next: 1,
-            },
-            reply,
-        )
+        (Self { wr, resp, ev, stash: VecDeque::new(), next: 1 }, reply)
     }
 
     pub async fn send(&mut self, body: Request) -> u64 {
         let id = self.next;
         self.next += 1;
-        write_frame(&mut self.wr, &RequestEnvelope { id, body })
-            .await
-            .unwrap();
+        write_frame(&mut self.wr, &RequestEnvelope { id, body }).await.unwrap();
         id
     }
 

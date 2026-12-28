@@ -58,9 +58,8 @@ pub fn find_sesad(
         return Some(PathBuf::from(p));
     }
     let name = format!("sesad{}", std::env::consts::EXE_SUFFIX);
-    let next_to = current_exe
-        .and_then(|e| e.parent().map(|d| d.join(&name)))
-        .filter(|p| p.is_file());
+    let next_to =
+        current_exe.and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
     next_to.or_else(|| {
         std::env::split_paths(path?)
             .filter(|d| !d.as_os_str().is_empty())
@@ -152,11 +151,7 @@ async fn acquire_lock(path: &Path) -> Result<sys::FileLock> {
     }
     let deadline = Instant::now() + START_TIMEOUT * 2;
     loop {
-        let f = private_options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path)?;
+        let f = private_options().create(true).truncate(false).write(true).open(path)?;
         if let Some(l) = sys::try_lock_exclusive(f)? {
             return Ok(l);
         }
@@ -172,12 +167,11 @@ async fn acquire_lock(path: &Path) -> Result<sys::FileLock> {
 
 /// Spawns `sesad --foreground` detached and waits until the socket answers.
 async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
-    let exe = find_sesad(
-        sesad_bin,
-        std::env::current_exe().ok(),
-        std::env::var("PATH").ok().as_deref(),
-    )
-    .ok_or_else(|| Error::Other("sesad binary not found (next to sesa or in PATH)".into()))?;
+    let exe =
+        find_sesad(sesad_bin, std::env::current_exe().ok(), std::env::var("PATH").ok().as_deref())
+            .ok_or_else(|| {
+                Error::Other("sesad binary not found (next to sesa or in PATH)".into())
+            })?;
     sesa_platform::fs::create_private_dir_all(&r.state_dir)?;
     let log = log_path(&r.state_dir);
     rotate_log(&log, LOG_MAX_BYTES)?;
@@ -195,13 +189,10 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
     if r.config.as_ref().is_some_and(|c| c.is_relay()) {
         cmd.arg("--relay");
     }
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(out))
-        .stderr(Stdio::from(err));
+    cmd.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));
     sys::detach_child(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| Error::Other(format!("cannot start {}: {e}", exe.display())))?;
+    let mut child =
+        cmd.spawn().map_err(|e| Error::Other(format!("cannot start {}: {e}", exe.display())))?;
     let pid = child.id();
     let deadline = Instant::now() + START_TIMEOUT;
     loop {
@@ -270,14 +261,8 @@ mod tests {
             find_sesad(Some("/x/sesad"), Some(a.join("sesa")), Some(&p)),
             Some(PathBuf::from("/x/sesad"))
         );
-        assert_eq!(
-            find_sesad(None, Some(a.join("sesa")), Some(&p)),
-            Some(a.join(&bin))
-        );
-        assert_eq!(
-            find_sesad(None, Some(d.join("none/sesa")), Some(&p)),
-            Some(b.join(&bin))
-        );
+        assert_eq!(find_sesad(None, Some(a.join("sesa")), Some(&p)), Some(a.join(&bin)));
+        assert_eq!(find_sesad(None, Some(d.join("none/sesa")), Some(&p)), Some(b.join(&bin)));
         assert_eq!(find_sesad(None, None, None), None);
         std::fs::remove_dir_all(&d).unwrap();
     }
@@ -293,10 +278,7 @@ mod tests {
         std::fs::write(d.join("sesad.log.1"), b"older").unwrap();
         assert!(rotate_log(&log, 10).unwrap());
         assert!(!log.exists());
-        assert_eq!(
-            std::fs::read(d.join("sesad.log.1")).unwrap(),
-            b"0123456789ABC"
-        );
+        assert_eq!(std::fs::read(d.join("sesad.log.1")).unwrap(), b"0123456789ABC");
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

@@ -146,7 +146,7 @@ pub fn parse_endpoints(
     let (remote, direction, local) = match (split_remote(src), split_remote(dst)) {
         (Some(_), Some(_)) => {
             return Err(
-                "both sides are remote; copy through this machine with two transfers".into(),
+                "both sides are remote; copy through this machine with two transfers".into()
             );
         }
         (None, None) => {
@@ -155,10 +155,7 @@ pub fn parse_endpoints(
         (Some(r), None) => (r, Direction::Download, dst),
         (None, Some(r)) => (r, Direction::Upload, src),
     };
-    let target = SshTarget {
-        host: remote.0.to_owned(),
-        ..Default::default()
-    };
+    let target = SshTarget { host: remote.0.to_owned(), ..Default::default() };
     Ok((target, direction, remote.1.to_owned(), local.to_owned()))
 }
 
@@ -213,10 +210,7 @@ fn bad_local(s: &str) -> Result<(), String> {
                 .into(),
         );
     }
-    if Path::new(s)
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if Path::new(s).components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return Err("the local path must not contain `..`".into());
     }
     Ok(())
@@ -268,9 +262,7 @@ pub fn tree_size(p: &Path) -> u64 {
     if !t.is_dir() {
         return 0;
     }
-    std::fs::read_dir(p)
-        .map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
-        .unwrap_or(0)
+    std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum()).unwrap_or(0)
 }
 
 fn within(canon: &Path, root: &Path) -> bool {
@@ -295,14 +287,10 @@ fn display_path(p: &Path, workdir: &Path) -> Result<String, String> {
 }
 
 fn remote_basename(remote: &str) -> Result<String, String> {
-    let b = remote
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("");
+    let b = remote.trim_end_matches('/').rsplit('/').next().unwrap_or("");
     if b.is_empty() || b == "." || b == ".." {
         return Err(
-            "give the remote path as a file or directory name (not `/`, `.` or `..`)".into(),
+            "give the remote path as a file or directory name (not `/`, `.` or `..`)".into()
         );
     }
     Ok(b.to_owned())
@@ -325,11 +313,8 @@ pub fn confine_local(
             "`{input}` is outside the project directory; local paths of ssh_copy must stay inside it (no `..`, no symlink out)"
         )
     };
-    let base = if Path::new(input).is_absolute() {
-        PathBuf::from(input)
-    } else {
-        workdir.join(input)
-    };
+    let base =
+        if Path::new(input).is_absolute() { PathBuf::from(input) } else { workdir.join(input) };
     match direction {
         Direction::Upload => {
             let c = sesa_platform::fs::canonicalize(&base)
@@ -348,15 +333,9 @@ pub fn confine_local(
             } else if !m.is_file() {
                 return Err(format!("`{input}` is not a regular file"));
             } else if recursive {
-                return Err(format!(
-                    "`recursive` is for directories; `{input}` is a file"
-                ));
+                return Err(format!("`recursive` is for directories; `{input}` is a file"));
             }
-            Ok(LocalPaths {
-                display: display_path(&c, &workdir)?,
-                measure: c.clone(),
-                pass: c,
-            })
+            Ok(LocalPaths { display: display_path(&c, &workdir)?, measure: c.clone(), pass: c })
         }
         Direction::Download => {
             match std::fs::symlink_metadata(&base) {
@@ -417,9 +396,8 @@ pub fn confine_local(
                         .and_then(|n| n.to_str())
                         .ok_or_else(|| format!("`{input}` has no file name"))?
                         .to_owned();
-                    let parent = base
-                        .parent()
-                        .ok_or_else(|| format!("`{input}` has no directory"))?;
+                    let parent =
+                        base.parent().ok_or_else(|| format!("`{input}` has no directory"))?;
                     let pc = sesa_platform::fs::canonicalize(parent).map_err(|e| {
                         format!(
                             "the directory of `{input}` does not exist ({}); create it first",
@@ -470,9 +448,7 @@ pub async fn ssh_copy_with(
 ) -> Result<CopyOutcome, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&req.target).map_err(usage)?;
-    crate::ssh_exec::apply_config_route(&mut target)
-        .await
-        .map_err(usage)?;
+    crate::ssh_exec::apply_config_route(&mut target).await.map_err(usage)?;
     if target.host.contains([':', '/']) {
         return Err(usage(
             "invalid host for a transfer: it must not contain `:` or `/` (use a name from the ssh config)"
@@ -489,18 +465,11 @@ pub async fn ssh_copy_with(
         || spec.grant.is_some()
         || !spec.parts.is_empty()
     {
-        return Err(usage(
-            "ssh_copy takes no secret inputs, files or capture".into(),
-        ));
+        return Err(usage("ssh_copy takes no secret inputs, files or capture".into()));
     }
-    let local = confine_local(
-        scope,
-        &req.local_path,
-        req.direction,
-        req.recursive,
-        &req.remote_path,
-    )
-    .map_err(usage)?;
+    let local =
+        confine_local(scope, &req.local_path, req.direction, req.recursive, &req.remote_path)
+            .map_err(usage)?;
     match crate::ssh_exec::local_ssh_version().await {
         Some(v) if !scp_sftp_supported(v) => {
             return Err(usage(format!(
@@ -526,12 +495,7 @@ pub async fn ssh_copy_with(
         opts,
     )
     .await?;
-    Ok(CopyOutcome {
-        result,
-        bytes,
-        approved,
-        local: local.display,
-    })
+    Ok(CopyOutcome { result, bytes, approved, local: local.display })
 }
 
 #[cfg(test)]
@@ -546,23 +510,13 @@ mod tests {
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("a.txt"), "hello").unwrap();
         std::fs::write(root.join("sub/b.txt"), "bb").unwrap();
-        let s = LocalScope {
-            workdir: root.clone(),
-            root,
-        };
+        let s = LocalScope { workdir: root.clone(), root };
         (d, s)
     }
 
     #[test]
     fn remote_paths_are_literal() {
-        for ok in [
-            "/var/backups/a.tar",
-            "rel/file",
-            "/tmp/a$b",
-            "/a'b",
-            "/a..b/c",
-            "/a/..b",
-        ] {
+        for ok in ["/var/backups/a.tar", "rel/file", "/tmp/a$b", "/a'b", "/a..b/c", "/a/..b"] {
             validate_remote_path(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
         }
         for bad in [
@@ -596,10 +550,7 @@ mod tests {
         for local in [r"C:\tmp\a", "c:/tmp/a", "D:", r".\a:b", r"dir\x:y"] {
             assert_eq!(split_remote_for(local, true), None, "{local}");
         }
-        assert_eq!(
-            split_remote_for("db1:/var/x", true),
-            Some(("db1", "/var/x"))
-        );
+        assert_eq!(split_remote_for("db1:/var/x", true), Some(("db1", "/var/x")));
         assert_eq!(split_remote_for("u@a:/x", true), Some(("u@a", "/x")));
         assert_eq!(split_remote_for(r"C:\tmp", false), Some(("C", r"\tmp")));
         let t = |host: &str, user: Option<&str>| SshTarget {
@@ -615,10 +566,7 @@ mod tests {
 
     #[test]
     fn approved_strings() {
-        let mut t = SshTarget {
-            host: "db1".into(),
-            ..Default::default()
-        };
+        let mut t = SshTarget { host: "db1".into(), ..Default::default() };
         assert_eq!(
             approved_copy_command(&t, Direction::Download, "/var/backups/x", "./backups/x"),
             "scp-down db1:/var/backups/x ./backups/x"
@@ -647,10 +595,7 @@ mod tests {
             "./sub/b.txt"
         );
         for bad in ["/etc/passwd", "../x", "sub/../a.txt", "nope.txt", "a b"] {
-            assert!(
-                confine_local(&s, bad, Direction::Upload, false, "/r").is_err(),
-                "{bad}"
-            );
+            assert!(confine_local(&s, bad, Direction::Upload, false, "/r").is_err(), "{bad}");
         }
         // a directory needs `recursive`
         assert!(confine_local(&s, "sub", Direction::Upload, false, "/r").is_err());

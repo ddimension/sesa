@@ -52,11 +52,7 @@ fn open_console() {
         ("CONOUT$", STD_OUTPUT_HANDLE),
         ("CONOUT$", STD_ERROR_HANDLE),
     ] {
-        let f = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(name)
-            .expect("console");
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(name).expect("console");
         // SAFETY: the handle stays open for the rest of the process.
         unsafe {
             SetStdHandle(which, f.into_raw_handle());

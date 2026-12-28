@@ -41,11 +41,7 @@ fn logon_task(flag: &str) -> Res<u8> {
         .arg(flag)
         .status()
         .map_err(|e| CliError::err(format!("cannot run {}: {e}", sesad.display())))?;
-    Ok(if status.success() {
-        EXIT_OK
-    } else {
-        crate::ctx::EXIT_ERROR
-    })
+    Ok(if status.success() { EXIT_OK } else { crate::ctx::EXIT_ERROR })
 }
 
 /// SIGHUP: sesad re-reads config.toml. Weakening changes of guarded settings are held (ADR 0024).

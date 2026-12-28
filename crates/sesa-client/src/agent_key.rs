@@ -33,9 +33,7 @@ pub struct AgentKey {
 
 impl std::fmt::Debug for AgentKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AgentKey")
-            .field("agent_id", &self.agent_id)
-            .finish_non_exhaustive()
+        f.debug_struct("AgentKey").field("agent_id", &self.agent_id).finish_non_exhaustive()
     }
 }
 
@@ -50,11 +48,7 @@ impl AgentKey {
     }
 
     pub fn from_seed(seed: [u8; 32]) -> Self {
-        Self {
-            signing: SigningKey::from_bytes(&seed),
-            agent_id: None,
-            project: None,
-        }
+        Self { signing: SigningKey::from_bytes(&seed), agent_id: None, project: None }
     }
 
     /// Records the project root this key was created for.
@@ -83,9 +77,8 @@ impl AgentKey {
 
     /// Signs the auth message for a base64 `challenge` of the daemon whose socket has `inode`.
     pub fn sign_challenge(&self, challenge_b64: &str, inode: u64) -> Result<String> {
-        let ch = B64
-            .decode(challenge_b64)
-            .map_err(|_| Error::Other("malformed challenge".into()))?;
+        let ch =
+            B64.decode(challenge_b64).map_err(|_| Error::Other("malformed challenge".into()))?;
         let sig = self.signing.sign(&auth_message(&ch, inode));
         Ok(B64.encode(sig.to_bytes()))
     }
@@ -96,12 +89,9 @@ impl AgentKey {
         challenge_b64: &str,
         hello: &sesa_ipc::proto::RelayHello,
     ) -> Result<String> {
-        let ch = B64
-            .decode(challenge_b64)
-            .map_err(|_| Error::Other("malformed challenge".into()))?;
-        let sig = self
-            .signing
-            .sign(&sesa_ipc::proto::relay_message(&ch, hello));
+        let ch =
+            B64.decode(challenge_b64).map_err(|_| Error::Other("malformed challenge".into()))?;
+        let sig = self.signing.sign(&sesa_ipc::proto::relay_message(&ch, hello));
         Ok(B64.encode(sig.to_bytes()))
     }
 
@@ -222,9 +212,7 @@ pub fn load_oidc_token(
 ) -> Result<SecretString> {
     let raw = match (env_name, file) {
         (Some(n), _) => get_env(n).ok_or_else(|| {
-            Error::Config(format!(
-                "the environment variable {n} (--oidc-token-env) is not set"
-            ))
+            Error::Config(format!("the environment variable {n} (--oidc-token-env) is not set"))
         })?,
         (None, Some(p)) => std::fs::read_to_string(p).map_err(|e| {
             Error::Config(format!("cannot read OIDC token file {}: {e}", p.display()))
@@ -289,10 +277,7 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
+            assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
         let l = AgentKey::load(&p).unwrap();
         assert_eq!(l.agent_id(), Some(id));
@@ -311,10 +296,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let cfg = d.path().join("config.toml");
         let id = AgentId::new();
-        AgentKey::generate()
-            .with_agent_id(id)
-            .save(&key_path(d.path(), "a").unwrap())
-            .unwrap();
+        AgentKey::generate().with_agent_id(id).save(&key_path(d.path(), "a").unwrap()).unwrap();
         let env = |k: &str| match k {
             ENV_AGENT => Some("a".to_owned()),
             "SESA_TOKEN" => Some("sesa_env".to_owned()),
@@ -328,21 +310,12 @@ mod tests {
         let tf = d.path().join("t");
         std::fs::write(&tf, "sesa_file\n").unwrap();
         sesa_platform::fs::set_private(&tf).unwrap();
-        let src = CredSources {
-            token_file: Some(tf),
-            ..Default::default()
-        };
-        assert!(matches!(
-            load_creds(&src, &cfg, env).unwrap(),
-            AgentCreds::Token(_)
-        ));
+        let src = CredSources { token_file: Some(tf), ..Default::default() };
+        assert!(matches!(load_creds(&src, &cfg, env).unwrap(), AgentCreds::Token(_)));
         // nothing configured
         assert!(load_creds(&CredSources::default(), &cfg, |_| None).is_err());
         // unknown agent
-        let src = CredSources {
-            agent: Some("nope".into()),
-            ..Default::default()
-        };
+        let src = CredSources { agent: Some("nope".into()), ..Default::default() };
         assert!(load_creds(&src, &cfg, |_| None).is_err());
     }
 }

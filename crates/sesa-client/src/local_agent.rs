@@ -14,12 +14,7 @@ const NOT_FOUND: &str = "the user's ssh-agent is allowed ([ssh_exec] local_agent
 
 /// Sockets of the systemd units (upstream and Debian), GNOME keyring and gcr, in that order.
 #[cfg(unix)]
-const SOCKETS: &[&str] = &[
-    "ssh-agent.socket",
-    "keyring/ssh",
-    "gcr/ssh",
-    "openssh_agent",
-];
+const SOCKETS: &[&str] = &["ssh-agent.socket", "keyring/ssh", "gcr/ssh", "openssh_agent"];
 
 /// The `SSH_AUTH_SOCK` to set for the ssh child that logs in to `dest` with the user's agent;
 /// `None` when ssh finds its login by itself.
@@ -40,10 +35,7 @@ pub(crate) fn env_for(dest: &Destination) -> Result<Option<(String, String)>, St
 
 /// Windows: the OpenSSH agent listens on a fixed pipe.
 #[cfg(not(unix))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the Unix function"
-)]
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the Unix function")]
 pub(crate) fn env_for(_: &Destination) -> Result<Option<(String, String)>, String> {
     Ok(None)
 }
@@ -136,23 +128,13 @@ mod tests {
     fn candidates_in_order_unless_the_environment_has_an_agent() {
         let t = tempfile::tempdir().unwrap();
         let (gcr, _a) = socket(t.path(), "gcr/ssh");
-        assert_eq!(
-            run(&dest(), None, t.path()).unwrap().as_deref(),
-            gcr.to_str()
-        );
+        assert_eq!(run(&dest(), None, t.path()).unwrap().as_deref(), gcr.to_str());
         let (ring, _b) = socket(t.path(), "keyring/ssh");
-        assert_eq!(
-            run(&dest(), None, t.path()).unwrap().as_deref(),
-            ring.to_str()
-        );
+        assert_eq!(run(&dest(), None, t.path()).unwrap().as_deref(), ring.to_str());
         // a set and working SSH_AUTH_SOCK stays; an empty or dead one falls back
         assert_eq!(run(&dest(), Some(&gcr), t.path()), Ok(None));
         for dead in ["", "/nonexistent"] {
-            assert!(
-                run(&dest(), Some(Path::new(dead)), t.path())
-                    .unwrap()
-                    .is_some()
-            );
+            assert!(run(&dest(), Some(Path::new(dead)), t.path()).unwrap().is_some());
         }
     }
 
@@ -161,26 +143,16 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         std::fs::write(t.path().join("ssh-agent.socket"), "no socket").unwrap();
         let (ring, _a) = socket(t.path(), "keyring/ssh");
-        std::fs::set_permissions(
-            ring.parent().unwrap(),
-            std::fs::Permissions::from_mode(0o770),
-        )
-        .unwrap();
-        assert!(
-            run(&dest(), None, t.path())
-                .unwrap_err()
-                .contains("SSH_AUTH_SOCK")
-        );
+        std::fs::set_permissions(ring.parent().unwrap(), std::fs::Permissions::from_mode(0o770))
+            .unwrap();
+        assert!(run(&dest(), None, t.path()).unwrap_err().contains("SSH_AUTH_SOCK"));
         assert!(run(&dest(), None, &t.path().join("missing")).is_err());
     }
 
     #[test]
     fn ssh_configuration_and_key_files_need_no_agent() {
         let t = tempfile::tempdir().unwrap();
-        let configured = Destination {
-            identity_agent: Some("/x".to_owned()),
-            ..dest()
-        };
+        let configured = Destination { identity_agent: Some("/x".to_owned()), ..dest() };
         assert_eq!(run(&configured, None, t.path()), Ok(None));
         std::fs::create_dir(t.path().join(".ssh")).unwrap();
         std::fs::write(t.path().join(".ssh/id_ed25519"), "k").unwrap();

@@ -190,9 +190,7 @@ fn write_name(f: &mut fmt::Formatter<'_>, n: &str) -> fmt::Result {
 }
 
 fn is_plain_name(n: &str) -> bool {
-    !n.is_empty()
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
 impl fmt::Display for FieldSelector {
@@ -244,11 +242,7 @@ fn unquote(s: &str) -> Result<String, SelectorError> {
     loop {
         match chars.next().ok_or_else(bad)? {
             '"' => {
-                return if chars.next().is_none() {
-                    Ok(out)
-                } else {
-                    Err(bad())
-                };
+                return if chars.next().is_none() { Ok(out) } else { Err(bad()) };
             }
             '\\' => out.push(chars.next().ok_or_else(bad)?),
             c => out.push(c),
@@ -261,11 +255,7 @@ impl FromStr for FieldSelector {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let s = s.trim();
         if let Some(rest) = s.strip_prefix("field:") {
-            let name = if rest.starts_with('"') {
-                unquote(rest)?
-            } else {
-                rest.to_owned()
-            };
+            let name = if rest.starts_with('"') { unquote(rest)? } else { rest.to_owned() };
             return if name.is_empty() {
                 Err(SelectorError::EmptyName)
             } else {
@@ -273,11 +263,7 @@ impl FromStr for FieldSelector {
             };
         }
         if let Some(rest) = s.strip_prefix("attachment:") {
-            let name = if rest.starts_with('"') {
-                unquote(rest)?
-            } else {
-                rest.to_owned()
-            };
+            let name = if rest.starts_with('"') { unquote(rest)? } else { rest.to_owned() };
             return if name.is_empty() {
                 Err(SelectorError::EmptyName)
             } else {
@@ -292,12 +278,9 @@ impl FromStr for FieldSelector {
             };
         }
         if let Some(rest) = s.strip_prefix("uri[") {
-            let idx = rest
-                .strip_suffix(']')
-                .ok_or_else(|| SelectorError::BadIndex(s.to_owned()))?;
-            let n = idx
-                .parse()
-                .map_err(|_| SelectorError::BadIndex(s.to_owned()))?;
+            let idx =
+                rest.strip_suffix(']').ok_or_else(|| SelectorError::BadIndex(s.to_owned()))?;
+            let n = idx.parse().map_err(|_| SelectorError::BadIndex(s.to_owned()))?;
             return Ok(Self::Uri(n));
         }
         if let Some(i) = s.strip_prefix("identity.") {
@@ -344,10 +327,7 @@ mod tests {
         }
         assert!("identity.shoe_size".parse::<FieldSelector>().is_err());
         assert!("identity.".parse::<FieldSelector>().is_err());
-        assert_eq!(
-            "card.exp_month".parse::<FieldSelector>().unwrap(),
-            CardExpMonth
-        );
+        assert_eq!("card.exp_month".parse::<FieldSelector>().unwrap(), CardExpMonth);
     }
 
     #[test]
@@ -397,16 +377,9 @@ mod tests {
 
     #[test]
     fn parse_errors() {
-        for bad in [
-            "",
-            "pass",
-            "uri[x]",
-            "uri[1",
-            "field:",
-            "field:\"\"",
-            "field:\"abc",
-            "field:\"a\"b",
-        ] {
+        for bad in
+            ["", "pass", "uri[x]", "uri[1", "field:", "field:\"\"", "field:\"abc", "field:\"a\"b"]
+        {
             assert!(bad.parse::<FieldSelector>().is_err(), "{bad}");
         }
     }
@@ -427,14 +400,8 @@ mod tests {
             "attachment:id_rsa.pem".parse::<FieldSelector>().unwrap(),
             Attachment("id_rsa.pem".into())
         );
-        assert_eq!(
-            "attachment#abc".parse::<FieldSelector>().unwrap(),
-            AttachmentId("abc".into())
-        );
-        assert_eq!(
-            Attachment("my file".into()).to_string(),
-            "attachment:\"my file\""
-        );
+        assert_eq!("attachment#abc".parse::<FieldSelector>().unwrap(), AttachmentId("abc".into()));
+        assert_eq!(Attachment("my file".into()).to_string(), "attachment:\"my file\"");
         assert!("attachment:".parse::<FieldSelector>().is_err());
         assert!("attachment#".parse::<FieldSelector>().is_err());
         assert!(Attachment("x".into()).is_attachment());

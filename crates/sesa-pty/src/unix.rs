@@ -16,42 +16,26 @@ pub fn stdio_are_ttys() -> bool {
 }
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(r)
-    }
+    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
 }
 
 fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for buf.len() bytes.
     let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
-    }
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
 fn write_fd(fd: RawFd, buf: &[u8]) -> io::Result<usize> {
     // SAFETY: buf is valid for buf.len() bytes.
     let n = unsafe { libc::write(fd, buf.as_ptr().cast(), buf.len()) };
-    if n < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(n as usize)
-    }
+    if n < 0 { Err(io::Error::last_os_error()) } else { Ok(n as usize) }
 }
 
 fn set_nonblocking(fd: RawFd, on: bool) -> io::Result<()> {
     // SAFETY: plain fcntl calls.
     unsafe {
         let fl = cvt(libc::fcntl(fd, libc::F_GETFL))?;
-        let nf = if on {
-            fl | libc::O_NONBLOCK
-        } else {
-            fl & !libc::O_NONBLOCK
-        };
+        let nf = if on { fl | libc::O_NONBLOCK } else { fl & !libc::O_NONBLOCK };
         if nf != fl {
             cvt(libc::fcntl(fd, libc::F_SETFL, nf))?;
         }
@@ -165,11 +149,7 @@ fn write_all_stdout(mut data: &[u8]) -> io::Result<()> {
         match write_fd(1, data) {
             Ok(n) => data = &data[n..],
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                let mut p = libc::pollfd {
-                    fd: 1,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
+                let mut p = libc::pollfd { fd: 1, events: libc::POLLOUT, revents: 0 };
                 // SAFETY: p is a valid pollfd.
                 unsafe {
                     libc::poll(&mut p, 1, 100);
@@ -188,11 +168,7 @@ fn is_eof(e: &io::Error) -> bool {
 
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .map(|c| c & 0xff)
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1)
+    status.code().map(|c| c & 0xff).or_else(|| status.signal().map(|s| 128 + s)).unwrap_or(1)
 }
 
 /// Listeners for the signals that are forwarded to the command. A caller that created them
@@ -216,10 +192,7 @@ impl PtySignals {
             term: signal(SignalKind::terminate())?,
             hup: signal(SignalKind::hangup())?,
         };
-        for (sig, ign) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP]
-            .into_iter()
-            .zip(ignored)
-        {
+        for (sig, ign) in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP].into_iter().zip(ignored) {
             if ign {
                 keep_ignored(sig);
             }
@@ -283,28 +256,14 @@ pub async fn run_pty_with(
         // SAFETY: out pointers are valid; ws (if any) outlives the call.
         unsafe {
             let wsp = ws.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            cvt(libc::openpty(
-                &mut m,
-                &mut s,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                wsp,
-            ))?;
+            cvt(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), wsp))?;
             (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
         }
     };
     // SAFETY: setting close-on-exec on the master so the child does not inherit it.
     unsafe {
-        cvt(libc::fcntl(
-            master.as_raw_fd(),
-            libc::F_SETFD,
-            libc::FD_CLOEXEC,
-        ))?;
-        cvt(libc::fcntl(
-            slave.as_raw_fd(),
-            libc::F_SETFD,
-            libc::FD_CLOEXEC,
-        ))?;
+        cvt(libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))?;
+        cvt(libc::fcntl(slave.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC))?;
     }
     set_nonblocking(master.as_raw_fd(), true)?;
 
@@ -320,9 +279,7 @@ pub async fn run_pty_with(
         c.current_dir(d);
     }
     let dup = |s: &OwnedFd| s.try_clone().map(Stdio::from);
-    c.stdin(dup(&slave)?)
-        .stdout(dup(&slave)?)
-        .stderr(dup(&slave)?);
+    c.stdin(dup(&slave)?).stdout(dup(&slave)?).stderr(dup(&slave)?);
     c.kill_on_drop(true);
     let inherit = cmd.inherit_fds.clone();
     // SAFETY: only async-signal-safe calls (setsid, ioctl, fcntl) between fork and exec.
@@ -343,9 +300,7 @@ pub async fn run_pty_with(
             Ok(())
         });
     }
-    let mut child = c
-        .spawn()
-        .map_err(|source| PtyError::Spawn { program, source })?;
+    let mut child = c.spawn().map_err(|source| PtyError::Spawn { program, source })?;
     drop(c);
     drop(slave);
     let pid = child.id().map_or(0, |p| p as i32);
@@ -372,11 +327,7 @@ pub async fn run_pty_with(
     let mut mbuf = vec![0u8; 64 * 1024];
     let mut out = Vec::with_capacity(64 * 1024);
     let show = |out: &[u8]| -> io::Result<()> {
-        if out.is_empty() {
-            Ok(())
-        } else {
-            write_all_stdout(out)
-        }
+        if out.is_empty() { Ok(()) } else { write_all_stdout(out) }
     };
     let status = loop {
         tokio::select! {
@@ -435,8 +386,5 @@ pub async fn run_pty_with(
     show(&out)?;
     drop(stdin_fd);
     drop(guard);
-    Ok(PtyOutcome {
-        exit_code: exit_code(status),
-        timed_out,
-    })
+    Ok(PtyOutcome { exit_code: exit_code(status), timed_out })
 }

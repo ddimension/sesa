@@ -57,20 +57,10 @@ async fn create_target(agent: &mut Client, target: SecretTarget) -> Response {
 }
 
 async fn create_new(agent: &mut Client, name: &str) -> (SecretId, Option<GrantId>, Response) {
-    let r = create_target(
-        agent,
-        SecretTarget::New {
-            item: spec(name),
-            field: "password".into(),
-        },
-    )
-    .await;
+    let r = create_target(agent, SecretTarget::New { item: spec(name), field: "password".into() })
+        .await;
     match &r {
-        Response::SecretCreated {
-            secret_id,
-            grant_id,
-            ..
-        } => (*secret_id, *grant_id, r.clone()),
+        Response::SecretCreated { secret_id, grant_id, .. } => (*secret_id, *grant_id, r.clone()),
         other => panic!("{other:?}"),
     }
 }
@@ -78,43 +68,26 @@ async fn create_new(agent: &mut Client, name: &str) -> (SecretId, Option<GrantId
 async fn create_existing(agent: &mut Client) -> (SecretId, Option<GrantId>) {
     let r = create_target(
         agent,
-        SecretTarget::Existing {
-            item: LOGIN.into(),
-            field: "password".into(),
-        },
+        SecretTarget::Existing { item: LOGIN.into(), field: "password".into() },
     )
     .await;
     match r {
-        Response::SecretCreated {
-            secret_id,
-            grant_id,
-            ..
-        } => (secret_id, grant_id),
+        Response::SecretCreated { secret_id, grant_id, .. } => (secret_id, grant_id),
         other => panic!("{other:?}"),
     }
 }
 
 async fn grants(ap: &mut Client) -> Vec<Grant> {
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     grants
 }
 
 async fn grant(ap: &mut Client, id: GrantId) -> Grant {
-    grants(ap)
-        .await
-        .into_iter()
-        .find(|g| g.id == id)
-        .expect("grant")
+    grants(ap).await.into_iter().find(|g| g.id == id).expect("grant")
 }
 
 async fn place(ap: &mut Client, id: SecretId, p: Placement) -> Response {
-    ap.call(Request::InboxPlace {
-        secret_id: id,
-        placement: p,
-    })
-    .await
+    ap.call(Request::InboxPlace { secret_id: id, placement: p }).await
 }
 
 fn is_placed(r: &Response) -> bool {
@@ -123,11 +96,7 @@ fn is_placed(r: &Response) -> bool {
 
 fn adjust(keep: bool, expires: Option<GrantDuration>, confirm: bool) -> Placement {
     Placement {
-        auto_grant: Some(AutoGrantAdjust {
-            keep,
-            expires_in: expires,
-            confirm_each_use: confirm,
-        }),
+        auto_grant: Some(AutoGrantAdjust { keep, expires_in: expires, confirm_each_use: confirm }),
         ..Default::default()
     }
 }
@@ -152,9 +121,7 @@ fn audit_details(h: &H, kind: AuditKind) -> Vec<String> {
 }
 
 async fn inbox(ap: &mut Client) -> Vec<InboxEntry> {
-    let Response::Inbox { entries } = ap.call(Request::InboxList).await else {
-        panic!()
-    };
+    let Response::Inbox { entries } = ap.call(Request::InboxList).await else { panic!() };
     entries
 }
 
@@ -209,9 +176,7 @@ async fn off_creates_no_grant_and_says_so() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let (sid, gid, r) = create_new(&mut agent, "sw1 admin").await;
     assert!(gid.is_none());
-    let Response::SecretCreated { hint, .. } = r else {
-        panic!()
-    };
+    let Response::SecretCreated { hint, .. } = r else { panic!() };
     let hint = hint.expect("hint");
     assert!(hint.contains("request access") && hint.contains(&sid.to_string()));
     assert!(grants(&mut ap).await.is_empty());
@@ -220,9 +185,7 @@ async fn off_creates_no_grant_and_says_so() {
     assert_eq!(e.auto_grant_setting.unwrap().mode, AutoGrant::Off);
     // the audit record names the mode
     assert!(
-        audit_details(&h, AuditKind::SecretCreated)
-            .iter()
-            .any(|d| d.contains("auto_grant=off"))
+        audit_details(&h, AuditKind::SecretCreated).iter().any(|d| d.contains("auto_grant=off"))
     );
     // placing works and does not invent a grant
     assert!(is_placed(&place(&mut ap, sid, Placement::default()).await));
@@ -239,11 +202,7 @@ async fn existing_item_proposal_follows_the_mode_too() {
         assert_eq!(gid.is_some(), want_grant, "{mode}");
         let e = inbox(&mut ap).await.remove(0);
         assert_eq!(e.auto_grant.is_some(), want_grant, "{mode}");
-        assert_eq!(
-            e.auto_grant_setting.unwrap().existing_expiry_secs,
-            7200,
-            "{mode}"
-        );
+        assert_eq!(e.auto_grant_setting.unwrap().existing_expiry_secs, 7200, "{mode}");
         // the grant targets the real field of the real item: the approver limits it
         let p = adjust(true, Some(GrantDuration::For(7200)), true);
         assert!(is_placed(&place(&mut ap, sid, p).await), "{mode}");
@@ -271,10 +230,7 @@ async fn adjust_keep_with_expiry_and_confirm_is_audited_and_announced() {
     assert!(exp >= before + chrono::Duration::seconds(86_390));
     assert!(exp <= before + chrono::Duration::seconds(86_410));
     let det = audit_details(&h, AuditKind::GrantUpdated);
-    assert!(
-        det.iter().any(|d| d.contains("adjusted at placement")),
-        "{det:?}"
-    );
+    assert!(det.iter().any(|d| d.contains("adjusted at placement")), "{det:?}");
     // never: the expiry is cleared again
     let (sid2, gid2, _) = create_new(&mut agent, "sw2 admin").await;
     let p = adjust(true, Some(GrantDuration::Unlimited), false);
@@ -289,15 +245,10 @@ async fn adjust_revoke_ends_the_agent_access() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let (sid, gid, _) = create_new(&mut agent, "sw1 admin").await;
     let gid = gid.unwrap();
-    assert!(is_placed(
-        &place(&mut ap, sid, adjust(false, None, false)).await
-    ));
+    assert!(is_placed(&place(&mut ap, sid, adjust(false, None, false)).await));
     assert_eq!(grant(&mut ap, gid).await.status, GrantStatus::Revoked);
     let det = audit_details(&h, AuditKind::GrantRevoked);
-    assert!(
-        det.iter().any(|d| d.contains("adjusted at placement")),
-        "{det:?}"
-    );
+    assert!(det.iter().any(|d| d.contains("adjusted at placement")), "{det:?}");
 }
 
 #[tokio::test]
@@ -307,22 +258,10 @@ async fn invalid_adjustments_are_refused_before_placing() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let (sid, gid, _) = create_new(&mut agent, "sw1 admin").await;
     let r = place(&mut ap, sid, adjust(true, Some(GrantDuration::Once), false)).await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
     // still in the inbox, grant untouched
     assert_eq!(inbox(&mut ap).await.len(), 1);
-    assert_eq!(
-        grant(&mut ap, gid.unwrap()).await.status,
-        GrantStatus::Active
-    );
+    assert_eq!(grant(&mut ap, gid.unwrap()).await.status, GrantStatus::Active);
 }
 
 #[tokio::test]
@@ -373,10 +312,7 @@ async fn discard_still_revokes_the_grant() {
         let (sid, gid, _) = create_new(&mut agent, "sw1 admin").await;
         let r = ap.call(Request::InboxDiscard { secret_id: sid }).await;
         assert_eq!(r, Response::Ok);
-        assert_eq!(
-            grant(&mut ap, gid.unwrap()).await.status,
-            GrantStatus::Revoked
-        );
+        assert_eq!(grant(&mut ap, gid.unwrap()).await.status, GrantStatus::Revoked);
     }
 }
 
@@ -406,10 +342,7 @@ async fn bindings_of_a_container_caller_are_inherited() {
     let proc = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();
     let cli = fake_docker(tools.path(), &std::env::current_dir().unwrap());
-    let cfg = format!(
-        "{BASE_CONFIG}\n[containers]\nruntime_cli = \"{}\"\n",
-        cli.display()
-    );
+    let cfg = format!("{BASE_CONFIG}\n[containers]\nruntime_cli = \"{}\"\n", cli.display());
     let root = proc.path().to_owned();
     let h = H::start_opts(&cfg, MockFactory::new().unlocked(), None, move |o| {
         o.container_proc_root = root;
@@ -419,11 +352,8 @@ async fn bindings_of_a_container_caller_are_inherited() {
     // pair and create from inside the (fake) container
     let d = proc.path().join(std::process::id().to_string());
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(
-        d.join("cgroup"),
-        format!("0::/system.slice/docker-{CONTAINER_ID}.scope\n"),
-    )
-    .unwrap();
+    std::fs::write(d.join("cgroup"), format!("0::/system.slice/docker-{CONTAINER_ID}.scope\n"))
+        .unwrap();
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let (_, gid, _) = create_new(&mut agent, "sw1 admin").await;
     let g = grant(&mut ap, gid.unwrap()).await;
@@ -432,12 +362,7 @@ async fn bindings_of_a_container_caller_are_inherited() {
     assert_eq!(b.compose_project.as_deref(), Some("shop"));
     // the list shows the bindings read-only
     let e = inbox(&mut ap).await.remove(0);
-    assert!(
-        e.auto_grant
-            .unwrap()
-            .bindings_summary
-            .contains("compose_service=web")
-    );
+    assert!(e.auto_grant.unwrap().bindings_summary.contains("compose_service=web"));
 }
 
 #[tokio::test]

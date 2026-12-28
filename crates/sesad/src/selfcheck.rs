@@ -151,14 +151,8 @@ mod tests {
 
     #[test]
     fn deleted_suffix() {
-        assert_eq!(
-            split_deleted("/usr/bin/sesad (deleted)"),
-            ("/usr/bin/sesad".into(), true)
-        );
-        assert_eq!(
-            split_deleted("/usr/bin/sesad"),
-            ("/usr/bin/sesad".into(), false)
-        );
+        assert_eq!(split_deleted("/usr/bin/sesad (deleted)"), ("/usr/bin/sesad".into(), true));
+        assert_eq!(split_deleted("/usr/bin/sesad"), ("/usr/bin/sesad".into(), false));
     }
 
     #[test]
@@ -169,10 +163,7 @@ mod tests {
             ),
             Some("sesad.service".into())
         );
-        assert_eq!(
-            unit_from_cgroup("0::/user.slice/user-1000.slice/session-3.scope\n"),
-            None
-        );
+        assert_eq!(unit_from_cgroup("0::/user.slice/user-1000.slice/session-3.scope\n"), None);
         assert_eq!(unit_from_cgroup(""), None);
     }
 

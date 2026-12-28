@@ -37,10 +37,7 @@ fn check_access(path: &Path) -> Result<()> {
     std::fs::metadata(path)
         .map_err(|e| Error::Config(format!("cannot read token file {}: {e}", path.display())))?;
     match crate::fsutil::private_file_problem(path) {
-        Some(why) => Err(Error::Config(format!(
-            "token file {} {why}",
-            path.display()
-        ))),
+        Some(why) => Err(Error::Config(format!("token file {} {why}", path.display()))),
         None => Ok(()),
     }
 }
@@ -50,10 +47,7 @@ fn read_file(path: &Path) -> Result<SecretString> {
     let s = std::fs::read_to_string(path)?;
     let s = s.trim();
     if s.is_empty() {
-        return Err(Error::Config(format!(
-            "token file {} is empty",
-            path.display()
-        )));
+        return Err(Error::Config(format!("token file {} is empty", path.display())));
     }
     Ok(SecretString::from(s.to_owned()))
 }
@@ -97,19 +91,10 @@ mod tests {
             ENV_TOKEN => Some("sesa_env".to_owned()),
             _ => None,
         };
-        assert_eq!(
-            load_token(Some(&f), None, env).unwrap().expose_secret(),
-            "sesa_file"
-        );
-        assert_eq!(
-            load_token(None, None, env).unwrap().expose_secret(),
-            "sesa_env"
-        );
+        assert_eq!(load_token(Some(&f), None, env).unwrap().expose_secret(), "sesa_file");
+        assert_eq!(load_token(None, None, env).unwrap().expose_secret(), "sesa_env");
         let envf = |k: &str| (k == ENV_TOKEN_FILE).then(|| f.display().to_string());
-        assert_eq!(
-            load_token(None, None, envf).unwrap().expose_secret(),
-            "sesa_file"
-        );
+        assert_eq!(load_token(None, None, envf).unwrap().expose_secret(), "sesa_file");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

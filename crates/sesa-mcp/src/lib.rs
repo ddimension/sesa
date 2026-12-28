@@ -98,22 +98,12 @@ impl<W: AsyncWrite + Unpin + Send + 'static> Session<W> {
     /// Asks the client for its roots (server to client request) and tells the state the first
     /// `file://` root; timeouts and errors fall back to "no root".
     async fn refresh_roots(&self) {
-        let id = format!(
-            "sesa-roots-{}",
-            self.next_id.fetch_add(1, Ordering::Relaxed)
-        );
+        let id = format!("sesa-roots-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
         let (tx, rx) = oneshot::channel();
-        self.waiting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.clone(), tx);
-        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "roots/list"}))
-            .await;
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), tx);
+        self.send(&json!({"jsonrpc": "2.0", "id": id, "method": "roots/list"})).await;
         let reply = tokio::time::timeout(self.state.roots_timeout(), rx).await;
-        self.waiting
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
         let root = reply.ok().and_then(Result::ok).and_then(|m| {
             m["result"]["roots"].as_array().and_then(|rs| {
                 rs.iter()
@@ -189,22 +179,14 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
         Err(_) => return Some(error(Value::Null, -32700, "parse error")),
     };
     if msg.is_array() {
-        return Some(error(
-            Value::Null,
-            -32600,
-            "batch requests are not supported",
-        ));
+        return Some(error(Value::Null, -32600, "batch requests are not supported"));
     }
     let method = msg.get("method").and_then(Value::as_str);
     let id = msg.get("id").cloned();
     let Some(method) = method else {
         // Response to a request we sent (roots/list).
         if let Some(rid) = id.as_ref().and_then(Value::as_str) {
-            let tx = session
-                .waiting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(rid);
+            let tx = session.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(rid);
             if let Some(tx) = tx {
                 let _ = tx.send(msg);
             }
@@ -227,9 +209,8 @@ async fn handle_line<W: AsyncWrite + Unpin + Send + 'static>(
     let result = match method {
         "initialize" => {
             let want = params.get("protocolVersion").and_then(Value::as_str);
-            let ver = want
-                .filter(|w| SUPPORTED_PROTOCOLS.contains(w))
-                .unwrap_or(SUPPORTED_PROTOCOLS[0]);
+            let ver =
+                want.filter(|w| SUPPORTED_PROTOCOLS.contains(w)).unwrap_or(SUPPORTED_PROTOCOLS[0]);
             if params.pointer("/capabilities/roots").is_some() {
                 session.client_roots.store(true, Ordering::Relaxed);
                 // Tool calls wait (bounded) for the roots answer after `initialized`.
@@ -273,12 +254,8 @@ mod tests {
         };
         serve(opts, input.as_bytes(), w).await.unwrap();
         let mut s = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut r, &mut s)
-            .await
-            .unwrap();
-        s.lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
+        tokio::io::AsyncReadExt::read_to_string(&mut r, &mut s).await.unwrap();
+        s.lines().map(|l| serde_json::from_str(l).unwrap()).collect()
     }
 
     #[tokio::test]
@@ -293,10 +270,7 @@ mod tests {
         ))
         .await;
         let by_id = |i: i64| out.iter().find(|m| m["id"] == i).unwrap();
-        assert_eq!(
-            by_id(1)["result"]["protocolVersion"],
-            SUPPORTED_PROTOCOLS[0]
-        );
+        assert_eq!(by_id(1)["result"]["protocolVersion"], SUPPORTED_PROTOCOLS[0]);
         // Windows adds a sentence about the shell
         let said = by_id(1)["result"]["instructions"].as_str().unwrap();
         assert!(said.starts_with(INSTRUCTIONS));

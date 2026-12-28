@@ -62,10 +62,7 @@ pub fn decide(input: &str) -> Result<Decision, String> {
     if tool != Some("Bash") && !(cfg!(windows) && tool == Some("PowerShell")) {
         return Ok(Decision::Allow);
     }
-    let Some(command) = v
-        .get("tool_input")
-        .and_then(|t| t.get("command"))
-        .and_then(|c| c.as_str())
+    let Some(command) = v.get("tool_input").and_then(|t| t.get("command")).and_then(|c| c.as_str())
     else {
         return Err("the Bash tool call has no command".to_owned());
     };
@@ -124,24 +121,16 @@ mod tests {
             Ok(Decision::Deny(r)) => r,
             other => panic!("{c}: {other:?}"),
         };
-        for c in [
-            "ssh web1 'sudo systemctl restart x'",
-            "ssh web1 su - postgres",
-            "ssh -t web1 sudo -i",
-        ] {
+        for c in
+            ["ssh web1 'sudo systemctl restart x'", "ssh web1 su - postgres", "ssh -t web1 sudo -i"]
+        {
             let r = why(c);
-            assert!(
-                r.contains("ssh_su_exec") && r.contains("sudo is not supported"),
-                "{c}: {r}"
-            );
+            assert!(r.contains("ssh_su_exec") && r.contains("sudo is not supported"), "{c}: {r}");
         }
         // a plain ssh (also one that mentions su) points at ssh_exec
         for c in ["ssh web1 'grep su /etc/passwd'", "ssh web1 uptime"] {
             let r = why(c);
-            assert!(
-                r.contains("ssh_exec") && !r.contains("ssh_su_exec"),
-                "{c}: {r}"
-            );
+            assert!(r.contains("ssh_exec") && !r.contains("ssh_su_exec"), "{c}: {r}");
         }
         // local sudo / su are none of the hook's business
         assert!(!denied("sudo systemctl restart nginx"));
@@ -228,9 +217,7 @@ mod tests {
 
     #[test]
     fn output_is_the_documented_shape() {
-        let Ok(Decision::Deny(r)) = decide(&bash("ssh web1 id")) else {
-            panic!()
-        };
+        let Ok(Decision::Deny(r)) = decide(&bash("ssh web1 id")) else { panic!() };
         let v: serde_json::Value = serde_json::from_str(&output(&r)).unwrap();
         let h = &v["hookSpecificOutput"];
         assert_eq!(h["hookEventName"], "PreToolUse");

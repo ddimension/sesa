@@ -35,10 +35,7 @@ pub struct Request {
 
 impl Request {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k == name)
-            .map(|(_, v)| v.as_str())
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
 }
 
@@ -65,17 +62,9 @@ pub enum Next {
 async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Option<String>, HttpError> {
     let mut buf = Vec::new();
     loop {
-        let avail = r
-            .fill_buf()
-            .await
-            .map_err(|_| he(400, "read error"))?
-            .to_vec();
+        let avail = r.fill_buf().await.map_err(|_| he(400, "read error"))?.to_vec();
         if avail.is_empty() {
-            return if buf.is_empty() {
-                Ok(None)
-            } else {
-                Err(he(400, "truncated request"))
-            };
+            return if buf.is_empty() { Ok(None) } else { Err(he(400, "truncated request")) };
         }
         if let Some(i) = avail.iter().position(|b| *b == b'\n') {
             buf.extend_from_slice(&avail[..i]);
@@ -94,9 +83,7 @@ async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Option<Strin
     if buf.last() == Some(&b'\r') {
         buf.pop();
     }
-    String::from_utf8(buf)
-        .map(Some)
-        .map_err(|_| he(400, "request is not UTF-8"))
+    String::from_utf8(buf).map(Some).map_err(|_| he(400, "request is not UTF-8"))
 }
 
 /// Reads the next request. `first` is true for the first request of a connection (a closed
@@ -160,35 +147,23 @@ async fn read_rest<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Request
         }
         headers.push((k.to_ascii_lowercase(), v.trim().to_owned()));
     }
-    let get = |n: &str| {
-        headers
-            .iter()
-            .find(|(k, _)| k == n)
-            .map(|(_, v)| v.as_str())
-    };
+    let get = |n: &str| headers.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
     if get("transfer-encoding").is_some() {
-        return Err(he(
-            501,
-            "Transfer-Encoding is not supported, send Content-Length",
-        ));
+        return Err(he(501, "Transfer-Encoding is not supported, send Content-Length"));
     }
     if get("expect").is_some_and(|v| v.eq_ignore_ascii_case("100-continue")) {
         return Err(he(417, "Expect is not supported"));
     }
     let len = match get("content-length") {
         None => 0,
-        Some(v) => v
-            .parse::<usize>()
-            .map_err(|_| he(400, "invalid Content-Length"))?,
+        Some(v) => v.parse::<usize>().map_err(|_| he(400, "invalid Content-Length"))?,
     };
     if len > MAX_BODY {
         return Err(he(413, "request body too large"));
     }
     let mut body = vec![0u8; len];
     if len > 0 {
-        r.read_exact(&mut body)
-            .await
-            .map_err(|_| he(400, "truncated body"))?;
+        r.read_exact(&mut body).await.map_err(|_| he(400, "truncated body"))?;
     }
     let close = http10
         || get("connection")
@@ -212,26 +187,16 @@ pub struct Response {
 
 impl Response {
     pub fn json(status: u16, v: &serde_json::Value) -> Self {
-        Self {
-            status,
-            body: serde_json::to_vec(v).unwrap_or_default(),
-        }
+        Self { status, body: serde_json::to_vec(v).unwrap_or_default() }
     }
 
     pub fn empty(status: u16) -> Self {
-        Self {
-            status,
-            body: Vec::new(),
-        }
+        Self { status, body: Vec::new() }
     }
 
     /// Vault error document `{"errors":[...]}`.
     pub fn error(status: u16, message: &str) -> Self {
-        let errors = if message.is_empty() {
-            Vec::new()
-        } else {
-            vec![message]
-        };
+        let errors = if message.is_empty() { Vec::new() } else { vec![message] };
         Self::json(status, &serde_json::json!({ "errors": errors }))
     }
 }
@@ -335,30 +300,15 @@ mod tests {
         assert_eq!(bad(parse("GET / HTTP/2.0\r\n\r\n").await), 505);
         assert_eq!(bad(parse("GET x HTTP/1.1\r\n\r\n").await), 400);
         assert_eq!(bad(parse("GET / HTTP/1.1\r\nbroken\r\n\r\n").await), 400);
-        assert_eq!(
-            bad(parse("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").await),
-            501
-        );
-        assert_eq!(
-            bad(parse("POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n").await),
-            413
-        );
-        assert_eq!(
-            bad(parse("POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n").await),
-            400
-        );
+        assert_eq!(bad(parse("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n").await), 501);
+        assert_eq!(bad(parse("POST / HTTP/1.1\r\nContent-Length: 999999\r\n\r\n").await), 413);
+        assert_eq!(bad(parse("POST / HTTP/1.1\r\nContent-Length: x\r\n\r\n").await), 400);
         let long = format!("GET /{} HTTP/1.1\r\n\r\n", "a".repeat(MAX_LINE + 10));
         assert_eq!(bad(parse(&long).await), 431);
-        let many = format!(
-            "GET / HTTP/1.1\r\n{}\r\n",
-            "A: b\r\n".repeat(MAX_HEADERS + 1)
-        );
+        let many = format!("GET / HTTP/1.1\r\n{}\r\n", "A: b\r\n".repeat(MAX_HEADERS + 1));
         assert_eq!(bad(parse(&many).await), 431);
         // truncated body
-        assert_eq!(
-            bad(parse("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").await),
-            400
-        );
+        assert_eq!(bad(parse("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc").await), 400);
     }
 
     #[tokio::test]
@@ -369,22 +319,15 @@ mod tests {
     #[tokio::test]
     async fn writes_a_complete_answer() {
         let mut out = Vec::new();
-        write_response(
-            &mut out,
-            &Response::error(403, "permission denied"),
-            false,
-            false,
-        )
-        .await
-        .unwrap();
+        write_response(&mut out, &Response::error(403, "permission denied"), false, false)
+            .await
+            .unwrap();
         let t = String::from_utf8(out).unwrap();
         assert!(t.starts_with("HTTP/1.1 403 Forbidden\r\n"));
         assert!(t.contains("Content-Length: 35\r\n") || t.contains("Content-Length:"));
         assert!(t.ends_with("{\"errors\":[\"permission denied\"]}"));
         let mut out = Vec::new();
-        write_response(&mut out, &Response::empty(204), false, true)
-            .await
-            .unwrap();
+        write_response(&mut out, &Response::empty(204), false, true).await.unwrap();
         let t = String::from_utf8(out).unwrap();
         assert!(t.contains("Connection: close") && t.ends_with("\r\n\r\n"));
     }

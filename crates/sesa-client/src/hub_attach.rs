@@ -34,14 +34,8 @@ impl SshFiles {
             }
         };
         let config = sesa_platform::fs::canonicalize(&config).unwrap_or(config);
-        let dir = config
-            .parent()
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
-        Ok(Self {
-            managed: dir.join("config.d/sesa"),
-            config,
-            default_config,
-        })
+        let dir = config.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        Ok(Self { managed: dir.join("config.d/sesa"), config, default_config })
     }
 
     /// Private directory for the multiplexing sockets; the whole `ControlPath` must fit a Unix
@@ -168,9 +162,7 @@ pub fn probe_remote_socket(
     ssh_config: Option<&Path>,
 ) -> Option<String> {
     if core_hub::valid_destination(destination).is_err()
-        || options
-            .iter()
-            .any(|o| core_hub::valid_ssh_option(o).is_err())
+        || options.iter().any(|o| core_hub::valid_ssh_option(o).is_err())
     {
         return None;
     }
@@ -199,10 +191,7 @@ pub fn probe_remote_socket(
         .stderr(std::process::Stdio::null())
         .output()
         .ok()?;
-    out.status
-        .success()
-        .then(|| parse_probe(&String::from_utf8_lossy(&out.stdout)))
-        .flatten()
+    out.status.success().then(|| parse_probe(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 
 /// `ssh-ed25519 AAAA...` with an optional comment, single line, nothing a shell could use
@@ -216,12 +205,9 @@ pub fn valid_enroll_pubkey(key: &str) -> bool {
         None => (rest, None),
     };
     !blob.is_empty()
-        && blob
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
+        && blob.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='))
         && comment.is_none_or(|c| {
-            !c.chars()
-                .any(|ch| ch.is_control() || matches!(ch, '\'' | '"' | '\\' | '$' | '`'))
+            !c.chars().any(|ch| ch.is_control() || matches!(ch, '\'' | '"' | '\\' | '$' | '`'))
         })
 }
 
@@ -231,18 +217,14 @@ pub fn valid_enroll_pubkey(key: &str) -> bool {
 pub fn enroll_command(approver: &str, pubkey: &str, can_unlock: bool) -> Result<String> {
     if approver.is_empty()
         || approver.len() > 64
-        || !approver
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        || !approver.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
         return Err(Error::Config(format!(
             "invalid approver name `{approver}` (letters, digits, `-`, `_`)"
         )));
     }
     if !valid_enroll_pubkey(pubkey) {
-        return Err(Error::Config(
-            "not a single-line ssh-ed25519 public key".into(),
-        ));
+        return Err(Error::Config("not a single-line ssh-ed25519 public key".into()));
     }
     Ok(format!(
         "sesa hub approver add '{approver}' --pubkey '{pubkey}'{} && sesa config accept",
@@ -327,9 +309,7 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Result<Option<PathBuf>
     let mut backup = None;
     #[cfg_attr(windows, allow(unused_mut, unused_variables))]
     let mut mode = new_mode;
-    let name = p
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let name = p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     if let Ok(md) = std::fs::metadata(p) {
         #[cfg(unix)]
         {
@@ -362,9 +342,7 @@ pub fn plan_attach(
     runtime_dir: Option<&Path>,
 ) -> Result<AttachPlan> {
     if !core_hub::valid_name(&spec.name) {
-        return Err(Error::Config(
-            "invalid hub name (1 to 32 letters, digits, `-`, `_`)".into(),
-        ));
+        return Err(Error::Config("invalid hub name (1 to 32 letters, digits, `-`, `_`)".into()));
     }
     core_hub::valid_destination(&spec.destination)
         .map_err(|m| Error::Config(format!("ssh destination: {m}")))?;
@@ -378,10 +356,9 @@ pub fn plan_attach(
         // The destination may be an alias of the user's ssh config; the block must not depend
         // on it (and `HostName <alias>` would not resolve): write what ssh made of it.
         let has = |k: &str| {
-            spec.options.iter().any(|o| {
-                o.split_once('=')
-                    .is_some_and(|(n, _)| n.eq_ignore_ascii_case(k))
-            })
+            spec.options
+                .iter()
+                .any(|o| o.split_once('=').is_some_and(|(n, _)| n.eq_ignore_ascii_case(k)))
         };
         if !has("HostName") {
             host.clone_from(&r.hostname);
@@ -399,15 +376,10 @@ pub fn plan_attach(
     let alias = sshconf::hub_alias(&spec.name);
     let cfg_text = read_opt(&files.config)?;
     let managed_old = read_opt(&files.managed)?;
-    let user_control = cfg_text
-        .as_deref()
-        .and_then(|t| sshconf::find_user_control(t, &alias));
+    let user_control = cfg_text.as_deref().and_then(|t| sshconf::find_user_control(t, &alias));
     // Windows OpenSSH has no connection multiplexing.
-    let control_dir = if user_control.is_some() || cfg!(windows) {
-        None
-    } else {
-        files.control_dir(runtime_dir)
-    };
+    let control_dir =
+        if user_control.is_some() || cfg!(windows) { None } else { files.control_dir(runtime_dir) };
     let control_path = control_dir.as_ref().map(|d| format!("{}/%C", d.display()));
     let block = HubBlock {
         name: spec.name.clone(),
@@ -530,11 +502,7 @@ mod tests {
             proxy_jump: None,
         });
         let plan = plan_attach(&files, &sp, None).unwrap();
-        assert!(
-            plan.block.contains("HostName 192.168.3.44"),
-            "{}",
-            plan.block
-        );
+        assert!(plan.block.contains("HostName 192.168.3.44"), "{}", plan.block);
         assert!(plan.block.contains("User avalentin") && plan.block.contains("Port 2200"));
         assert!(!plan.block.contains("HostName varus"));
         // an explicit user@ wins
@@ -556,11 +524,7 @@ mod tests {
     fn plan_apply_and_detach_in_a_scratch_home() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
-        std::fs::write(
-            home.path().join(".ssh/config"),
-            "Host *\n    ForwardAgent no\n",
-        )
-        .unwrap();
+        std::fs::write(home.path().join(".ssh/config"), "Host *\n    ForwardAgent no\n").unwrap();
         let files = SshFiles::resolve(None, Some(home.path())).unwrap();
         let plan = plan_attach(&files, &spec(), None).unwrap();
         assert_eq!(plan.alias, "sesa-hub-hub1");
@@ -568,21 +532,12 @@ mod tests {
             "LocalForward /run/user/1000/sesa/hubs/hub1.sock /run/sesa-approvers/approver.sock"
         ));
         assert!(plan.modifies_config());
-        assert!(
-            plan.config_new
-                .as_deref()
-                .unwrap()
-                .starts_with("Include config.d/sesa\n")
-        );
+        assert!(plan.config_new.as_deref().unwrap().starts_with("Include config.d/sesa\n"));
         // nothing written by planning
         assert!(!files.managed.exists());
         let backups = plan.apply().unwrap();
         assert_eq!(backups.len(), 1, "only the existing config is backed up");
-        assert!(
-            std::fs::read_to_string(&files.managed)
-                .unwrap()
-                .contains("Host sesa-hub-hub1")
-        );
+        assert!(std::fs::read_to_string(&files.managed).unwrap().contains("Host sesa-hub-hub1"));
         // ssh does not create the multiplexing directory: apply does (private)
         let cd = files.control_dir(None).unwrap();
         assert!(cd.is_dir(), "{}", cd.display());
@@ -629,11 +584,7 @@ mod tests {
                 "sesa hub approver add 'laptop' --pubkey '{key}' --can-unlock && sesa config accept"
             )
         );
-        assert!(
-            !enroll_command("laptop", key, false)
-                .unwrap()
-                .contains("--can-unlock")
-        );
+        assert!(!enroll_command("laptop", key, false).unwrap().contains("--can-unlock"));
         assert!(enroll_command("a b", key, true).is_err());
         assert!(enroll_command("a';x", key, true).is_err());
         assert!(enroll_command("", key, true).is_err());
@@ -651,10 +602,7 @@ mod tests {
             port: p,
             ..Default::default()
         };
-        assert!(same_endpoint(
-            &r("Hub.Example.org", None),
-            &r("hub.example.org", None)
-        ));
+        assert!(same_endpoint(&r("Hub.Example.org", None), &r("hub.example.org", None)));
         assert!(!same_endpoint(&r("hub", None), &r("hub", Some(2222))));
         assert!(!same_endpoint(&r("hub", None), &r("other", None)));
     }
@@ -692,17 +640,8 @@ mod windows_tests {
             resolved: None,
         };
         let plan = plan_attach(&files, &spec, None).unwrap();
-        assert!(
-            plan.block.contains("HostName hub.example.org"),
-            "{}",
-            plan.block
-        );
-        for not in [
-            "LocalForward",
-            "ControlMaster",
-            "ControlPath",
-            "StreamLocal",
-        ] {
+        assert!(plan.block.contains("HostName hub.example.org"), "{}", plan.block);
+        for not in ["LocalForward", "ControlMaster", "ControlPath", "StreamLocal"] {
             assert!(!plan.block.contains(not), "{not}: {}", plan.block);
         }
         assert!(plan.control_dir.is_none());

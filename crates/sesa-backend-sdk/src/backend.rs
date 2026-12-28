@@ -83,9 +83,7 @@ fn account_state(profile: &Value) -> Result<WrappedAccountCryptographicState> {
 }
 
 fn placeholder_kdf() -> Kdf {
-    Kdf::PBKDF2 {
-        iterations: std::num::NonZeroU32::new(600_000).expect("non-zero"),
-    }
+    Kdf::PBKDF2 { iterations: std::num::NonZeroU32::new(600_000).expect("non-zero") }
 }
 
 /// What unlocks the SDK crypto after the tokens are in place.
@@ -110,9 +108,7 @@ fn is_path_id(s: &str) -> bool {
 const KEYRING_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Runs a blocking keyring call on a thread of its own: it can hang on an unlock prompt, and
@@ -236,9 +232,7 @@ impl SdkBackend {
     /// Sets the interval of the revision poll while the notification hub is not connected
     /// (`[sync] poll_interval`); read when an account is unlocked.
     pub fn set_poll_interval(&self, d: Duration) {
-        self.inner
-            .poll_secs
-            .store(d.as_secs().max(1), Ordering::Relaxed);
+        self.inner.poll_secs.store(d.as_secs().max(1), Ordering::Relaxed);
     }
 
     /// Test support: length of the password history of an item (decrypts the cached cipher).
@@ -248,12 +242,7 @@ impl SdkBackend {
         let raw = self.inner.with_item(id, |i| Ok(i.raw.clone()))?;
         let model: CipherDetailsResponseModel = serde_json::from_value(raw).map_err(internal)?;
         let cipher = Cipher::try_from(model).map_err(internal)?;
-        let view = sdk
-            .vault()
-            .ciphers()
-            .decrypt(cipher)
-            .await
-            .map_err(internal)?;
+        let view = sdk.vault().ciphers().decrypt(cipher).await.map_err(internal)?;
         Ok(view.password_history.map_or(0, |h| h.len()))
     }
 
@@ -318,12 +307,7 @@ impl SdkBackend {
                 "key": key,
                 "requestApproved": approve,
             });
-            i.api_ok(
-                Method::PUT,
-                &format!("/auth-requests/{}", r.id),
-                Some(&body),
-            )
-            .await?;
+            i.api_ok(Method::PUT, &format!("/auth-requests/{}", r.id), Some(&body)).await?;
             done.push(r.fingerprint);
         }
         Ok((done, shape))
@@ -348,10 +332,7 @@ impl Inner {
 
     /// Counts a failed request (network trouble, 5xx, 429) for the status page.
     fn count_server_error(&self, e: &BackendError) {
-        if matches!(
-            e,
-            BackendError::Network(_) | BackendError::RateLimited { .. }
-        ) {
+        if matches!(e, BackendError::Network(_) | BackendError::RateLimited { .. }) {
             self.set_sync_state(|s| s.server_errors += 1);
         }
     }
@@ -369,11 +350,7 @@ impl Inner {
     }
 
     fn sdk(&self) -> Result<Client> {
-        self.sdk
-            .read()
-            .map_err(|_| internal("poisoned"))?
-            .clone()
-            .ok_or(BackendError::NotUnlocked)
+        self.sdk.read().map_err(|_| internal("poisoned"))?.clone().ok_or(BackendError::NotUnlocked)
     }
 
     fn new_sdk(&self) -> Client {
@@ -405,10 +382,7 @@ impl Inner {
         if let Some(rt) = &t.two_factor_token
             && self.remember_two_factor
         {
-            self.device
-                .lock()
-                .await
-                .set_remember_token(Some(rt.clone()))?;
+            self.device.lock().await.set_remember_token(Some(rt.clone()))?;
             tracing::info!(account = %self.account, "two-factor remember token stored");
         }
         Ok(())
@@ -416,10 +390,7 @@ impl Inner {
 
     /// Refreshes with the stored refresh token (tokens guard must be held by the caller).
     async fn refresh_locked(&self, g: &mut Option<Tokens>) -> Result<()> {
-        let rt = g
-            .as_ref()
-            .and_then(|t| t.refresh.clone())
-            .ok_or_else(|| self.expired())?;
+        let rt = g.as_ref().and_then(|t| t.refresh.clone()).ok_or_else(|| self.expired())?;
         match auth::refresh(&self.http, &rt).await {
             Ok(r) => {
                 let mut t = Tokens::from_response(&r);
@@ -452,17 +423,13 @@ impl Inner {
         if g.as_ref().is_some_and(|t| t.expires_within(REFRESH_MARGIN)) {
             self.refresh_locked(&mut g).await?;
         }
-        g.as_ref()
-            .map(|t| t.access.clone())
-            .ok_or(BackendError::NotUnlocked)
+        g.as_ref().map(|t| t.access.clone()).ok_or(BackendError::NotUnlocked)
     }
 
     /// After a 401: refresh unless somebody else already did.
     async fn refresh_after_401(&self, stale: &SecretString) -> Result<()> {
         let mut g = self.tokens.lock().await;
-        if g.as_ref()
-            .is_some_and(|t| t.access.expose_secret() != stale.expose_secret())
-        {
+        if g.as_ref().is_some_and(|t| t.access.expose_secret() != stale.expose_secret()) {
             return Ok(());
         }
         if let Err(e) = self.refresh_locked(&mut g).await {
@@ -483,9 +450,7 @@ impl Inner {
             let resp = self
                 .http
                 .send(|c| {
-                    let rb = c
-                        .request(method.clone(), &url)
-                        .bearer_auth(tok.expose_secret());
+                    let rb = c.request(method.clone(), &url).bearer_auth(tok.expose_secret());
                     match body {
                         Some(b) => rb.json(b),
                         None => rb,
@@ -512,11 +477,7 @@ impl Inner {
 
     async fn api_ok(&self, method: Method, path: &str, body: Option<&Value>) -> Result<String> {
         let (st, text) = self.api(method, path, body).await?;
-        if (200..300).contains(&st) {
-            Ok(text)
-        } else {
-            Err(map_api_error(st, &text, None))
-        }
+        if (200..300).contains(&st) { Ok(text) } else { Err(map_api_error(st, &text, None)) }
     }
 
     // ---- restart (ADR 0042) ----
@@ -525,12 +486,7 @@ impl Inner {
         if ttl.is_zero() {
             return Ok(false);
         }
-        let token = self
-            .tokens
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|t| t.refresh.clone());
+        let token = self.tokens.lock().await.as_ref().and_then(|t| t.refresh.clone());
         let Some(token) = token else {
             return Ok(false);
         };
@@ -590,11 +546,7 @@ impl Inner {
         let Some(value) = value.filter(|_| resume) else {
             return Ok(false);
         };
-        let binding = restart::Binding {
-            url: self.http.base(),
-            email: &self.email,
-            device_id,
-        };
+        let binding = restart::Binding { url: self.http.base(), email: &self.email, device_id };
         let token = match restart::decode(&value, binding, unix_now()) {
             Ok(t) => t,
             Err(why) => {
@@ -701,9 +653,7 @@ impl Inner {
                         _ => return Err(f.into_error()),
                     }
                     if prompts >= MAX_TOTP_PROMPTS {
-                        return Err(BackendError::Auth(
-                            "two-factor authentication failed".into(),
-                        ));
+                        return Err(BackendError::Auth("two-factor authentication failed".into()));
                     }
                     prompts += 1;
                     // A code of an already used 30 s step is rejected as invalid: prompt again.
@@ -738,11 +688,7 @@ impl Inner {
     async fn sso_login(&self, ui: &dyn LoginInteractor) -> Result<()> {
         // A relayed login (remote approver) is answered by the approver's machine: no listener
         // here, the redirect URI only names the port the approver has to catch it on.
-        let lb = if ui.sso_relay() {
-            None
-        } else {
-            Some(sso::Loopback::bind().await?)
-        };
+        let lb = if ui.sso_relay() { None } else { Some(sso::Loopback::bind().await?) };
         let port = lb.as_ref().map_or(*sso::PORTS.start(), |l| l.port);
         let redirect = sso::redirect_uri(port);
         let pkce = sso::new_pkce();
@@ -785,9 +731,7 @@ impl Inner {
 
     /// `GET /api/accounts/revision-date`: epoch milliseconds of the last change of the vault.
     async fn revision_date(&self) -> Result<i64> {
-        let text = self
-            .api_ok(Method::GET, "/accounts/revision-date", None)
-            .await?;
+        let text = self.api_ok(Method::GET, "/accounts/revision-date", None).await?;
         let v: Value = serde_json::from_str(text.trim())
             .map_err(|_| internal("revision date: malformed answer"))?;
         let rev = v
@@ -806,9 +750,7 @@ impl Inner {
     /// revision request is not an error: the next check then simply syncs again.
     async fn fetch_sync(&self) -> Result<(Value, Option<i64>)> {
         let rev = self.revision_date().await.ok();
-        let text = self
-            .api_ok(Method::GET, "/sync?excludeDomains=true", None)
-            .await?;
+        let text = self.api_ok(Method::GET, "/sync?excludeDomains=true", None).await?;
         let v = serde_json::from_str(&text).map_err(|e| internal(format!("sync response: {e}")))?;
         Ok((v, rev))
     }
@@ -841,10 +783,7 @@ impl Inner {
                 )
             }
             // The KDF parameters are only used for PIN unlocks; no prelogin round trip needed.
-            UnlockKey::Device {
-                private_key,
-                protected_key,
-            } => (
+            UnlockKey::Device { private_key, protected_key } => (
                 placeholder_kdf(),
                 auth_request_method(&private_key, &protected_key)?,
                 "device login answer could not be decrypted",
@@ -920,8 +859,7 @@ impl Inner {
         let sdk = self.new_sdk();
         let device_id = self.device.lock().await.device_id();
         let req = device_login::create(&self.http, &sdk, &self.email, device_id).await?;
-        ui.device_login_started(&self.account, &req.fingerprint)
-            .await?;
+        ui.device_login_started(&self.account, &req.fingerprint).await?;
         let protected = device_login::wait(&self.http, &req, ui.device_login_timeout(), || {
             ui.device_login_cancelled()
         })
@@ -953,26 +891,17 @@ impl Inner {
                 }
             }
         }
-        Ok(UnlockKey::Device {
-            private_key: req.private_key,
-            protected_key: protected,
-        })
+        Ok(UnlockKey::Device { private_key: req.private_key, protected_key: protected })
     }
 
     fn build_ctx(sdk: &Client, sync: &Value) -> Ctx {
         let mut ctx = Ctx::default();
-        for o in sync["profile"]["organizations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            if let (Some(id), Some(name)) = (
-                o["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()),
-                o["name"].as_str(),
-            ) {
+        for o in sync["profile"]["organizations"].as_array().into_iter().flatten() {
+            if let (Some(id), Some(name)) =
+                (o["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()), o["name"].as_str())
+            {
                 ctx.orgs.insert(id, name.to_owned());
-                ctx.org_rules
-                    .insert(id, crate::model::OrgRule::from_profile(o));
+                ctx.org_rules.insert(id, crate::model::OrgRule::from_profile(o));
             }
         }
         let client = CollectionsClient::from_client(sdk);
@@ -982,9 +911,7 @@ impl Inner {
             };
             let read_only = c["readOnly"].as_bool().unwrap_or(false);
             let name = decrypt_collection_name(&client, c.clone(), id);
-            let org_id = c["organizationId"]
-                .as_str()
-                .and_then(|s| Uuid::parse_str(s).ok());
+            let org_id = c["organizationId"].as_str().and_then(|s| Uuid::parse_str(s).ok());
             ctx.collections.insert(
                 id,
                 CollInfo {
@@ -1031,11 +958,7 @@ impl Inner {
     /// logged and leave the sync data as it is.
     async fn merge_admin_collections(&self, sdk: &Client, sync: &Value, ctx: &mut Ctx) {
         let client = CollectionsClient::from_client(sdk);
-        for o in sync["profile"]["organizations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
+        for o in sync["profile"]["organizations"].as_array().into_iter().flatten() {
             // Organization user types: 0 owner, 1 admin, 2 user, 3 manager.
             let ty = o["type"].as_i64().unwrap_or(2);
             let Some(org) = o["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) else {
@@ -1047,11 +970,7 @@ impl Inner {
                 continue;
             }
             let (st, text) = match self
-                .api(
-                    Method::GET,
-                    &format!("/organizations/{org}/collections"),
-                    None,
-                )
+                .api(Method::GET, &format!("/organizations/{org}/collections"), None)
                 .await
             {
                 Ok(r) => r,
@@ -1142,9 +1061,7 @@ impl Inner {
     /// Re-fetches and re-decrypts one cipher into the cache. Returns the event to emit.
     async fn refresh_cipher(&self, id: Uuid) -> Result<BackendEvent> {
         let sdk = self.sdk()?;
-        let (st, text) = self
-            .api(Method::GET, &format!("/ciphers/{id}"), None)
-            .await?;
+        let (st, text) = self.api(Method::GET, &format!("/ciphers/{id}"), None).await?;
         if st == 404 {
             self.remove_item(id);
             self.ctl.queue.remove(id);
@@ -1156,20 +1073,11 @@ impl Inner {
         let raw: Value = serde_json::from_str(&text).map_err(internal)?;
         // Clone (not take) the lookup tables: concurrent readers (list_orgs, list_collections,
         // folders) must never see an empty context while this decrypt awaits.
-        let ctx = self
-            .cache
-            .read()
-            .map_err(|_| internal("poisoned"))?
-            .ctx
-            .clone();
+        let ctx = self.cache.read().map_err(|_| internal("poisoned"))?.ctx.clone();
         let res = Self::decrypt_cipher(&sdk, &raw, &ctx).await;
         match res? {
             Some(item) => {
-                self.cache
-                    .write()
-                    .map_err(|_| internal("poisoned"))?
-                    .items
-                    .insert(id, item);
+                self.cache.write().map_err(|_| internal("poisoned"))?.items.insert(id, item);
                 self.set_sync_state(|s| {
                     s.item_refreshes += 1;
                     s.resolve_sync_error_of(SyncOrigin::Item(id));
@@ -1244,13 +1152,7 @@ impl Inner {
         change: impl Fn(&mut CipherView) -> Result<bool>,
     ) -> Result<()> {
         let sdk = self.sdk()?;
-        self.with_item(id, |i| {
-            if i.writable {
-                Ok(())
-            } else {
-                Err(BackendError::Forbidden)
-            }
-        })?;
+        self.with_item(id, |i| if i.writable { Ok(()) } else { Err(BackendError::Forbidden) })?;
         // Always start from a fresh copy: Vaultwarden only rejects a stale `lastKnownRevisionDate`
         // when the server copy is more than ~1 s newer, so a cached copy could silently overwrite
         // a recent change of another client. The retry covers races between GET and PUT.
@@ -1264,19 +1166,11 @@ impl Inner {
             if history {
                 crate::model::apply_history(&mut view, &original);
             }
-            let ctx = sdk
-                .vault()
-                .ciphers()
-                .encrypt(view)
-                .await
-                .map_err(internal)?;
+            let ctx = sdk.vault().ciphers().encrypt(view).await.map_err(internal)?;
             let req: CipherRequestModel = ctx.into();
             let mut body = serde_json::to_value(&req).map_err(internal)?;
             body["lastKnownRevisionDate"] = rev;
-            match self
-                .api_ok(Method::PUT, &format!("/ciphers/{id}"), Some(&body))
-                .await
-            {
+            match self.api_ok(Method::PUT, &format!("/ciphers/{id}"), Some(&body)).await {
                 Ok(_) => {
                     let ev = self.refresh_cipher(id).await?;
                     self.emit(ev);
@@ -1293,17 +1187,10 @@ impl Inner {
 
     /// Fresh `GET /ciphers/{id}`: the encrypted cipher and its decrypted view.
     async fn fetch_cipher(&self, sdk: &Client, id: Uuid) -> Result<(Cipher, CipherView)> {
-        let text = self
-            .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
-            .await?;
+        let text = self.api_ok(Method::GET, &format!("/ciphers/{id}"), None).await?;
         let model: CipherDetailsResponseModel = serde_json::from_str(&text).map_err(internal)?;
         let cipher = Cipher::try_from(model).map_err(internal)?;
-        let view = sdk
-            .vault()
-            .ciphers()
-            .decrypt(cipher.clone())
-            .await
-            .map_err(internal)?;
+        let view = sdk.vault().ciphers().decrypt(cipher.clone()).await.map_err(internal)?;
         Ok((cipher, view))
     }
 
@@ -1344,11 +1231,8 @@ impl Inner {
                     reason: sesa_backend::FieldUnavailableReason::Missing,
                 })
         })?;
-        let too_large = |size: u64| BackendError::TooLarge {
-            field: sel.to_string(),
-            size,
-            max: max_bytes,
-        };
+        let too_large =
+            |size: u64| BackendError::TooLarge { field: sel.to_string(), size, max: max_bytes };
         if let Some(size) = info.size
             && size > max_bytes
         {
@@ -1363,11 +1247,7 @@ impl Inner {
             .cloned()
             .ok_or(BackendError::NotFound)?;
         let text = self
-            .api_ok(
-                Method::GET,
-                &format!("/ciphers/{item_id}/attachment/{}", info.id),
-                None,
-            )
+            .api_ok(Method::GET, &format!("/ciphers/{item_id}/attachment/{}", info.id), None)
             .await?;
         let v: Value = serde_json::from_str(&text).map_err(internal)?;
         let announced = v["url"]
@@ -1388,10 +1268,8 @@ impl Inner {
             return Err(too_large(l));
         }
         let mut enc: Vec<u8> = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| BackendError::Network(e.without_url().to_string()))?
+        while let Some(chunk) =
+            resp.chunk().await.map_err(|e| BackendError::Network(e.without_url().to_string()))?
         {
             if enc.len() as u64 + chunk.len() as u64 > cap {
                 return Err(too_large(enc.len() as u64 + chunk.len() as u64));
@@ -1413,13 +1291,12 @@ impl Inner {
     async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
         use bitwarden_vault::AttachmentView;
         let sdk = self.sdk()?;
-        self.with_item(item_id, |i| {
-            if i.writable {
-                Ok(())
-            } else {
-                Err(BackendError::Forbidden)
-            }
-        })?;
+        self.with_item(
+            item_id,
+            |i| {
+                if i.writable { Ok(()) } else { Err(BackendError::Forbidden) }
+            },
+        )?;
         let (cipher, view) = self.fetch_cipher(&sdk, item_id).await?;
         // An existing attachment of the same name is replaced.
         let old: Vec<String> = view
@@ -1464,11 +1341,7 @@ impl Inner {
             "lastKnownRevisionDate": rev,
         });
         let text = self
-            .api_ok(
-                Method::POST,
-                &format!("/ciphers/{item_id}/attachment/v2"),
-                Some(&body),
-            )
+            .api_ok(Method::POST, &format!("/ciphers/{item_id}/attachment/v2"), Some(&body))
             .await?;
         let resp: Value = serde_json::from_str(&text).map_err(internal)?;
         let att_id = resp["attachmentId"]
@@ -1483,11 +1356,7 @@ impl Inner {
             .unwrap_or(0);
         if ft != 0 {
             let _ = self
-                .api(
-                    Method::DELETE,
-                    &format!("/ciphers/{item_id}/attachment/{att_id}"),
-                    None,
-                )
+                .api(Method::DELETE, &format!("/ciphers/{item_id}/attachment/{att_id}"), None)
                 .await;
             return Err(BackendError::Unsupported);
         }
@@ -1496,22 +1365,13 @@ impl Inner {
             .await;
         if let Err(e) = up {
             let _ = self
-                .api(
-                    Method::DELETE,
-                    &format!("/ciphers/{item_id}/attachment/{att_id}"),
-                    None,
-                )
+                .api(Method::DELETE, &format!("/ciphers/{item_id}/attachment/{att_id}"), None)
                 .await;
             return Err(e);
         }
         for o in old {
-            let _ = self
-                .api(
-                    Method::DELETE,
-                    &format!("/ciphers/{item_id}/attachment/{o}"),
-                    None,
-                )
-                .await;
+            let _ =
+                self.api(Method::DELETE, &format!("/ciphers/{item_id}/attachment/{o}"), None).await;
         }
         let ev = self.refresh_cipher(item_id).await?;
         self.emit(ev);
@@ -1526,12 +1386,8 @@ impl Inner {
         enc_name: &str,
         data: &[u8],
     ) -> Result<()> {
-        self.upload_multipart(
-            &format!("/ciphers/{item_id}/attachment/{att_id}"),
-            enc_name,
-            data,
-        )
-        .await
+        self.upload_multipart(&format!("/ciphers/{item_id}/attachment/{att_id}"), enc_name, data)
+            .await
     }
 
     /// Authenticated multipart `POST` (field `data`, file name = encrypted name) below `/api`.
@@ -1584,14 +1440,10 @@ impl Inner {
             crate::send::build(sdk.internal.get_key_store(), &send, crate::send::new_key())?;
         drop(send);
         let str_field = |v: &Value, a: &str| {
-            v[a].as_str()
-                .or_else(|| v[a[..1].to_uppercase() + &a[1..]].as_str())
-                .map(str::to_owned)
+            v[a].as_str().or_else(|| v[a[..1].to_uppercase() + &a[1..]].as_str()).map(str::to_owned)
         };
         let (id, access_id) = if built.is_file() {
-            let text = self
-                .api_ok(Method::POST, "/sends/file/v2", Some(&built.body))
-                .await?;
+            let text = self.api_ok(Method::POST, "/sends/file/v2", Some(&built.body)).await?;
             let resp: Value = serde_json::from_str(&text).map_err(internal)?;
             let sr = if resp["sendResponse"].is_object() {
                 &resp["sendResponse"]
@@ -1601,11 +1453,7 @@ impl Inner {
             let id = str_field(sr, "id").ok_or_else(|| internal("send response without id"))?;
             let access_id = str_field(sr, "accessId")
                 .ok_or_else(|| internal("send response without access id"))?;
-            let file = if sr["file"].is_object() {
-                &sr["file"]
-            } else {
-                &sr["File"]
-            };
+            let file = if sr["file"].is_object() { &sr["file"] } else { &sr["File"] };
             let file_id = str_field(file, "id");
             let ft = resp["fileUploadType"]
                 .as_i64()
@@ -1615,8 +1463,7 @@ impl Inner {
                 (0, Some(fid)) if is_path_id(&id) && is_path_id(&fid) => {
                     let name = built.body["file"]["fileName"].as_str().unwrap_or_default();
                     let data = built.file_data.as_deref().unwrap_or_default();
-                    self.upload_multipart(&format!("/sends/{id}/file/{fid}"), name, data)
-                        .await
+                    self.upload_multipart(&format!("/sends/{id}/file/{fid}"), name, data).await
                 }
                 _ => Err(BackendError::Unsupported),
             };
@@ -1626,9 +1473,7 @@ impl Inner {
             }
             (id, access_id)
         } else {
-            let text = self
-                .api_ok(Method::POST, "/sends", Some(&built.body))
-                .await?;
+            let text = self.api_ok(Method::POST, "/sends", Some(&built.body)).await?;
             let resp: Value = serde_json::from_str(&text).map_err(internal)?;
             (
                 str_field(&resp, "id").ok_or_else(|| internal("send response without id"))?,
@@ -1637,11 +1482,7 @@ impl Inner {
             )
         };
         let url = crate::send::access_url(self.http.base(), &access_id, &built.key);
-        Ok(CreatedSend {
-            id,
-            access_id,
-            url: SecretString::from(url),
-        })
+        Ok(CreatedSend { id, access_id, url: SecretString::from(url) })
     }
 
     async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
@@ -1650,11 +1491,7 @@ impl Inner {
         let list = v["data"].as_array().or_else(|| v["Data"].as_array());
         let get = |o: &Value, k: &str| -> Value {
             let alt = k[..1].to_uppercase() + &k[1..];
-            if o[k].is_null() {
-                o[alt.as_str()].clone()
-            } else {
-                o[k].clone()
-            }
+            if o[k].is_null() { o[alt.as_str()].clone() } else { o[k].clone() }
         };
         let date = |o: &Value, k: &str| {
             get(o, k)
@@ -1683,9 +1520,7 @@ impl Inner {
         if !is_path_id(id) {
             return Err(BackendError::NotFound);
         }
-        let (st, text) = self
-            .api(Method::DELETE, &format!("/sends/{id}"), None)
-            .await?;
+        let (st, text) = self.api(Method::DELETE, &format!("/sends/{id}"), None).await?;
         if st == 404 || (200..300).contains(&st) {
             Ok(())
         } else {
@@ -1695,19 +1530,12 @@ impl Inner {
 
     /// Fresh `GET /ciphers/{id}`, decrypted. Returns the raw JSON and the view.
     async fn fetch_view(&self, sdk: &Client, id: Uuid) -> Result<(Value, CipherView)> {
-        let text = self
-            .api_ok(Method::GET, &format!("/ciphers/{id}"), None)
-            .await?;
+        let text = self.api_ok(Method::GET, &format!("/ciphers/{id}"), None).await?;
         let raw: Value = serde_json::from_str(&text).map_err(internal)?;
         let model: CipherDetailsResponseModel =
             serde_json::from_value(raw.clone()).map_err(internal)?;
         let cipher = Cipher::try_from(model).map_err(internal)?;
-        let view = sdk
-            .vault()
-            .ciphers()
-            .decrypt(cipher)
-            .await
-            .map_err(internal)?;
+        let view = sdk.vault().ciphers().decrypt(cipher).await.map_err(internal)?;
         Ok((raw, view))
     }
 
@@ -1748,12 +1576,7 @@ impl Inner {
         rev: Option<Value>,
         wrap: impl Fn(Value) -> Value,
     ) -> Result<String> {
-        let ctx = sdk
-            .vault()
-            .ciphers()
-            .encrypt(view)
-            .await
-            .map_err(internal)?;
+        let ctx = sdk.vault().ciphers().encrypt(view).await.map_err(internal)?;
         let req: CipherRequestModel = ctx.into();
         let mut body = serde_json::to_value(&req).map_err(internal)?;
         if let Some(r) = rev {
@@ -1837,15 +1660,9 @@ impl Inner {
         let net = |e: tokio_tungstenite::tungstenite::Error| {
             BackendError::Network(format!("websocket: {e}"))
         };
-        ws.send(Message::text(watch::HANDSHAKE))
-            .await
-            .map_err(net)?;
+        ws.send(Message::text(watch::HANDSHAKE)).await.map_err(net)?;
         *connected = true;
-        let failures = self
-            .sync_state
-            .lock()
-            .map(|s| s.hub_failures)
-            .unwrap_or_default();
+        let failures = self.sync_state.lock().map(|s| s.hub_failures).unwrap_or_default();
         if failures > 0 {
             tracing::info!(account = %self.account, "notification hub connected again after {failures} failures");
         } else {
@@ -1901,9 +1718,7 @@ impl Inner {
 #[async_trait]
 impl SyncOps for Inner {
     async fn revision(&self) -> Result<i64> {
-        self.revision_date()
-            .await
-            .inspect_err(|e| self.note_error(e, SyncOrigin::RevisionCheck))
+        self.revision_date().await.inspect_err(|e| self.note_error(e, SyncOrigin::RevisionCheck))
     }
     async fn full_sync(&self) -> Result<()> {
         self.resync().await
@@ -1925,11 +1740,7 @@ impl SyncOps for Inner {
 /// The encrypted organization keys of a sync answer (`profile.organizations[].id/key`).
 fn org_keys_of(sync: &Value) -> serde_json::Map<String, Value> {
     let mut keys = serde_json::Map::new();
-    for o in sync["profile"]["organizations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
+    for o in sync["profile"]["organizations"].as_array().into_iter().flatten() {
         if let (Some(id), Some(k)) = (o["id"].as_str(), o["key"].as_str()) {
             keys.insert(id.into(), k.into());
         }
@@ -2027,11 +1838,7 @@ fn after_watch(res: &WatchResult) -> AfterWatch {
 /// server behind them restarts.
 fn failure_delay(failures: u32, not_found: bool) -> (Duration, bool) {
     let d = hub_retry_delay(failures);
-    if not_found && d >= HUB_RETRY_MAX {
-        (NO_HUB_RETRY, true)
-    } else {
-        (d, false)
-    }
+    if not_found && d >= HUB_RETRY_MAX { (NO_HUB_RETRY, true) } else { (d, false) }
 }
 
 async fn watch_loop(inner: Arc<Inner>) {
@@ -2096,9 +1903,7 @@ async fn watch_loop(inner: Arc<Inner>) {
         inner.set_sync_state(|s| {
             s.notifications = NotificationsState::Reconnecting;
             s.notifications_reason = no_hub.then_some(NotificationsReason::NoHub);
-            s.next_retry = chrono::Duration::from_std(wait)
-                .ok()
-                .map(|w| chrono::Utc::now() + w);
+            s.next_retry = chrono::Duration::from_std(wait).ok().map(|w| chrono::Utc::now() + w);
         });
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
@@ -2290,8 +2095,7 @@ impl VaultBackend for SdkBackend {
         }
         let (sync, rev) = i.fetch_sync().await?;
         let sdk = i.new_sdk();
-        i.unlock_crypto(&sdk, &sync, UnlockKey::UserKey(key.clone()))
-            .await?;
+        i.unlock_crypto(&sdk, &sync, UnlockKey::UserKey(key.clone())).await?;
         // A wrong key would only fail later at decryption: make sure the account really opens.
         i.rebuild_cache(&sdk, &sync, rev).await?;
         *i.sdk.write().map_err(|_| internal("poisoned"))? = Some(sdk);
@@ -2307,8 +2111,7 @@ impl VaultBackend for SdkBackend {
         i.sdk()?;
         let (sync, _) = i.fetch_sync().await?;
         let sdk = i.new_sdk();
-        i.unlock_crypto(&sdk, &sync, UnlockKey::Password(password.clone()))
-            .await
+        i.unlock_crypto(&sdk, &sync, UnlockKey::Password(password.clone())).await
     }
 
     async fn sync(&self) -> Result<()> {
@@ -2352,12 +2155,7 @@ impl VaultBackend for SdkBackend {
         self.inner.sdk()?;
         let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
         let mut v: Vec<ItemSummary> = c.items.values().map(ItemData::summary).collect();
-        v.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then(a.id.cmp(&b.id))
-        });
+        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
         Ok(v)
     }
 
@@ -2368,11 +2166,7 @@ impl VaultBackend for SdkBackend {
         }
         let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
         match &r.item {
-            ItemKey::Id(id) => c
-                .items
-                .get(id)
-                .map(ItemData::summary)
-                .ok_or(BackendError::NotFound),
+            ItemKey::Id(id) => c.items.get(id).map(ItemData::summary).ok_or(BackendError::NotFound),
             ItemKey::Name(n) => {
                 let in_scope: Vec<&ItemData> =
                     c.items.values().filter(|i| i.in_scope(&r.scope)).collect();
@@ -2439,11 +2233,7 @@ impl VaultBackend for SdkBackend {
         upserts: &[(String, String)],
         removes: &[String],
     ) -> Result<()> {
-        if upserts
-            .iter()
-            .map(|(n, _)| n)
-            .chain(removes)
-            .any(|n| !FieldSelector::is_agent_field(n))
+        if upserts.iter().map(|(n, _)| n).chain(removes).any(|n| !FieldSelector::is_agent_field(n))
         {
             return Err(BackendError::Forbidden);
         }
@@ -2456,9 +2246,8 @@ impl VaultBackend for SdkBackend {
                     changed |= fields.len() != before;
                 }
                 for (name, value) in upserts {
-                    if let Some(f) = fields
-                        .iter_mut()
-                        .find(|f| f.name.as_deref() == Some(name.as_str()))
+                    if let Some(f) =
+                        fields.iter_mut().find(|f| f.name.as_deref() == Some(name.as_str()))
                     {
                         if f.r#type == FieldType::Text && f.value.as_deref() == Some(value) {
                             continue;
@@ -2485,11 +2274,7 @@ impl VaultBackend for SdkBackend {
             .mutate_agent_fields(item_id, name, |fields| {
                 let before = fields.len();
                 fields.retain(|f| f.name.as_deref() != Some(name));
-                if fields.len() == before {
-                    Err(BackendError::NotFound)
-                } else {
-                    Ok(true)
-                }
+                if fields.len() == before { Err(BackendError::NotFound) } else { Ok(true) }
             })
             .await
     }
@@ -2499,12 +2284,7 @@ impl VaultBackend for SdkBackend {
     }
 
     async fn sync_info(&self) -> SyncInfo {
-        let mut info = self
-            .inner
-            .sync_state
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default();
+        let mut info = self.inner.sync_state.lock().map(|s| s.clone()).unwrap_or_default();
         info.mode = match info.notifications {
             NotificationsState::Connected => SyncMode::Live,
             NotificationsState::Reconnecting => SyncMode::Polling,
@@ -2539,12 +2319,7 @@ impl VaultBackend for SdkBackend {
         self.inner.sdk()?;
         let c = self.inner.cache.read().map_err(|_| internal("poisoned"))?;
         let mut v: Vec<sesa_backend::ItemMeta> = c.items.values().map(ItemData::meta).collect();
-        v.sort_by(|a, b| {
-            a.name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then(a.id.cmp(&b.id))
-        });
+        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
         Ok(v)
     }
 
@@ -2555,10 +2330,7 @@ impl VaultBackend for SdkBackend {
             .ctx
             .folders
             .iter()
-            .map(|(id, name)| FolderInfo {
-                id: *id,
-                name: name.clone(),
-            })
+            .map(|(id, name)| FolderInfo { id: *id, name: name.clone() })
             .collect();
         v.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.cmp(&b.id)));
         Ok(v)
@@ -2580,10 +2352,7 @@ impl VaultBackend for SdkBackend {
             })
             .map_err(internal)?;
         let body = serde_json::json!({ "name": enc.name.to_string() });
-        let text = self
-            .inner
-            .api_ok(Method::POST, "/folders", Some(&body))
-            .await?;
+        let text = self.inner.api_ok(Method::POST, "/folders", Some(&body)).await?;
         let v: Value = serde_json::from_str(&text).map_err(internal)?;
         let id = v["id"]
             .as_str()
@@ -2596,10 +2365,7 @@ impl VaultBackend for SdkBackend {
             .ctx
             .folders
             .insert(id, name.to_owned());
-        Ok(FolderInfo {
-            id,
-            name: name.to_owned(),
-        })
+        Ok(FolderInfo { id, name: name.to_owned() })
     }
 
     async fn list_orgs(&self) -> Result<Vec<OrgInfo>> {
@@ -2649,9 +2415,7 @@ impl VaultBackend for SdkBackend {
                 "type": 0,
             }))
             .map_err(|e| internal(format!("collection view: {e}")))?;
-        let enc = CollectionsClient::from_client(&sdk)
-            .encrypt(view)
-            .map_err(internal)?;
+        let enc = CollectionsClient::from_client(&sdk).encrypt(view).map_err(internal)?;
         // Owners and admins can use every collection; a manager is assigned to the new
         // collection by the server (`post_organization_collections`), so the creator can place
         // items into it right away.
@@ -2663,39 +2427,18 @@ impl VaultBackend for SdkBackend {
         });
         let text = self
             .inner
-            .api_ok(
-                Method::POST,
-                &format!("/organizations/{org}/collections"),
-                Some(&body),
-            )
+            .api_ok(Method::POST, &format!("/organizations/{org}/collections"), Some(&body))
             .await?;
         let v: Value = serde_json::from_str(&text).map_err(internal)?;
         let id = v["id"]
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
             .ok_or_else(|| internal("collection response without id"))?;
-        self.inner
-            .cache
-            .write()
-            .map_err(|_| internal("poisoned"))?
-            .ctx
-            .collections
-            .insert(
-                id,
-                CollInfo {
-                    name: name.clone(),
-                    org_id: Some(org),
-                    read_only: false,
-                    reason: None,
-                },
-            );
-        Ok(CollectionInfo {
+        self.inner.cache.write().map_err(|_| internal("poisoned"))?.ctx.collections.insert(
             id,
-            org_id: org,
-            name,
-            writable: true,
-            reason: None,
-        })
+            CollInfo { name: name.clone(), org_id: Some(org), read_only: false, reason: None },
+        );
+        Ok(CollectionInfo { id, org_id: org, name, writable: true, reason: None })
     }
 
     async fn item_policy(&self, id: Uuid) -> Result<Option<String>> {
@@ -2733,12 +2476,7 @@ impl VaultBackend for SdkBackend {
         let json = crate::model::new_view_json(&item)?;
         let view: CipherView =
             serde_json::from_value(json).map_err(|e| internal(format!("new item view: {e}")))?;
-        let ctx = sdk
-            .vault()
-            .ciphers()
-            .encrypt(view)
-            .await
-            .map_err(internal)?;
+        let ctx = sdk.vault().ciphers().encrypt(view).await.map_err(internal)?;
         let req: CipherRequestModel = ctx.into();
         let body = serde_json::to_value(&req).map_err(internal)?;
         let text = i.api_ok(Method::POST, "/ciphers", Some(&body)).await?;
@@ -2757,9 +2495,7 @@ impl VaultBackend for SdkBackend {
             sesa_core::secret::validate_custom_name(&f.name)
                 .map_err(|_| BackendError::Forbidden)?;
         }
-        self.inner
-            .mutate_cipher(id, false, |view| crate::model::apply_update(view, &edit))
-            .await
+        self.inner.mutate_cipher(id, false, |view| crate::model::apply_update(view, &edit)).await
     }
 
     async fn write_secret_field(
@@ -2785,15 +2521,10 @@ impl VaultBackend for SdkBackend {
         id: Uuid,
         fields: Vec<(String, Option<SecretString>)>,
     ) -> Result<()> {
-        if fields
-            .iter()
-            .any(|(n, _)| sesa_core::secret::is_reserved_field_name(n))
-        {
+        if fields.iter().any(|(n, _)| sesa_core::secret::is_reserved_field_name(n)) {
             return Err(BackendError::Forbidden);
         }
-        self.inner
-            .mutate_cipher(id, false, |view| apply_field_changes(view, &fields))
-            .await
+        self.inner.mutate_cipher(id, false, |view| apply_field_changes(view, &fields)).await
     }
 
     async fn merge_secret_fields(
@@ -2821,11 +2552,9 @@ impl VaultBackend for SdkBackend {
         let name = Inner::meta_name(name)?;
         self.inner
             .mutate_fields(id, |fields| {
-                let pos = fields.iter().position(|f| {
-                    f.name
-                        .as_deref()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                });
+                let pos = fields
+                    .iter()
+                    .position(|f| f.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(name)));
                 match (pos, value) {
                     (Some(p), Some(v)) => {
                         let f = &mut fields[p];
@@ -2858,13 +2587,7 @@ impl VaultBackend for SdkBackend {
     async fn move_item(&self, id: Uuid, to: MoveItem) -> Result<()> {
         let i = &self.inner;
         let sdk = i.sdk()?;
-        i.with_item(id, |it| {
-            if it.writable {
-                Ok(())
-            } else {
-                Err(BackendError::Forbidden)
-            }
-        })?;
+        i.with_item(id, |it| if it.writable { Ok(()) } else { Err(BackendError::Forbidden) })?;
         if let Some(org) = to.org {
             if to.collections.is_empty() {
                 return Err(BackendError::Internal(
@@ -2912,8 +2635,7 @@ impl VaultBackend for SdkBackend {
             let current = i.with_item(id, |it| Ok(it.folder_id))?;
             if current != folder {
                 let body = serde_json::json!({ "folderId": folder, "favorite": false });
-                i.api_ok(Method::PUT, &format!("/ciphers/{id}/partial"), Some(&body))
-                    .await?;
+                i.api_ok(Method::PUT, &format!("/ciphers/{id}/partial"), Some(&body)).await?;
                 let ev = i.refresh_cipher(id).await?;
                 i.emit(ev);
             }
@@ -2926,12 +2648,7 @@ impl VaultBackend for SdkBackend {
         let raw = self.inner.with_item(id, |i| Ok(i.raw.clone()))?;
         let model: CipherDetailsResponseModel = serde_json::from_value(raw).map_err(internal)?;
         let cipher = Cipher::try_from(model).map_err(internal)?;
-        let view = sdk
-            .vault()
-            .ciphers()
-            .decrypt(cipher)
-            .await
-            .map_err(internal)?;
+        let view = sdk.vault().ciphers().decrypt(cipher).await.map_err(internal)?;
         Ok(crate::model::proposal_of(&view))
     }
 
@@ -2962,16 +2679,9 @@ impl VaultBackend for SdkBackend {
 
     async fn delete_item_permanent(&self, id: Uuid) -> Result<()> {
         let i = &self.inner;
-        i.with_item(id, |it| {
-            if it.writable {
-                Ok(())
-            } else {
-                Err(BackendError::Forbidden)
-            }
-        })?;
+        i.with_item(id, |it| if it.writable { Ok(()) } else { Err(BackendError::Forbidden) })?;
         // DELETE /ciphers/{id} removes permanently; the trash is PUT /ciphers/{id}/delete.
-        i.api_ok(Method::DELETE, &format!("/ciphers/{id}"), None)
-            .await?;
+        i.api_ok(Method::DELETE, &format!("/ciphers/{id}"), None).await?;
         i.remove_item(id);
         i.emit(BackendEvent::ItemDeleted(id));
         Ok(())
@@ -3024,10 +2734,7 @@ mod tests {
         }});
         for p in [old, new] {
             let s = account_state(&p).unwrap();
-            assert!(
-                matches!(s, WrappedAccountCryptographicState::V1 { .. }),
-                "{p}"
-            );
+            assert!(matches!(s, WrappedAccountCryptographicState::V1 { .. }), "{p}");
         }
         assert!(account_state(&serde_json::json!({})).is_err());
         // A V2 signature next to a V1 key hints at a downgrade by the server.
@@ -3076,10 +2783,7 @@ mod tests {
             "manage": true,
         });
         let m: CollectionDetailsResponseModel = serde_json::from_value(c.clone()).unwrap();
-        assert!(
-            Collection::try_from(m).is_err(),
-            "the SDK rejects a missing type"
-        );
+        assert!(Collection::try_from(m).is_err(), "the SDK rejects a missing type");
         complete_collection_json(&mut c);
         let m: CollectionDetailsResponseModel = serde_json::from_value(c.clone()).unwrap();
         assert!(Collection::try_from(m).is_ok());
@@ -3143,11 +2847,7 @@ mod tests {
     }
 
     fn count(seen: &Arc<StdMutex<Vec<String>>>, prefix: &str) -> usize {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|p| p.starts_with(prefix))
-            .count()
+        seen.lock().unwrap().iter().filter(|p| p.starts_with(prefix)).count()
     }
 
     const ID: &str = "00000000-0000-0000-0000-000000000042";
@@ -3155,11 +2855,7 @@ mod tests {
     #[tokio::test]
     async fn revision_date_is_read_and_recorded() {
         let (url, seen) = serve(|p| {
-            if p.ends_with("/accounts/revision-date") {
-                (200, "1700000000123")
-            } else {
-                (404, "")
-            }
+            if p.ends_with("/accounts/revision-date") { (200, "1700000000123") } else { (404, "") }
         })
         .await;
         let b = backend(&url).await;
@@ -3277,9 +2973,7 @@ mod tests {
     const TOKENS: &str = r#"{"access_token":"dummy-access","refresh_token":"dummy-refresh-2","expires_in":3600,"TwoFactorToken":"dummy-remember"}"#;
 
     fn form(body: &str) -> HashMap<String, String> {
-        url::form_urlencoded::parse(body.as_bytes())
-            .into_owned()
-            .collect()
+        url::form_urlencoded::parse(body.as_bytes()).into_owned().collect()
     }
 
     fn with_store(url: &str, dir: &Path, store: Arc<dyn SecretStore>, extra: &str) -> SdkBackend {
@@ -3338,10 +3032,7 @@ mod tests {
         assert_eq!(second["two_factor_token"], "123456");
         assert_eq!(second["two_factor_provider"], "0");
         assert_eq!(second["two_factor_remember"], "1");
-        assert_eq!(
-            store.get("remember-token:t:a").unwrap().as_deref(),
-            Some("dummy-remember")
-        );
+        assert_eq!(store.get("remember-token:t:a").unwrap().as_deref(), Some("dummy-remember"));
     }
 
     #[tokio::test]
@@ -3366,20 +3057,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
         store.set("remember-token:t:a", "dummy-old").unwrap();
-        let b = with_store(
-            &url,
-            dir.path(),
-            store.clone(),
-            "remember_two_factor = false\n",
-        );
+        let b = with_store(&url, dir.path(), store.clone(), "remember_two_factor = false\n");
         b.inner.sso_login(&SsoUi::default()).await.unwrap();
         let bodies = seen.lock().unwrap().clone();
         assert!(!form(&bodies[0]).contains_key("two_factor_token"));
         assert!(!form(&bodies[1]).contains_key("two_factor_remember"));
-        assert_eq!(
-            store.get("remember-token:t:a").unwrap().as_deref(),
-            Some("dummy-old")
-        );
+        assert_eq!(store.get("remember-token:t:a").unwrap().as_deref(), Some("dummy-old"));
     }
 
     const KEY: &str = "restart-refresh-token:t:a";
@@ -3409,10 +3092,7 @@ mod tests {
         assert!(new.resume_kept_session(true).await.unwrap());
         assert_eq!(new.status().await, BackendStatus::Locked);
         assert!(store.get(KEY).unwrap().is_none(), "read once");
-        assert_eq!(
-            form(&seen.lock().unwrap()[0])["refresh_token"],
-            "dummy-refresh"
-        );
+        assert_eq!(form(&seen.lock().unwrap()[0])["refresh_token"], "dummy-refresh");
         // nothing left for another start
         let third = with_store(&url, dir.path(), store, "");
         assert!(!third.resume_kept_session(true).await.unwrap());
@@ -3452,15 +3132,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = "http://127.0.0.1:9";
         let b = with_store(url, dir.path(), Arc::new(crate::device::NoStore), "");
-        assert!(
-            !b.keep_session_for_restart(TTL).await.unwrap(),
-            "signed out"
-        );
+        assert!(!b.keep_session_for_restart(TTL).await.unwrap(), "signed out");
         signed_in(&b).await;
-        assert!(
-            !b.keep_session_for_restart(TTL).await.unwrap(),
-            "no keyring"
-        );
+        assert!(!b.keep_session_for_restart(TTL).await.unwrap(), "no keyring");
         assert!(!b.inner.device.lock().await.restart_pending());
         let file = std::fs::read_to_string(dir.path().join("devices/a.json")).unwrap();
         assert!(!file.contains("dummy-refresh"), "never a file fallback");
@@ -3494,11 +3168,7 @@ mod tests {
             BackendError::Internal("x".into()),
         ] {
             let r = failed(e);
-            assert_eq!(
-                after_watch(&r),
-                AfterWatch::Retry { not_found: false },
-                "{r:?}"
-            );
+            assert_eq!(after_watch(&r), AfterWatch::Retry { not_found: false }, "{r:?}");
         }
     }
 
@@ -3544,10 +3214,7 @@ mod tests {
         // Signing out ends the watcher at the next attempt.
         *b.inner.tokens.lock().await = None;
         b.inner.reconnect.notify_one();
-        tokio::time::timeout(Duration::from_secs(10), h)
-            .await
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), h).await.unwrap().unwrap();
         let s = state();
         assert_eq!(s.notifications, NotificationsState::Off);
         assert_eq!((s.next_retry, s.notifications_reason), (None, None));
@@ -3558,9 +3225,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
         let b = with_store("http://127.0.0.1:9", dir.path(), store, "");
-        assert!(matches!(
-            b.reconnect_notifications().await,
-            Err(BackendError::NotUnlocked)
-        ));
+        assert!(matches!(b.reconnect_notifications().await, Err(BackendError::NotUnlocked)));
     }
 }

@@ -38,10 +38,7 @@ impl std::fmt::Debug for SigningKey {
 
 impl SigningKey {
     pub fn new(id: impl Into<String>, key: [u8; KEY_LEN]) -> Self {
-        Self {
-            id: id.into(),
-            key: Zeroizing::new(key),
-        }
+        Self { id: id.into(), key: Zeroizing::new(key) }
     }
 
     /// A fresh random key with a random 16 hex digit id.
@@ -84,10 +81,7 @@ pub struct AccountKeys {
 
 impl AccountKeys {
     pub fn find(&self, key_id: &str) -> Option<&SigningKey> {
-        self.current
-            .iter()
-            .chain(self.others.iter())
-            .find(|k| k.id == key_id)
+        self.current.iter().chain(self.others.iter()).find(|k| k.id == key_id)
     }
 }
 
@@ -152,11 +146,7 @@ pub fn agent_digest(column_token_hash: &str, agent_json: Option<&str>) -> String
         }
     }
     let mut h = Sha256::new();
-    for part in [
-        "sesa-agent-v2".to_owned(),
-        column_token_hash.to_owned(),
-        canonical_json(&v),
-    ] {
+    for part in ["sesa-agent-v2".to_owned(), column_token_hash.to_owned(), canonical_json(&v)] {
         h.update((part.len() as u64).to_be_bytes());
         h.update(part.as_bytes());
     }
@@ -285,11 +275,7 @@ pub fn verify(
     let key = keys.find(key_id).ok_or(Invalid::UnknownKey)?;
     let msg = message(key_id, row, data_json).ok_or(Invalid::Unreadable)?;
     let want = hex(&key.mac(&msg));
-    if want.as_bytes().ct_eq(mac.as_bytes()).into() {
-        Ok(())
-    } else {
-        Err(Invalid::BadMac)
-    }
+    if want.as_bytes().ct_eq(mac.as_bytes()).into() { Ok(()) } else { Err(Invalid::BadMac) }
 }
 
 #[cfg(test)]
@@ -346,10 +332,7 @@ mod tests {
     }
 
     fn keys() -> AccountKeys {
-        AccountKeys {
-            current: Some(key()),
-            others: vec![],
-        }
+        AccountKeys { current: Some(key()), others: vec![] }
     }
 
     #[test]
@@ -366,54 +349,27 @@ mod tests {
         // columns changed
         for r in [
             RowFields { id: "g2", ..row() },
-            RowFields {
-                account: "other",
-                ..row()
-            },
-            RowFields {
-                agent_id: "x",
-                ..row()
-            },
-            RowFields {
-                item_id: "x",
-                ..row()
-            },
-            RowFields {
-                status: "revoked",
-                ..row()
-            },
-            RowFields {
-                sig_account: "other",
-                ..row()
-            },
-            RowFields {
-                agent_digest: "other",
-                ..row()
-            },
+            RowFields { account: "other", ..row() },
+            RowFields { agent_id: "x", ..row() },
+            RowFields { item_id: "x", ..row() },
+            RowFields { status: "revoked", ..row() },
+            RowFields { sig_account: "other", ..row() },
+            RowFields { agent_digest: "other", ..row() },
         ] {
-            assert_eq!(
-                verify(&keys(), &r, DATA, Some(&mac), Some(&k.id)),
-                Err(Invalid::BadMac)
-            );
+            assert_eq!(verify(&keys(), &r, DATA, Some(&mac), Some(&k.id)), Err(Invalid::BadMac));
         }
         // key id swapped / unsigned
         assert_eq!(
             verify(&keys(), &row(), DATA, Some(&mac), Some("deadbeef")),
             Err(Invalid::UnknownKey)
         );
-        assert_eq!(
-            verify(&keys(), &row(), DATA, None, None),
-            Err(Invalid::Unsigned)
-        );
+        assert_eq!(verify(&keys(), &row(), DATA, None, None), Err(Invalid::Unsigned));
         // another key with the same id
         let other = AccountKeys {
             current: Some(SigningKey::new(k.id.clone(), [8u8; KEY_LEN])),
             others: vec![],
         };
-        assert_eq!(
-            verify(&other, &row(), DATA, Some(&mac), Some(&k.id)),
-            Err(Invalid::BadMac)
-        );
+        assert_eq!(verify(&other, &row(), DATA, Some(&mac), Some(&k.id)), Err(Invalid::BadMac));
     }
 
     const AGENT: &str = r#"{"id":"a1","display_name":"n","token_hash":"aa","lease_expires_at":"x","created_at":"c","bindings":{"a":1},"auth":{"kind":"ed25519","public_key":"K1"},"project":"/p","scope":{},"relay":null,"remote_trust":null}"#;
@@ -451,18 +407,11 @@ mod tests {
             ("\"created_at\":\"c\"", "\"created_at\":\"d\""),
             ("\"id\":\"a1\"", "\"id\":\"a2\""),
         ] {
-            assert_ne!(
-                d,
-                agent_digest("aa", Some(&AGENT.replace(from, to))),
-                "{from}"
-            );
+            assert_ne!(d, agent_digest("aa", Some(&AGENT.replace(from, to))), "{from}");
         }
         assert_ne!(
             d,
-            agent_digest(
-                "aa",
-                Some(&AGENT.replace("\"relay\":null", "\"relay\":null,\"x\":1"))
-            )
+            agent_digest("aa", Some(&AGENT.replace("\"relay\":null", "\"relay\":null,\"x\":1")))
         );
         assert_ne!(d, agent_digest("aa", None));
     }

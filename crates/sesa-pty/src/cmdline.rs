@@ -76,10 +76,7 @@ pub fn is_batch_file(path: &str) -> bool {
 /// be neutralised inside quotes is refused.
 pub fn batch_command_line(script: &str, args: &[String]) -> Result<String, &'static str> {
     let mut out = String::from("cmd.exe /d /v:off /s /c \"");
-    for (i, word) in std::iter::once(script)
-        .chain(args.iter().map(String::as_str))
-        .enumerate()
-    {
+    for (i, word) in std::iter::once(script).chain(args.iter().map(String::as_str)).enumerate() {
         if word.contains(['"', '%', '\r', '\n', '\0']) {
             return Err("arguments of a batch file cannot contain quotes, `%` or line breaks");
         }
@@ -217,10 +214,7 @@ mod tests {
     fn environment_is_case_insensitive_and_sorted() {
         let base =
             [("Path", "p"), ("b", "1"), ("Token", "t")].map(|(k, v)| (k.to_owned(), v.to_owned()));
-        let set = [
-            ("PATH".to_owned(), "q".to_owned()),
-            ("A".to_owned(), "2".to_owned()),
-        ];
+        let set = [("PATH".to_owned(), "q".to_owned()), ("A".to_owned(), "2".to_owned())];
         let got = merge_env(base, &set, &argv(&["TOKEN"])).unwrap();
         let names: Vec<_> = got.iter().map(|(k, v)| format!("{k}={v}")).collect();
         assert_eq!(names, ["A=2", "b=1", "PATH=q"]);

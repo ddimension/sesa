@@ -34,10 +34,7 @@ impl Env {
         opts.pairing_min_interval = Duration::ZERO;
         opts.session_source = None;
         opts.quick_kdf = sesad::quick::KdfParams::light();
-        Self {
-            daemon: Daemon::start(opts).await.unwrap(),
-            dir,
-        }
+        Self { daemon: Daemon::start(opts).await.unwrap(), dir }
     }
 
     async fn out(&self, args: &[&str]) -> Output {
@@ -52,9 +49,7 @@ impl Env {
             .env("SESA_STATE_DIR", self.daemon.state_dir())
             .args(args)
             .stdin(Stdio::null());
-        tokio::task::spawn_blocking(move || c.output().unwrap())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
     }
 
     async fn write_and_reload(&self, text: &str) {
@@ -74,8 +69,7 @@ async fn pending_accept_and_reject() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     assert!(text(&o.stdout).contains("no configuration change"));
 
-    env.write_and_reload(&format!("{CONFIG}[policy]\nallow_reveal = true\n"))
-        .await;
+    env.write_and_reload(&format!("{CONFIG}[policy]\nallow_reveal = true\n")).await;
     let o = env.out(&["config", "pending"]).await;
     let out = text(&o.stdout);
     assert!(o.status.success(), "{}", text(&o.stderr));

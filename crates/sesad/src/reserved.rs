@@ -42,10 +42,7 @@ impl ReservedIds {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id);
     }
     pub fn contains(&self, id: &Uuid) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(id)
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).contains(id)
     }
 }
 
@@ -61,11 +58,7 @@ impl Guarded {
     }
 
     fn check(&self, id: Uuid) -> Result<()> {
-        if self.ids.contains(&id) {
-            Err(BackendError::NotFound)
-        } else {
-            Ok(())
-        }
+        if self.ids.contains(&id) { Err(BackendError::NotFound) } else { Ok(()) }
     }
 }
 
@@ -150,9 +143,7 @@ impl VaultBackend for Guarded {
         removes: &[String],
     ) -> Result<()> {
         self.check(item_id)?;
-        self.inner
-            .write_agent_fields(item_id, upserts, removes)
-            .await
+        self.inner.write_agent_fields(item_id, upserts, removes).await
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent> {
         self.inner.subscribe()
@@ -290,13 +281,7 @@ mod tests {
     async fn the_approver_key_item_is_invisible_to_every_agent_path() {
         let (_b, g, sid, oid) = setup();
         // listings: item list, search scope metadata, meta items
-        let names: Vec<_> = g
-            .list_items()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|i| i.name)
-            .collect();
+        let names: Vec<_> = g.list_items().await.unwrap().into_iter().map(|i| i.name).collect();
         assert!(names.contains(&"my deploy key".to_owned()));
         assert!(!names.iter().any(|n| n.starts_with(APPROVER_ITEM_PREFIX)));
         let meta = g.list_item_meta().await;
@@ -310,24 +295,12 @@ mod tests {
             scope: VaultScope::Personal,
             item: ItemKey::Name("sesa hub approver (desk-1)".into()),
         };
-        let by_id = ItemRef {
-            item: ItemKey::Id(sid),
-            ..by_name.clone()
-        };
-        assert!(matches!(
-            g.resolve(&by_id).await,
-            Err(BackendError::NotFound)
-        ));
-        assert!(matches!(
-            g.resolve(&by_name).await,
-            Err(BackendError::NotFound)
-        ));
+        let by_id = ItemRef { item: ItemKey::Id(sid), ..by_name.clone() };
+        assert!(matches!(g.resolve(&by_id).await, Err(BackendError::NotFound)));
+        assert!(matches!(g.resolve(&by_name).await, Err(BackendError::NotFound)));
         // direct id access after a listing: no reads, no writes, no delete
         let ssh = [FieldSelector::SshPrivateKey];
-        assert!(matches!(
-            g.read_fields(sid, &ssh).await,
-            Err(BackendError::NotFound)
-        ));
+        assert!(matches!(g.read_fields(sid, &ssh).await, Err(BackendError::NotFound)));
         assert!(matches!(
             g.read_fields(sid, &[FieldSelector::All]).await,
             Err(BackendError::NotFound)
@@ -351,10 +324,7 @@ mod tests {
             meta: Vec::new(),
             folder: None,
         };
-        assert!(matches!(
-            g.create_item(c).await,
-            Err(BackendError::Forbidden)
-        ));
+        assert!(matches!(g.create_item(c).await, Err(BackendError::Forbidden)));
     }
 
     #[tokio::test]
@@ -373,18 +343,9 @@ mod tests {
                 meta: Vec::new(),
                 folder: None,
             };
-            assert!(matches!(
-                g.create_item(c).await,
-                Err(BackendError::Forbidden)
-            ));
-            let edit = UpdateItem {
-                name: Some(name.to_owned()),
-                ..Default::default()
-            };
-            assert!(matches!(
-                g.update_item(oid, edit).await,
-                Err(BackendError::Forbidden)
-            ));
+            assert!(matches!(g.create_item(c).await, Err(BackendError::Forbidden)));
+            let edit = UpdateItem { name: Some(name.to_owned()), ..Default::default() };
+            assert!(matches!(g.update_item(oid, edit).await, Err(BackendError::Forbidden)));
         }
         assert_eq!(b.item_name(oid).as_deref(), Some("my deploy key"));
     }

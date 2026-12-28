@@ -89,9 +89,7 @@ pub enum Answer {
 pub async fn poll(http: &Http, id: Uuid, access_code: &SecretString) -> Result<Answer> {
     let url = http.api(&format!("/auth-requests/{id}/response"));
     let code = access_code.expose_secret().to_owned();
-    let resp = http
-        .send(|c| c.get(&url).query(&[("code", code.as_str())]))
-        .await?;
+    let resp = http.send(|c| c.get(&url).query(&[("code", code.as_str())])).await?;
     let st = resp.status().as_u16();
     let txt = resp.text().await.unwrap_or_default();
     if is_gone(st, &txt) {
@@ -142,10 +140,7 @@ pub fn fingerprint_of(email: &str, public_key_b64: &str) -> Result<String> {
 
 /// Parses the list returned by `GET /auth-requests` (also `/pending`).
 pub fn parse_pending(email: &str, v: &Value) -> Vec<PendingRequest> {
-    let arr = v
-        .get("data")
-        .and_then(Value::as_array)
-        .or_else(|| v.as_array());
+    let arr = v.get("data").and_then(Value::as_array).or_else(|| v.as_array());
     arr.into_iter()
         .flatten()
         .filter_map(|r| {
@@ -176,9 +171,7 @@ pub async fn wait(
         match poll(http, req.id, &req.access_code).await? {
             Answer::Approved(k) => return Ok(k),
             Answer::Denied => {
-                return Err(BackendError::Auth(
-                    "device login denied on the other device".into(),
-                ));
+                return Err(BackendError::Auth("device login denied on the other device".into()));
             }
             Answer::Gone => {
                 return Err(BackendError::Auth(
@@ -189,9 +182,7 @@ pub async fn wait(
             Answer::Pending => {}
         }
         if Instant::now() >= deadline {
-            return Err(BackendError::Auth(
-                "device login timed out (not approved in time)".into(),
-            ));
+            return Err(BackendError::Auth("device login timed out (not approved in time)".into()));
         }
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -218,26 +209,11 @@ mod tests {
                 "requestApproved": approved, "key": key, "responseDate": answered,
             }))
         };
-        assert!(matches!(
-            of(Value::Null, Value::Null, Value::Null),
-            Answer::Pending
-        ));
-        assert!(matches!(
-            of(json!(false), Value::Null, Value::Null),
-            Answer::Pending
-        ));
-        assert!(matches!(
-            of(json!(false), Value::Null, json!(date)),
-            Answer::Denied
-        ));
-        assert!(matches!(
-            of(json!(true), json!("4.key"), json!(date)),
-            Answer::Approved(_)
-        ));
-        assert!(matches!(
-            of(json!(true), Value::Null, json!(date)),
-            Answer::Pending
-        ));
+        assert!(matches!(of(Value::Null, Value::Null, Value::Null), Answer::Pending));
+        assert!(matches!(of(json!(false), Value::Null, Value::Null), Answer::Pending));
+        assert!(matches!(of(json!(false), Value::Null, json!(date)), Answer::Denied));
+        assert!(matches!(of(json!(true), json!("4.key"), json!(date)), Answer::Approved(_)));
+        assert!(matches!(of(json!(true), Value::Null, json!(date)), Answer::Pending));
     }
 
     /// Throwaway RSA public key (SPKI DER).

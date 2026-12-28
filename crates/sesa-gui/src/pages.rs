@@ -46,14 +46,9 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// Quotes a string for a POSIX shell (only when needed).
 pub fn sh_quote(s: &str) -> String {
-    let plain = !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
-    if plain {
-        s.to_owned()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
+    let plain =
+        !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
+    if plain { s.to_owned() } else { format!("'{}'", s.replace('\'', "'\\''")) }
 }
 
 /// Ready-to-use texts for a picked item and mapping (names and selectors only).
@@ -68,11 +63,7 @@ pub struct PickOutput {
 
 pub fn build_pick(item_ref: &str, entries: &[MapEntry], reason: &str) -> Res<PickOutput> {
     let map = logic::mapping_build(entries)?;
-    let reason = if reason.trim().is_empty() {
-        "TODO: why"
-    } else {
-        reason.trim()
-    };
+    let reason = if reason.trim().is_empty() { "TODO: why" } else { reason.trim() };
     let run = format!(
         "sesa run --item {} --map {} --reason {} -- <command>",
         sh_quote(item_ref),
@@ -80,12 +71,7 @@ pub fn build_pick(item_ref: &str, entries: &[MapEntry], reason: &str) -> Res<Pic
         sh_quote(reason)
     );
     let mcp = serde_json::json!({ "item": item_ref, "mapping": map, "reason": reason });
-    Ok(PickOutput {
-        item_ref: item_ref.to_owned(),
-        map,
-        run,
-        mcp,
-    })
+    Ok(PickOutput { item_ref: item_ref.to_owned(), map, run, mcp })
 }
 
 /// Full id-based reference of a listed item (needs the instance of its account).
@@ -109,10 +95,7 @@ pub async fn pick_output(
     source: Option<String>,
 ) -> Res<PickOutput> {
     let client = core.client_for(source.as_deref()).await?;
-    let items = client
-        .list_items(Some(account.clone()))
-        .await
-        .map_err(err)?;
+    let items = client.list_items(Some(account.clone())).await.map_err(err)?;
     let li = items
         .iter()
         .find(|li| li.item.id == item_id)
@@ -127,10 +110,7 @@ pub async fn pick_output(
 }
 
 fn config_dir(paths: &Resolved) -> PathBuf {
-    paths
-        .config_file
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    paths.config_file.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 #[derive(Debug, Serialize)]
@@ -181,16 +161,10 @@ pub fn profile_save(
     map: String,
     reason: Option<String>,
 ) -> Res<()> {
-    let reason = reason
-        .map(|r| r.trim().to_owned())
-        .filter(|r| !r.is_empty());
-    profile::save(
-        &config_dir(&core.paths),
-        &name,
-        &Profile { item, map, reason },
-    )
-    .map(|_| ())
-    .map_err(err)
+    let reason = reason.map(|r| r.trim().to_owned()).filter(|r| !r.is_empty());
+    profile::save(&config_dir(&core.paths), &name, &Profile { item, map, reason })
+        .map(|_| ())
+        .map_err(err)
 }
 
 #[tauri::command]
@@ -225,11 +199,7 @@ pub async fn agent_set_relay_trust(
 ) -> Res<()> {
     let trust = sesa_core::model::RelayTrust::parse(&trust)
         .ok_or_else(|| format!("unknown relay trust level `{trust}`"))?;
-    core.client_for(source.as_deref())
-        .await?
-        .set_relay_trust(agent_id, trust)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.set_relay_trust(agent_id, trust).await.map_err(err)
 }
 
 /// Sets (`personal` | `shared`) or clears (`inherit`) the trust override of an agent for requests
@@ -248,21 +218,13 @@ pub async fn agent_set_remote_trust(
                 .ok_or_else(|| format!("unknown remote trust level `{t}`"))?,
         ),
     };
-    core.client_for(source.as_deref())
-        .await?
-        .set_remote_trust(agent_id, trust)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.set_remote_trust(agent_id, trust).await.map_err(err)
 }
 
 /// Removes the agent; the daemon revokes its grants.
 #[tauri::command]
 pub async fn agent_remove(core: Ctx<'_>, agent_id: AgentId, source: Option<String>) -> Res<()> {
-    core.client_for(source.as_deref())
-        .await?
-        .remove_agent(agent_id)
-        .await
-        .map_err(err)
+    core.client_for(source.as_deref()).await?.remove_agent(agent_id).await.map_err(err)
 }
 
 // --- servers and accounts ---------------------------------------------------------------------
@@ -282,12 +244,7 @@ pub fn servers_view(path: &Path) -> ServersView {
         Ok(c) => (c.instances, c.accounts, None),
         Err(e) => (vec![], vec![], Some(e.to_string())),
     };
-    ServersView {
-        config_file: path.display().to_string(),
-        instances,
-        accounts,
-        error,
-    }
+    ServersView { config_file: path.display().to_string(), instances, accounts, error }
 }
 
 #[tauri::command]
@@ -304,10 +261,7 @@ pub struct ProbeView {
 #[tauri::command]
 pub async fn server_probe(url: String) -> ProbeView {
     let probe = conntest::probe(&url).await;
-    ProbeView {
-        suggested_id: conntest::suggest_id(&probe.url),
-        probe,
-    }
+    ProbeView { suggested_id: conntest::suggest_id(&probe.url), probe }
 }
 
 /// Applies `edit` to the config file, saves it (validated) and asks the daemon to reload.
@@ -353,10 +307,7 @@ pub async fn account_add(
     auth: Option<AuthMethod>,
     default: bool,
 ) -> Res<String> {
-    edit_config(&core, |cf| {
-        cf.add_account(&id, &instance, email.trim(), auth, default)
-    })
-    .await
+    edit_config(&core, |cf| cf.add_account(&id, &instance, email.trim(), auth, default)).await
 }
 
 /// Edits an account by replacing it (remove + add in one atomic save).
@@ -415,10 +366,7 @@ impl LoginEvent {
         }
     }
     fn failed(account: &str, message: String) -> Self {
-        Self {
-            message: Some(message),
-            ..Self::new(account, "failed")
-        }
+        Self { message: Some(message), ..Self::new(account, "failed") }
     }
 }
 
@@ -430,16 +378,10 @@ pub struct Logins {
 
 impl Logins {
     fn put(&self, session: Uuid, tx: oneshot::Sender<SecretValue>) {
-        self.waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(session, tx);
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner).insert(session, tx);
     }
     fn take(&self, session: Uuid) -> Option<oneshot::Sender<SecretValue>> {
-        self.waiters
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&session)
+        self.waiters.lock().unwrap_or_else(PoisonError::into_inner).remove(&session)
     }
     /// Hands the answer to the waiting login task.
     pub fn answer(&self, session: Uuid, value: SecretValue) -> Res<()> {
@@ -466,10 +408,7 @@ impl Drop for AbortOnDrop {
 /// carries the authorization code: it is not logged. A failure cancels the login.
 async fn relay_callback(c: sso_relay::Catcher, client: sesa_client::Client, session: Uuid) {
     let ok = match c.wait(sso_relay::TIMEOUT).await {
-        Ok(q) => client
-            .login_input(session, sso_relay::relay_input(&q))
-            .await
-            .is_ok(),
+        Ok(q) => client.login_input(session, sso_relay::relay_input(&q)).await.is_ok(),
         Err(_) => false,
     };
     if !ok {
@@ -505,10 +444,7 @@ pub async fn run_login(
                 );
                 Some("choose_method")
             }
-            LoginPromptKind::DeviceApproval {
-                fingerprint,
-                timeout_secs,
-            } => {
+            LoginPromptKind::DeviceApproval { fingerprint, timeout_secs } => {
                 // No input expected: the next prompt is `done` or `failed`. The session lets the
                 // dialog cancel the wait.
                 let mut ev = LoginEvent::new(&account, "device_approval");
@@ -626,10 +562,7 @@ pub async fn quick_unlock(
     {
         crate::os::allow_foreground(pid);
     }
-    client
-        .quick_unlock(account, pin.map(SecretValue::new))
-        .await
-        .map_err(err)
+    client.quick_unlock(account, pin.map(SecretValue::new)).await.map_err(err)
 }
 
 /// Enables/disables quick unlock, changes method or lifetime; a `pin` wraps the key now.
@@ -642,19 +575,9 @@ pub async fn set_quick_unlock(
     pin: Option<String>,
     lifetime_secs: Option<u64>,
 ) -> Res<()> {
-    let method = method
-        .as_deref()
-        .map(str::parse::<QuickMethod>)
-        .transpose()
-        .map_err(err)?;
+    let method = method.as_deref().map(str::parse::<QuickMethod>).transpose().map_err(err)?;
     core.client()?
-        .set_quick_unlock(
-            account,
-            enable,
-            method,
-            pin.map(SecretValue::new),
-            lifetime_secs,
-        )
+        .set_quick_unlock(account, enable, method, pin.map(SecretValue::new), lifetime_secs)
         .await
         .map_err(err)
 }
@@ -697,13 +620,9 @@ pub fn open_url(url: String) -> Res<()> {
 
 /// Location of the autostart entry: `$XDG_CONFIG_HOME` or `~/.config` + `autostart/sesa-gui.desktop`.
 pub fn autostart_path(xdg_config_home: Option<&str>, home: Option<&str>) -> Option<PathBuf> {
-    let base = xdg_config_home
-        .filter(|p| Path::new(p).is_absolute())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|h| Path::new(h).is_absolute())
-                .map(|h| Path::new(h).join(".config"))
-        })?;
+    let base = xdg_config_home.filter(|p| Path::new(p).is_absolute()).map(PathBuf::from).or_else(
+        || home.filter(|h| Path::new(h).is_absolute()).map(|h| Path::new(h).join(".config")),
+    )?;
     Some(base.join("autostart/sesa-gui.desktop"))
 }
 
@@ -712,10 +631,7 @@ pub fn autostart_entry(exe: &str) -> String {
     let quoted = if exe.contains([' ', '\t', '"', '\'', '\\', '$', '`']) {
         format!(
             "\"{}\"",
-            exe.replace('\\', "\\\\")
-                .replace('"', "\\\"")
-                .replace('$', "\\$")
-                .replace('`', "\\`")
+            exe.replace('\\', "\\\\").replace('"', "\\\"").replace('$', "\\$").replace('`', "\\`")
         )
     } else {
         exe.to_owned()
@@ -803,16 +719,12 @@ pub fn settings_schema() -> sesa_core::config_schema::Schema {
 #[tauri::command]
 pub async fn settings_get(core: Ctx<'_>, source: Option<String>) -> Res<SettingsSnapshot> {
     match crate::source::Source::parse(source.as_deref())? {
-        crate::source::Source::Local => Ok(ConfigFile::load(&core.paths.config_file)
-            .map_err(err)?
-            .get_settings()),
+        crate::source::Source::Local => {
+            Ok(ConfigFile::load(&core.paths.config_file).map_err(err)?.get_settings())
+        }
         crate::source::Source::Hub(h) => {
-            let view = core
-                .client_for(source.as_deref())
-                .await?
-                .settings_get()
-                .await
-                .map_err(err)?;
+            let view =
+                core.client_for(source.as_deref()).await?.settings_get().await.map_err(err)?;
             Ok(hub_settings_snapshot(&h, view))
         }
     }
@@ -889,35 +801,15 @@ pub async fn settings_apply(core: Ctx<'_>, changes: Vec<SettingChange>) -> Res<A
     let hash = match cf.apply_settings(&changes) {
         Ok(h) => h,
         Err(errors) => {
-            return Ok(ApplyOutcome {
-                errors,
-                hash: None,
-                note: None,
-                pending: None,
-            });
+            return Ok(ApplyOutcome { errors, hash: None, note: None, pending: None });
         }
     };
     let note = reload_daemon(&core.paths.socket).await;
-    let guarded_changed = changes
-        .iter()
-        .any(|c| sesa_core::config_guard::guard_key_of(&c.key).is_some());
-    let predicted = cf
-        .config()
-        .ok()
-        .and_then(|c| predict_held(&core.paths.state_dir, &c));
-    let pending = await_held(
-        &core,
-        &hash,
-        predicted.as_ref().map(Vec::len),
-        guarded_changed,
-    )
-    .await;
-    Ok(ApplyOutcome {
-        errors: Vec::new(),
-        hash: Some(hash),
-        note: Some(note),
-        pending,
-    })
+    let guarded_changed =
+        changes.iter().any(|c| sesa_core::config_guard::guard_key_of(&c.key).is_some());
+    let predicted = cf.config().ok().and_then(|c| predict_held(&core.paths.state_dir, &c));
+    let pending = await_held(&core, &hash, predicted.as_ref().map(Vec::len), guarded_changed).await;
+    Ok(ApplyOutcome { errors: Vec::new(), hash: Some(hash), note: Some(note), pending })
 }
 
 // --- settings export and import (ADR 0034) ----------------------------------------------------------
@@ -961,17 +853,13 @@ pub fn settings_export(core: Ctx, path: String, include_host_specific: bool) -> 
     #[cfg(windows)]
     let rest = rest.or_else(|| path.strip_prefix("~\\"));
     let path = match rest {
-        Some(rest) => crate::os::home_dir()
-            .map(|h| h.join(rest))
-            .ok_or("HOME is not set")?,
+        Some(rest) => crate::os::home_dir().map(|h| h.join(rest)).ok_or("HOME is not set")?,
         None => PathBuf::from(path),
     };
     let cf = ConfigFile::load(&core.paths.config_file).map_err(err)?;
     let data = sesa_client::settings_transfer::export_data(
         &cf,
-        sesa_client::settings_transfer::ExportOptions {
-            include_host_specific,
-        },
+        sesa_client::settings_transfer::ExportOptions { include_host_specific },
         env!("CARGO_PKG_VERSION"),
         chrono::Utc::now(),
         &sesa_client::settings_transfer::local_host_name(),
@@ -1047,13 +935,7 @@ pub async fn settings_import_apply(
             )
     });
     let pending = if plan.changed && daemon_running {
-        await_held(
-            &core,
-            &hash,
-            plan.held.as_ref().map(Vec::len),
-            guarded_changed,
-        )
-        .await
+        await_held(&core, &hash, plan.held.as_ref().map(Vec::len), guarded_changed).await
     } else {
         None
     };
@@ -1120,10 +1002,7 @@ mod tests {
     use super::*;
 
     fn e(t: &str, s: &str) -> MapEntry {
-        MapEntry {
-            target: t.into(),
-            selector: s.into(),
-        }
+        MapEntry { target: t.into(), selector: s.into() }
     }
 
     #[test]
@@ -1155,12 +1034,7 @@ mod tests {
         assert!(build_pick("x", &[e("A", "field:agent_x")], "r").is_err());
         assert!(build_pick("x", &[], "r").is_err());
         // Empty reason gets a placeholder.
-        assert!(
-            build_pick("x", &[e("A", "username")], " ")
-                .unwrap()
-                .run
-                .contains("TODO: why")
-        );
+        assert!(build_pick("x", &[e("A", "username")], " ").unwrap().run.contains("TODO: why"));
     }
 
     #[test]
@@ -1175,10 +1049,7 @@ mod tests {
         assert_eq!(profile::list(dir.path()), vec!["gh".to_owned()]);
         let v = profile_view("gh", profile::load(dir.path(), "gh").unwrap()).unwrap();
         assert_eq!(v.account.as_deref(), Some("alice"));
-        assert_eq!(
-            v.item_id.as_deref(),
-            Some("6f1d3a64-5f6c-4c1e-9d0e-3f4c0f3a9b11")
-        );
+        assert_eq!(v.item_id.as_deref(), Some("6f1d3a64-5f6c-4c1e-9d0e-3f4c0f3a9b11"));
         assert_eq!(v.entries, vec![e("GH", "password")]);
         profile::remove(dir.path(), "gh").unwrap();
         assert!(profile::list(dir.path()).is_empty());
@@ -1192,16 +1063,8 @@ mod tests {
         let v = servers_view(&f);
         assert!(v.error.is_none() && v.instances.is_empty());
         let mut cf = ConfigFile::load(&f).unwrap();
-        cf.add_instance("home", "https://vault.example", false)
-            .unwrap();
-        cf.add_account(
-            "alice",
-            "home",
-            "a@x.example",
-            Some(AuthMethod::Password),
-            true,
-        )
-        .unwrap();
+        cf.add_instance("home", "https://vault.example", false).unwrap();
+        cf.add_account("alice", "home", "a@x.example", Some(AuthMethod::Password), true).unwrap();
         cf.save().unwrap();
         let v = servers_view(&f);
         assert_eq!((v.instances.len(), v.accounts.len()), (1, 1));

@@ -165,17 +165,10 @@ curl -s -o /dev/null -w 'notoken=%{http_code}\n' "$VAULT_ADDR/v1/sesa/data/home/
             break pending;
         }
     };
-    let PendingKind::Access { helper, .. } = &pending.kind else {
-        unreachable!()
-    };
+    let PendingKind::Access { helper, .. } = &pending.kind else { unreachable!() };
     let chain = &helper.as_ref().unwrap().process_chain;
     // the daemon sees the `sesa run` process (Unix peer credentials), not an anonymous TCP peer
-    assert!(
-        !chain
-            .iter()
-            .any(|c| c.contains("process unknown") || c.contains("tcp")),
-        "{chain:?}"
-    );
+    assert!(!chain.iter().any(|c| c.contains("process unknown") || c.contains("tcp")), "{chain:?}");
     assert!(chain.iter().any(|c| c.contains("sesa")), "{chain:?}");
     let mut d = DecideParams::deny(pending.id);
     d.approve = true;
@@ -191,12 +184,8 @@ curl -s -o /dev/null -w 'notoken=%{http_code}\n' "$VAULT_ADDR/v1/sesa/data/home/
     assert!(!o.contains(PW) && !text(&out.stderr).contains(PW));
 
     // the bridge is gone with the child
-    let port: u16 = o
-        .lines()
-        .find_map(|l| l.strip_prefix("addr=http://127.0.0.1:"))
-        .unwrap()
-        .parse()
-        .unwrap();
+    let port: u16 =
+        o.lines().find_map(|l| l.strip_prefix("addr=http://127.0.0.1:")).unwrap().parse().unwrap();
     let r = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::TcpStream::connect(("127.0.0.1", port)),
@@ -211,21 +200,12 @@ async fn vault_tcp_without_the_vault_api_is_refused() {
     let env = Env::start().await;
     let d = env.dir.path().join("config/sesa");
     std::fs::create_dir_all(&d).unwrap();
-    std::fs::write(
-        d.join("config.toml"),
-        CONFIG.replace("enabled = true", "enabled = false"),
-    )
-    .unwrap();
+    std::fs::write(d.join("config.toml"), CONFIG.replace("enabled = true", "enabled = false"))
+        .unwrap();
     let ap = env.approver().await;
     let token = env.pair(&ap).await;
     let mut cmd = env.sesa(&token, &["run", "--vault-tcp", "--", "true"]);
-    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap())
-        .await
-        .unwrap();
+    let out = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
     assert!(!out.status.success());
-    assert!(
-        text(&out.stderr).contains("not enabled"),
-        "{}",
-        text(&out.stderr)
-    );
+    assert!(text(&out.stderr).contains("not enabled"), "{}", text(&out.stderr));
 }

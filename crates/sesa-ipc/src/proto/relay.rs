@@ -75,8 +75,7 @@ impl RelayHello {
         }
         if let Some(r) = &self.route {
             let long = |o: &Option<String>| {
-                o.as_deref()
-                    .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+                o.as_deref().is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
             };
             let bad_container = r.container.as_deref().is_some_and(|c| {
                 c.is_empty() || c.len() > 64 || !c.chars().all(|ch| ch.is_ascii_hexdigit())

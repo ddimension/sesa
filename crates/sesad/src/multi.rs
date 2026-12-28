@@ -171,12 +171,8 @@ impl Inner {
             match r {
                 Resolved::Item(p) => {
                     let mut decision =
-                        cfg.policy
-                            .evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
-                    if let Decision::NeedApproval {
-                        why: ApprovalReason::LeaseExpired,
-                    } = decision
-                    {
+                        cfg.policy.evaluate(now, p.unlocked, &agent, &grants, &p.req, &p.resolved);
+                    if let Decision::NeedApproval { why: ApprovalReason::LeaseExpired } = decision {
                         let mut probe = agent.clone();
                         sesa_core::policy::renew(&mut probe, now);
                         if let d @ Decision::NeedApproval { .. } = cfg.policy.evaluate(
@@ -194,24 +190,18 @@ impl Inner {
                     let mut confirm = None;
                     if !dry_run
                         && let Decision::Allow { grant_id } = decision
-                        && let Some(ci) = self
-                            .confirm_needed(&p.backend, p.summary.id, grant_id)
-                            .await
+                        && let Some(ci) =
+                            self.confirm_needed(&p.backend, p.summary.id, grant_id).await
                     {
                         confirm = Some(ci);
-                        decision = Decision::NeedApproval {
-                            why: ApprovalReason::ConfirmUse,
-                        };
+                        decision = Decision::NeedApproval { why: ApprovalReason::ConfirmUse };
                     }
                     if !dry_run
                         && matches!(decision, Decision::Allow { .. })
-                        && self
-                            .ssh
-                            .first_contact_pending(agent_id, p.req.command.as_deref())
+                        && self.ssh.first_contact_pending(agent_id, p.req.command.as_deref())
                     {
-                        decision = Decision::NeedApproval {
-                            why: ApprovalReason::CommandNotCovered,
-                        };
+                        decision =
+                            Decision::NeedApproval { why: ApprovalReason::CommandNotCovered };
                     }
                     let state = match decision {
                         Decision::Allow { grant_id } => State::Covered(grant_id),
@@ -224,15 +214,12 @@ impl Inner {
                                 Some(&p.summary.name),
                                 deny_text(why),
                             );
-                            return Response::AccessDenied {
-                                reason: deny_text(why).to_owned(),
-                            };
+                            return Response::AccessDenied { reason: deny_text(why).to_owned() };
                         }
                     };
                     let p = *p;
-                    let item_hosts = self
-                        .item_hosts(&p.account, p.summary.id, p.req.command.as_deref())
-                        .await;
+                    let item_hosts =
+                        self.item_hosts(&p.account, p.summary.id, p.req.command.as_deref()).await;
                     planned.push(Planned {
                         ctx: AccessCtx {
                             account: p.account,
@@ -256,12 +243,7 @@ impl Inner {
                         state,
                     });
                 }
-                Resolved::Handle {
-                    grant,
-                    backend,
-                    unlocked,
-                    summary,
-                } => {
+                Resolved::Handle { grant, backend, unlocked, summary } => {
                     // Reload under the lock: it may have been revoked or used up meanwhile.
                     let Some(grant) = self
                         .store
@@ -295,9 +277,7 @@ impl Inner {
                         Some(&grant),
                         &req,
                     );
-                    if d == (HandleDecision::NeedApproval {
-                        why: ApprovalReason::LeaseExpired,
-                    }) {
+                    if d == (HandleDecision::NeedApproval { why: ApprovalReason::LeaseExpired }) {
                         let mut probe = agent.clone();
                         sesa_core::policy::renew(&mut probe, now);
                         let d2 = sesa_core::policy::evaluate_handle(
@@ -318,19 +298,13 @@ impl Inner {
                         && let Some(ci) = self.confirm_needed(&backend, summary.id, grant.id).await
                     {
                         confirm = Some(ci);
-                        d = HandleDecision::NeedApproval {
-                            why: ApprovalReason::ConfirmUse,
-                        };
+                        d = HandleDecision::NeedApproval { why: ApprovalReason::ConfirmUse };
                     }
                     if !dry_run
                         && d == HandleDecision::Allow
-                        && self
-                            .ssh
-                            .first_contact_pending(agent_id, req.command.as_deref())
+                        && self.ssh.first_contact_pending(agent_id, req.command.as_deref())
                     {
-                        d = HandleDecision::NeedApproval {
-                            why: ApprovalReason::CommandNotCovered,
-                        };
+                        d = HandleDecision::NeedApproval { why: ApprovalReason::CommandNotCovered };
                     }
                     let state = match d {
                         HandleDecision::Allow => State::Covered(grant.id),
@@ -353,9 +327,7 @@ impl Inner {
                                 Some(&grant.item.display_name),
                                 deny_text(why),
                             );
-                            return Response::AccessDenied {
-                                reason: deny_text(why).to_owned(),
-                            };
+                            return Response::AccessDenied { reason: deny_text(why).to_owned() };
                         }
                     };
                     let item_hosts = self
@@ -404,9 +376,7 @@ impl Inner {
         let mut seen = std::collections::HashSet::new();
         if let Some(d) = names.iter().find(|n| !seen.insert(n.as_str())) {
             drop(op);
-            return bad(format!(
-                "environment target {d} appears more than once in the request"
-            ));
+            return bad(format!("environment target {d} appears more than once in the request"));
         }
 
         let needs_approval =
@@ -415,9 +385,7 @@ impl Inner {
             // Everything is covered: serve all parts under the lock.
             let mut resps = Vec::new();
             for p in &planned {
-                let State::Covered(gid) = p.state else {
-                    unreachable!()
-                };
+                let State::Covered(gid) = p.state else { unreachable!() };
                 let Some(agent) = self.store.agent(agent_id).ok().flatten() else {
                     return err(ErrorCode::Unauthorized, "agent no longer registered");
                 };
@@ -478,16 +446,10 @@ impl Inner {
             parts: planned
                 .into_iter()
                 .map(|p| match p.state {
-                    State::Covered(g) => MultiPart {
-                        ctx: p.ctx,
-                        covered: Some(g),
-                        why: ApprovalReason::NoGrant,
-                    },
-                    State::Needs(why) => MultiPart {
-                        ctx: p.ctx,
-                        covered: None,
-                        why,
-                    },
+                    State::Covered(g) => {
+                        MultiPart { ctx: p.ctx, covered: Some(g), why: ApprovalReason::NoGrant }
+                    }
+                    State::Needs(why) => MultiPart { ctx: p.ctx, covered: None, why },
                 })
                 .collect(),
             pick,
@@ -551,11 +513,10 @@ fn combine(resps: Vec<Response>) -> Response {
         if rank(output_mode) > rank(mode) {
             mode = output_mode;
         }
-        lease = Some(
-            lease.map_or(lease_expires_at, |l: chrono::DateTime<chrono::Utc>| {
+        lease =
+            Some(lease.map_or(lease_expires_at, |l: chrono::DateTime<chrono::Utc>| {
                 l.max(lease_expires_at)
-            }),
-        );
+            }));
         if let Some(n) = &item_name {
             names.push(n.clone());
         }

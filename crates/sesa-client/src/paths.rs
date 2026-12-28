@@ -36,11 +36,7 @@ pub fn resolve(
         .unwrap_or_else(|| dirs.config_file.clone());
     let cfg = Config::load(&config_file).ok();
     let socket = socket
-        .or_else(|| {
-            get_env(ENV_SOCKET)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        })
+        .or_else(|| get_env(ENV_SOCKET).filter(|s| !s.is_empty()).map(PathBuf::from))
         .or_else(|| cfg.as_ref().and_then(|c| c.paths.socket.clone()))
         .unwrap_or_else(|| dirs.socket.clone());
     let state_dir = get_env(ENV_STATE_DIR)
@@ -50,13 +46,7 @@ pub fn resolve(
         .unwrap_or_else(|| dirs.state_dir.clone());
     let autostart = cfg.as_ref().is_none_or(|c| c.autostart_daemon)
         && !get_env(crate::daemon::ENV_NO_AUTOSTART).is_some_and(|v| !v.is_empty() && v != "0");
-    Ok(Resolved {
-        config_file,
-        socket,
-        state_dir,
-        config: cfg,
-        autostart,
-    })
+    Ok(Resolved { config_file, socket, state_dir, config: cfg, autostart })
 }
 
 /// Reads `state_dir/approver.key` (refuses files accessible by group/others).

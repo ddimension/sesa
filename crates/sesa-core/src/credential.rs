@@ -135,9 +135,8 @@ impl fmt::Display for HelperOp {
 /// Splits `host[:port]` (IPv6 literals in brackets) into lower-case host and optional port.
 fn split_host_port(s: &str) -> Result<(String, Option<u16>), CredError> {
     let (host, port) = if let Some(rest) = s.strip_prefix('[') {
-        let (h, tail) = rest
-            .split_once(']')
-            .ok_or_else(|| CredError("invalid IPv6 literal".into()))?;
+        let (h, tail) =
+            rest.split_once(']').ok_or_else(|| CredError("invalid IPv6 literal".into()))?;
         let port = match tail.strip_prefix(':') {
             Some(p) => Some(p),
             None if tail.is_empty() => None,
@@ -152,10 +151,7 @@ fn split_host_port(s: &str) -> Result<(String, Option<u16>), CredError> {
         }
     };
     let port = match port {
-        Some(p) => Some(
-            p.parse::<u16>()
-                .map_err(|_| CredError(format!("invalid port `{p}`")))?,
-        ),
+        Some(p) => Some(p.parse::<u16>().map_err(|_| CredError(format!("invalid port `{p}`")))?),
         None => None,
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
@@ -248,9 +244,7 @@ pub fn validate_server_pattern(p: &str) -> Result<(), CredError> {
     let t = p.trim();
     let base = t.strip_prefix("*.").unwrap_or(t);
     if base.contains('*') || base.contains("://") || base.contains('/') {
-        return bad(format!(
-            "invalid server pattern `{p}` (host[:port] or *.domain)"
-        ));
+        return bad(format!("invalid server pattern `{p}` (host[:port] or *.domain)"));
     }
     split_host_port(base).map(|_| ())
 }
@@ -415,10 +409,7 @@ impl GitInput {
 /// `username=...\npassword=...\n` answer of `git credential get`. Values with a line break or
 /// NUL cannot be represented and are refused.
 pub fn format_git_get(username: &str, password: &str) -> Result<String, CredError> {
-    if [username, password]
-        .iter()
-        .any(|v| v.contains(['\n', '\r', '\0']))
-    {
+    if [username, password].iter().any(|v| v.contains(['\n', '\r', '\0'])) {
         return bad("the credential contains a line break and cannot be passed to git");
     }
     Ok(format!("username={username}\npassword={password}\n"))
@@ -440,10 +431,7 @@ mod tests {
         ] {
             assert_eq!(normalize_server(s).unwrap(), DOCKER_HUB_HOST, "{s}");
         }
-        assert_eq!(
-            normalize_server("registry.example.org").unwrap(),
-            "registry.example.org"
-        );
+        assert_eq!(normalize_server("registry.example.org").unwrap(), "registry.example.org");
         assert_eq!(
             normalize_server("registry.example.org:5000").unwrap(),
             "registry.example.org:5000"
@@ -474,22 +462,10 @@ mod tests {
 
     #[test]
     fn server_patterns() {
-        assert!(server_matches(
-            "registry.example.org",
-            "registry.example.org"
-        ));
-        assert!(server_matches(
-            "registry.example.org",
-            "registry.example.org:5000"
-        ));
-        assert!(!server_matches(
-            "registry.example.org:5000",
-            "registry.example.org"
-        ));
-        assert!(server_matches(
-            "registry.example.org:5000",
-            "registry.example.org:5000"
-        ));
+        assert!(server_matches("registry.example.org", "registry.example.org"));
+        assert!(server_matches("registry.example.org", "registry.example.org:5000"));
+        assert!(!server_matches("registry.example.org:5000", "registry.example.org"));
+        assert!(server_matches("registry.example.org:5000", "registry.example.org:5000"));
         assert!(server_matches("*.example.org", "a.example.org"));
         assert!(server_matches("*.example.org", "a.b.example.org:5000"));
         assert!(!server_matches("*.example.org", "example.org"));
@@ -516,10 +492,7 @@ mod tests {
             CredField::parse("literal:oauth2").unwrap(),
             CredField::Literal("oauth2".into())
         );
-        assert_eq!(
-            CredField::parse("<token>").unwrap(),
-            CredField::Literal("<token>".into())
-        );
+        assert_eq!(CredField::parse("<token>").unwrap(), CredField::Literal("<token>".into()));
         assert!(CredField::parse("literal:").is_err());
         assert!(CredField::parse("nonsense-field").is_err());
     }
@@ -535,10 +508,7 @@ mod tests {
         assert_eq!(g.username.as_deref(), Some("bob"));
         assert_eq!(g.capabilities, ["authtype"]);
         assert_eq!(g.server().unwrap(), "gitlab.example:8443");
-        assert_eq!(
-            g.target().unwrap(),
-            "https://gitlab.example:8443/group/repo.git"
-        );
+        assert_eq!(g.target().unwrap(), "https://gitlab.example:8443/group/repo.git");
         let g = GitInput::parse("protocol=https\nhost=github.com").unwrap();
         assert_eq!(g.target().unwrap(), "https://github.com");
         let g = GitInput::parse("url=https://alice@github.com/o/r\n").unwrap();
@@ -554,10 +524,7 @@ mod tests {
 
     #[test]
     fn git_output() {
-        assert_eq!(
-            format_git_get("u", "p").unwrap(),
-            "username=u\npassword=p\n"
-        );
+        assert_eq!(format_git_get("u", "p").unwrap(), "username=u\npassword=p\n");
         assert!(format_git_get("u", "a\nb").is_err());
     }
 

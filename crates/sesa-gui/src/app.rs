@@ -85,11 +85,7 @@ impl TauriSink {
             (0, true) => Some("!".to_owned()),
             (n, _) => Some(n.to_string()),
         });
-        let icon = if n > 0 || config {
-            ICON_PENDING
-        } else {
-            ICON_IDLE
-        };
+        let icon = if n > 0 || config { ICON_PENDING } else { ICON_IDLE };
         if let Ok(img) = Image::from_bytes(icon) {
             let _ = t.tray.set_icon(Some(img));
         }
@@ -111,17 +107,11 @@ impl TauriSink {
                 return;
             };
             let now: HashSet<SecretId> = entries.iter().map(|e| e.secret.secret_id).collect();
-            let known = sink
-                .inbox_known
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .replace(now);
+            let known =
+                sink.inbox_known.lock().unwrap_or_else(PoisonError::into_inner).replace(now);
             sink.inbox_total.store(entries.len(), Ordering::SeqCst);
             if notify && let Some(known) = known {
-                for e in entries
-                    .iter()
-                    .filter(|e| !known.contains(&e.secret.secret_id))
-                {
+                for e in entries.iter().filter(|e| !known.contains(&e.secret.secret_id)) {
                     let agent: String = e.agent_name.chars().filter(|c| !c.is_control()).collect();
                     let _ = app
                         .notification()
@@ -171,8 +161,7 @@ impl UiSink for TauriSink {
             ConnState::Disconnected { error, .. } => log(&format!("sesad unavailable: {error}")),
             ConnState::Connecting => {}
         }
-        self.connected
-            .store(*state == ConnState::Connected, Ordering::SeqCst);
+        self.connected.store(*state == ConnState::Connected, Ordering::SeqCst);
         let _ = self.app.emit("sesa://connection", state);
         self.refresh_tray();
     }
@@ -187,8 +176,7 @@ impl UiSink for TauriSink {
     }
 
     fn hub_queue(&self, pending: &std::collections::BTreeMap<String, Vec<PendingApproval>>) {
-        self.hub_pending
-            .store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
+        self.hub_pending.store(pending.values().map(Vec::len).sum(), Ordering::SeqCst);
         let _ = self.app.emit("sesa://hub_pending", pending);
         self.refresh_tray();
         if pending.is_empty() && self.pending.load(Ordering::SeqCst) == 0 {
@@ -219,13 +207,7 @@ impl UiSink for TauriSink {
         log(&format!("new approval request ({})", p.id));
         let (title, body) = notification_text(p);
         // Notifications are best effort (no notification daemon, permission denied, ...).
-        let _ = self
-            .app
-            .notification()
-            .builder()
-            .title(title)
-            .body(body)
-            .show();
+        let _ = self.app.notification().builder().title(title).body(body).show();
         self.on_main(|app| {
             if let Err(e) = windows::open_approval(app, false) {
                 log(&format!("cannot open the approval window: {e}"));
@@ -245,31 +227,18 @@ impl UiSink for TauriSink {
             if became_locked(before, target.locked) {
                 let (title, body) = hub_locked_text(&target.name);
                 // Best effort, like the other notifications.
-                let _ = self
-                    .app
-                    .notification()
-                    .builder()
-                    .title(title)
-                    .body(body)
-                    .show();
+                let _ = self.app.notification().builder().title(title).body(body).show();
             }
         }
         if matches!(ev, Event::InboxChanged) {
             self.check_inbox(true);
         }
         if let Event::ConfigPendingChanged { pending } = ev {
-            self.config_pending
-                .store(pending.is_some(), Ordering::SeqCst);
+            self.config_pending.store(pending.is_some(), Ordering::SeqCst);
             self.refresh_tray();
             if let Some(p) = pending {
                 let (title, body) = config_pending_text(p.weakenings.len());
-                let _ = self
-                    .app
-                    .notification()
-                    .builder()
-                    .title(title)
-                    .body(body)
-                    .show();
+                let _ = self.app.notification().builder().title(title).body(body).show();
             }
         }
         if let Event::SecurityNotice { title, message } = ev {
@@ -285,13 +254,7 @@ impl UiSink for TauriSink {
         if let Event::UnlockNeeded { account, .. } = ev {
             // Best effort, like the other notifications.
             let (title, body) = unlock_needed_text(account.as_str());
-            let _ = self
-                .app
-                .notification()
-                .builder()
-                .title(title)
-                .body(body)
-                .show();
+            let _ = self.app.notification().builder().title(title).body(body).show();
         }
     }
 }
@@ -328,11 +291,8 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
             _ => {}
         })
         .build(app)?;
-    *sink.tray.lock().unwrap_or_else(PoisonError::into_inner) = Some(TrayParts {
-        tray,
-        pending_item: pending,
-        reopen_item: reopen,
-    });
+    *sink.tray.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(TrayParts { tray, pending_item: pending, reopen_item: reopen });
     Ok(())
 }
 

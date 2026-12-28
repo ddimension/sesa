@@ -61,23 +61,11 @@ impl ProcEnv for Env {
         let uid = own_uid();
         if pid == self.me {
             let ppid = self.session.lock().unwrap().unwrap_or(1);
-            Some(ProcNode {
-                ppid,
-                uid,
-                title: "sesa run".into(),
-            })
+            Some(ProcNode { ppid, uid, title: "sesa run".into() })
         } else if self.sshd.lock().unwrap().contains(&pid) {
-            Some(ProcNode {
-                ppid: 1,
-                uid,
-                title: format!("sshd-session: ci@pts/{pid}"),
-            })
+            Some(ProcNode { ppid: 1, uid, title: format!("sshd-session: ci@pts/{pid}") })
         } else if pid == 1 {
-            Some(ProcNode {
-                ppid: 0,
-                uid: 0,
-                title: "init".into(),
-            })
+            Some(ProcNode { ppid: 0, uid: 0, title: "init".into() })
         } else {
             None
         }
@@ -126,11 +114,7 @@ impl Account {
             }
         }));
         self.env.sshd.lock().unwrap().push(sshd_pid);
-        self.env
-            .listeners
-            .lock()
-            .unwrap()
-            .insert(path.clone(), sshd_pid);
+        self.env.listeners.lock().unwrap().insert(path.clone(), sshd_pid);
         path
     }
 }
@@ -149,12 +133,7 @@ async fn start_account() -> Account {
     opts.forward_dir = dir.path().join("fwd");
     opts.env = env.clone();
     let relay = Relay::start(opts).await.unwrap();
-    Account {
-        _relay: relay,
-        dir,
-        env,
-        proxies: Vec::new(),
-    }
+    Account { _relay: relay, dir, env, proxies: Vec::new() }
 }
 
 impl Drop for Account {
@@ -168,9 +147,7 @@ impl Drop for Account {
 async fn desktop_id(h: &H) -> String {
     let (mut c, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "probe".into(),
-        },
+        ClientAuth::Pairing { display_name: "probe".into() },
     )
     .await;
     match c.call(Request::DesktopInfo).await {
@@ -218,9 +195,7 @@ async fn pair_desktop(
     let key = SigningKey::from_bytes(&[seed; 32]);
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:build-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:build-1".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -243,8 +218,7 @@ async fn pair_desktop(
         panic!("pair_start")
     };
     assert_eq!(
-        ap.call(decide_req(request_id, GrantDuration::Once, None, trust))
-            .await,
+        ap.call(decide_req(request_id, GrantDuration::Once, None, trust)).await,
         Response::Ok
     );
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
@@ -252,11 +226,8 @@ async fn pair_desktop(
     };
     forward::ensure_private_dir(&forward::relays_dir(cfg)).unwrap();
     let path = forward::relay_key_path(cfg, &id).unwrap();
-    std::fs::write(
-        &path,
-        format!("{}\nagent_id: {agent_id}\n", B64.encode(key.to_bytes())),
-    )
-    .unwrap();
+    std::fs::write(&path, format!("{}\nagent_id: {agent_id}\n", B64.encode(key.to_bytes())))
+        .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     (agent_id, id)
 }
@@ -264,13 +235,8 @@ async fn pair_desktop(
 /// Pairs a bearer agent through `sock` (the relay) with desktop `ap`; returns the connected
 /// agent and its id.
 async fn pair_agent(sock: &Path, ap: &mut Client, name: &str) -> (Client, AgentId) {
-    let (mut p, reply) = Client::connect(
-        sock,
-        ClientAuth::Pairing {
-            display_name: name.into(),
-        },
-    )
-    .await;
+    let (mut p, reply) =
+        Client::connect(sock, ClientAuth::Pairing { display_name: name.into() }).await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
@@ -285,17 +251,14 @@ async fn pair_agent(sock: &Path, ap: &mut Client, name: &str) -> (Client, AgentI
     else {
         panic!("pair_start")
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { agent_id, token } = p.call(Request::PairWait { request_id }).await
     else {
         panic!("pair_wait")
     };
     let (c, reply) = Client::connect(
         sock,
-        ClientAuth::AgentToken {
-            token: SecretValue::new(token.unwrap().expose().to_owned()),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new(token.unwrap().expose().to_owned()) },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -303,16 +266,12 @@ async fn pair_agent(sock: &Path, ap: &mut Client, name: &str) -> (Client, AgentI
 }
 
 async fn pending_of(ap: &mut Client, id: RequestId) -> PendingApproval {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     requests.into_iter().find(|r| r.id == id).unwrap()
 }
 
 async fn pending_count(ap: &mut Client) -> usize {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     requests.len()
 }
 
@@ -324,9 +283,7 @@ fn rejected_message(reply: &HelloReply) -> &str {
 }
 
 async fn relays_of(ap: &mut Client) -> Vec<AgentInfo> {
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     agents.into_iter().filter(|a| a.relay.is_some()).collect()
 }
 
@@ -350,22 +307,8 @@ async fn two_desktops_each_request_reaches_its_own_desktop() {
     let mut acct = start_account().await;
     acct.add_forward("aaa", h1.daemon.socket_path(), 200);
     acct.add_forward("bbb", h2.daemon.socket_path(), 300);
-    let (_, d1) = pair_desktop(
-        acct.dir.path(),
-        &h1,
-        &mut ap1,
-        1,
-        Some(RelayTrust::Personal),
-    )
-    .await;
-    let (_, d2) = pair_desktop(
-        acct.dir.path(),
-        &h2,
-        &mut ap2,
-        2,
-        Some(RelayTrust::Personal),
-    )
-    .await;
+    let (_, d1) = pair_desktop(acct.dir.path(), &h1, &mut ap1, 1, Some(RelayTrust::Personal)).await;
+    let (_, d2) = pair_desktop(acct.dir.path(), &h2, &mut ap2, 2, Some(RelayTrust::Personal)).await;
     assert_ne!(d1, d2, "every daemon has its own desktop id");
     // two keys, one per desktop
     assert_eq!(forward::list_relay_keys(acct.dir.path()).len(), 2);
@@ -388,8 +331,7 @@ async fn two_desktops_each_request_reaches_its_own_desktop() {
     assert_eq!(route.mapping.as_deref(), Some("session"));
     assert_eq!(route.sshd_pid, Some(200));
     assert_eq!(route.forward.as_deref(), acct.forward("aaa").to_str());
-    ap1.decide(request_id, true, GrantDuration::Once, None)
-        .await;
+    ap1.decide(request_id, true, GrantDuration::Once, None).await;
     let _ = a1.call(Request::WaitDecision { request_id }).await;
 
     acct.env.set_session(Some(300));
@@ -403,10 +345,7 @@ async fn two_desktops_each_request_reaches_its_own_desktop() {
     assert_eq!(route.sshd_pid, Some(300));
     // the reported session shows up in the audit text, labelled as relay data
     let s = p.caller.summary();
-    assert!(
-        s.contains("sshd_pid=300") && s.contains(&format!("desktop={d2}")),
-        "{s}"
-    );
+    assert!(s.contains("sshd_pid=300") && s.contains(&format!("desktop={d2}")), "{s}");
 }
 
 #[tokio::test]
@@ -419,58 +358,22 @@ async fn no_session_and_two_forwards_is_refused_with_the_live_forwards_listed() 
     let mut acct = start_account().await;
     acct.add_forward("aaa", h1.daemon.socket_path(), 200);
     acct.add_forward("bbb", h2.daemon.socket_path(), 300);
-    pair_desktop(
-        acct.dir.path(),
-        &h1,
-        &mut ap1,
-        1,
-        Some(RelayTrust::Personal),
-    )
-    .await;
-    pair_desktop(
-        acct.dir.path(),
-        &h2,
-        &mut ap2,
-        2,
-        Some(RelayTrust::Personal),
-    )
-    .await;
+    pair_desktop(acct.dir.path(), &h1, &mut ap1, 1, Some(RelayTrust::Personal)).await;
+    pair_desktop(acct.dir.path(), &h2, &mut ap2, 2, Some(RelayTrust::Personal)).await;
     // a process outside any ssh session (tmux that outlived it, cron, systemd)
     acct.env.set_session(None);
-    let (_c, reply) = Client::connect(
-        &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "cron".into(),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&acct.socket(), ClientAuth::Pairing { display_name: "cron".into() }).await;
     let m = rejected_message(&reply);
-    assert!(
-        m.contains("cannot tell which desktop this request belongs to"),
-        "{m}"
-    );
-    assert!(
-        m.contains("run inside the SSH session or set SESA_UPSTREAM=<path>"),
-        "{m}"
-    );
-    assert!(
-        m.contains("upstream-aaa.sock") && m.contains("upstream-bbb.sock"),
-        "{m}"
-    );
-    assert_eq!(
-        pending_count(&mut ap1).await + pending_count(&mut ap2).await,
-        0
-    );
+    assert!(m.contains("cannot tell which desktop this request belongs to"), "{m}");
+    assert!(m.contains("run inside the SSH session or set SESA_UPSTREAM=<path>"), "{m}");
+    assert!(m.contains("upstream-aaa.sock") && m.contains("upstream-bbb.sock"), "{m}");
+    assert_eq!(pending_count(&mut ap1).await + pending_count(&mut ap2).await, 0);
     // a session without its own forward is no better
     acct.env.sshd.lock().unwrap().push(777);
     acct.env.set_session(Some(777));
-    let (_c, reply) = Client::connect(
-        &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&acct.socket(), ClientAuth::Pairing { display_name: "x".into() }).await;
     assert!(rejected_message(&reply).contains("cannot tell which desktop"));
 }
 
@@ -493,32 +396,19 @@ async fn no_session_with_one_personal_forward_works_but_a_shared_one_is_refused(
     assert_eq!(route.sshd_pid, None);
     // switch the desktop to shared: now the same situation is refused
     assert_eq!(
-        ap.call(Request::SetRelayTrust {
-            agent_id: relay_id,
-            trust: RelayTrust::Shared
-        })
-        .await,
+        ap.call(Request::SetRelayTrust { agent_id: relay_id, trust: RelayTrust::Shared }).await,
         Response::Ok
     );
-    let (_c, reply) = Client::connect(
-        &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "cron2".into(),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&acct.socket(), ClientAuth::Pairing { display_name: "cron2".into() }).await;
     let m = rejected_message(&reply);
     assert!(m.contains("cannot tell which desktop"), "{m}");
     assert!(m.contains("upstream-aaa.sock"), "{m}");
     // an agent inside the session of that forward still works
     acct.env.set_session(Some(200));
-    let (_c, reply) = Client::connect(
-        &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "in-session".into(),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&acct.socket(), ClientAuth::Pairing { display_name: "in-session".into() })
+            .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
 }
 
@@ -532,29 +422,13 @@ async fn explicit_hint_selects_the_forward_but_only_inside_the_forward_directory
     let mut acct = start_account().await;
     acct.add_forward("aaa", h1.daemon.socket_path(), 200);
     let fb = acct.add_forward("bbb", h2.daemon.socket_path(), 300);
-    pair_desktop(
-        acct.dir.path(),
-        &h1,
-        &mut ap1,
-        1,
-        Some(RelayTrust::Personal),
-    )
-    .await;
-    let (_, d2) = pair_desktop(
-        acct.dir.path(),
-        &h2,
-        &mut ap2,
-        2,
-        Some(RelayTrust::Personal),
-    )
-    .await;
+    pair_desktop(acct.dir.path(), &h1, &mut ap1, 1, Some(RelayTrust::Personal)).await;
+    let (_, d2) = pair_desktop(acct.dir.path(), &h2, &mut ap2, 2, Some(RelayTrust::Personal)).await;
     // the session maps to desktop 1, SESA_UPSTREAM names desktop 2: the hint wins
     acct.env.set_session(Some(200));
     let (mut p, reply) = Client::connect_hinted(
         &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "hinted".into(),
-        },
+        ClientAuth::Pairing { display_name: "hinted".into() },
         ClientHints {
             upstream: Some(fb.display().to_string()),
             ssh_connection: Some("203.0.113.7 50000 10.0.0.1 22".into()),
@@ -586,20 +460,12 @@ async fn explicit_hint_selects_the_forward_but_only_inside_the_forward_directory
     for bad in ["/etc/passwd", "/tmp/evil/upstream-x.sock"] {
         let (_c, reply) = Client::connect_hinted(
             &acct.socket(),
-            ClientAuth::Pairing {
-                display_name: "evil".into(),
-            },
-            ClientHints {
-                upstream: Some(bad.into()),
-                ssh_connection: None,
-            },
+            ClientAuth::Pairing { display_name: "evil".into() },
+            ClientHints { upstream: Some(bad.into()), ssh_connection: None },
         )
         .await;
         let m = rejected_message(&reply);
-        assert!(
-            m.contains("SESA_UPSTREAM must name a forward socket inside"),
-            "{m}"
-        );
+        assert!(m.contains("SESA_UPSTREAM must name a forward socket inside"), "{m}");
     }
 }
 
@@ -613,13 +479,8 @@ async fn a_foreign_or_open_forward_directory_is_not_used() {
     acct.env.set_session(Some(200));
     // group/other access to the directory: refused, with the reason
     std::fs::set_permissions(acct.fwd_dir(), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let (_c, reply) = Client::connect(
-        &acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
-    )
-    .await;
+    let (_c, reply) =
+        Client::connect(&acct.socket(), ClientAuth::Pairing { display_name: "x".into() }).await;
     let m = rejected_message(&reply);
     assert!(m.contains("no upstream"), "{m}");
     assert!(m.contains("must not be accessible by group/others"), "{m}");
@@ -643,12 +504,7 @@ async fn one(trust: Option<RelayTrust>, config: &str) -> One {
     acct.add_forward("aaa", h.daemon.socket_path(), 200);
     acct.env.set_session(Some(200));
     let (relay_id, _) = pair_desktop(acct.dir.path(), &h, &mut ap, 1, trust).await;
-    One {
-        h,
-        ap,
-        acct,
-        relay_id,
-    }
+    One { h, ap, acct, relay_id }
 }
 
 async fn request(o: &mut One, agent: &mut Client) -> RequestId {
@@ -665,18 +521,12 @@ async fn pairing_defaults_to_shared_and_the_relay_cannot_choose() {
     let mut o = one(None, common::BASE_CONFIG).await;
     let relays = relays_of(&mut o.ap).await;
     assert_eq!(relays.len(), 1);
-    assert_eq!(
-        relays[0].relay.as_ref().unwrap().trust,
-        Some(RelayTrust::Shared)
-    );
+    assert_eq!(relays[0].relay.as_ref().unwrap().trust, Some(RelayTrust::Shared));
     // the approver raises it to personal at pairing time
     let o2 = one(Some(RelayTrust::Personal), common::BASE_CONFIG).await;
     let mut ap2 = o2.ap;
     let r = relays_of(&mut ap2).await;
-    assert_eq!(
-        r[0].relay.as_ref().unwrap().trust,
-        Some(RelayTrust::Personal)
-    );
+    assert_eq!(r[0].relay.as_ref().unwrap().trust, Some(RelayTrust::Personal));
 }
 
 #[tokio::test]
@@ -691,55 +541,36 @@ async fn shared_relay_limits_durations_and_marks_the_request() {
     assert_eq!(rc.shared_max_secs, Some(900));
     assert!(p.caller.summary().contains("relay_trust=shared"));
     // durable grants are refused with a clear message, nothing is decided
-    for d in [
-        GrantDuration::Unlimited,
-        GrantDuration::For(3600),
-        GrantDuration::For(901),
-    ] {
+    for d in [GrantDuration::Unlimited, GrantDuration::For(3600), GrantDuration::For(901)] {
         let r = o.ap.call(decide_req(id, d, None, None)).await;
         let m = error_message(&r);
-        assert!(
-            m.contains("is shared") && m.contains("once or up to 15m"),
-            "{m}"
-        );
+        assert!(m.contains("is shared") && m.contains("once or up to 15m"), "{m}");
     }
     // widening the host binding is refused too
     let r =
         o.ap.call(decide_req(
             id,
             GrantDuration::Once,
-            Some(Bindings {
-                host: Some("*".into()),
-                ..Default::default()
-            }),
+            Some(Bindings { host: Some("*".into()), ..Default::default() }),
             None,
         ))
         .await;
     assert!(error_message(&r).contains("bound to that host"));
     assert_eq!(pending_count(&mut o.ap).await, 1, "still open");
     // 15m is the largest allowed duration; the grant is bound to the relay host
-    assert_eq!(
-        o.ap.call(decide_req(id, GrantDuration::For(900), None, None))
-            .await,
-        Response::Ok
-    );
+    assert_eq!(o.ap.call(decide_req(id, GrantDuration::For(900), None, None)).await, Response::Ok);
     let Response::AccessGranted { .. } = agent.call(Request::WaitDecision { request_id: id }).await
     else {
         panic!()
     };
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     // audit events of the request carry the trust level, desktop and session (reported)
     let tail = o.h.daemon.audit_tail(50);
     assert!(
-        tail.iter().any(|e| e
-            .caller
-            .as_deref()
-            .is_some_and(|c| c.contains("relay_trust=shared")
-                && c.contains("sshd_pid=200")
-                && c.contains("desktop=desk-"))),
+        tail.iter().any(|e| e.caller.as_deref().is_some_and(|c| c.contains("relay_trust=shared")
+            && c.contains("sshd_pid=200")
+            && c.contains("desktop=desk-"))),
         "{tail:?}"
     );
     // `once` works as well
@@ -754,28 +585,17 @@ async fn shared_relay_limits_durations_and_marks_the_request() {
 
 #[tokio::test]
 async fn shared_max_grant_is_configurable() {
-    let cfg = format!(
-        "{}\n[relay]\nshared_max_grant = \"5m\"\n",
-        common::BASE_CONFIG
-    );
+    let cfg = format!("{}\n[relay]\nshared_max_grant = \"5m\"\n", common::BASE_CONFIG);
     let mut o = one(Some(RelayTrust::Shared), &cfg).await;
     let (mut agent, _) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
     let id = request(&mut o, &mut agent).await;
     let p = pending_of(&mut o.ap, id).await;
     assert_eq!(p.caller.relay.unwrap().shared_max_secs, Some(300));
     assert!(
-        error_message(
-            &o.ap
-                .call(decide_req(id, GrantDuration::For(360), None, None))
-                .await
-        )
-        .contains("once or up to 5m")
+        error_message(&o.ap.call(decide_req(id, GrantDuration::For(360), None, None)).await)
+            .contains("once or up to 5m")
     );
-    assert_eq!(
-        o.ap.call(decide_req(id, GrantDuration::For(300), None, None))
-            .await,
-        Response::Ok
-    );
+    assert_eq!(o.ap.call(decide_req(id, GrantDuration::For(300), None, None)).await, Response::Ok);
 }
 
 #[tokio::test]
@@ -810,10 +630,7 @@ async fn shared_relay_ignores_broader_and_long_grants_and_refuses_creating_them(
         panic!("wide grant")
     };
     // ... but is not used through the shared relay: the request needs an approval
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessPending { .. }));
     // a short grant bound to the relay host is used
     let Response::GrantCreated { grant: short } =
         o.ap.call(add(GrantDuration::For(600), Some(HOST))).await
@@ -828,10 +645,7 @@ async fn shared_relay_ignores_broader_and_long_grants_and_refuses_creating_them(
     // editing the short grant beyond the limit is refused; shortening is fine
     let edit = |d| Request::UpdateGrant {
         grant_id: short.id,
-        changes: GrantChanges {
-            expires: Some(d),
-            ..Default::default()
-        },
+        changes: GrantChanges { expires: Some(d), ..Default::default() },
     };
     assert!(error_message(&o.ap.call(edit(GrantDuration::For(7200))).await).contains("is shared"));
     assert!(matches!(
@@ -841,10 +655,7 @@ async fn shared_relay_ignores_broader_and_long_grants_and_refuses_creating_them(
     // binding the wide grant to the shared host is refused while it is long
     let to_host = Request::UpdateGrant {
         grant_id: wide.id,
-        changes: GrantChanges {
-            host: Some(Some(HOST.into())),
-            ..Default::default()
-        },
+        changes: GrantChanges { host: Some(Some(HOST.into())), ..Default::default() },
     };
     assert!(error_message(&o.ap.call(to_host).await).contains("is shared"));
 }
@@ -855,41 +666,24 @@ async fn trust_can_be_changed_later_and_is_audited() {
     let (mut agent, _) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
     let id = request(&mut o, &mut agent).await;
     assert!(
-        error_message(
-            &o.ap
-                .call(decide_req(id, GrantDuration::For(3600), None, None))
-                .await
-        )
-        .contains("is shared")
+        error_message(&o.ap.call(decide_req(id, GrantDuration::For(3600), None, None)).await)
+            .contains("is shared")
     );
     // an unknown relay and a normal agent are refused
     assert!(matches!(
-        o.ap.call(Request::SetRelayTrust {
-            agent_id: AgentId::new(),
-            trust: RelayTrust::Personal
-        })
-        .await,
+        o.ap.call(Request::SetRelayTrust { agent_id: AgentId::new(), trust: RelayTrust::Personal })
+            .await,
         Response::Error { .. }
     ));
     assert_eq!(
-        o.ap.call(Request::SetRelayTrust {
-            agent_id: o.relay_id,
-            trust: RelayTrust::Personal
-        })
-        .await,
-        Response::Ok
-    );
-    // takes effect for the open connection and request: no reconnect needed
-    assert_eq!(
-        o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
+        o.ap.call(Request::SetRelayTrust { agent_id: o.relay_id, trust: RelayTrust::Personal })
             .await,
         Response::Ok
     );
+    // takes effect for the open connection and request: no reconnect needed
+    assert_eq!(o.ap.call(decide_req(id, GrantDuration::For(3600), None, None)).await, Response::Ok);
     let tail = o.h.daemon.audit_tail(100);
-    let ev = tail
-        .iter()
-        .find(|e| e.kind == AuditKind::RelayTrustChanged)
-        .expect("audit event");
+    let ev = tail.iter().find(|e| e.kind == AuditKind::RelayTrustChanged).expect("audit event");
     let d = ev.detail.as_deref().unwrap();
     assert!(d.contains("shared -> personal") && d.contains(HOST), "{d}");
     // a personal relay's grants are not limited
@@ -905,11 +699,7 @@ async fn legacy_relay_without_trust_behaves_as_personal_and_is_shown_as_legacy()
     // Simulate a record written before trust levels existed.
     let db = o.h.dir.path().join("state/sesa.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute(
-        "UPDATE agents SET data = json_remove(data, '$.relay.trust')",
-        [],
-    )
-    .unwrap();
+    conn.execute("UPDATE agents SET data = json_remove(data, '$.relay.trust')", []).unwrap();
     drop(conn);
     let relays = relays_of(&mut o.ap).await;
     assert_eq!(relays[0].relay.as_ref().unwrap().trust, None, "legacy");
@@ -920,25 +710,14 @@ async fn legacy_relay_without_trust_behaves_as_personal_and_is_shown_as_legacy()
     assert!(!rc.is_shared());
     assert!(rc.detail().contains("personal(legacy)"), "{}", rc.detail());
     // durable grants work as before
-    assert_eq!(
-        o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
-            .await,
-        Response::Ok
-    );
+    assert_eq!(o.ap.call(decide_req(id, GrantDuration::For(3600), None, None)).await, Response::Ok);
     // switching it to shared is an explicit choice
     assert_eq!(
-        o.ap.call(Request::SetRelayTrust {
-            agent_id: o.relay_id,
-            trust: RelayTrust::Shared
-        })
-        .await,
+        o.ap.call(Request::SetRelayTrust { agent_id: o.relay_id, trust: RelayTrust::Shared }).await,
         Response::Ok
     );
     let relays = relays_of(&mut o.ap).await;
-    assert_eq!(
-        relays[0].relay.as_ref().unwrap().trust,
-        Some(RelayTrust::Shared)
-    );
+    assert_eq!(relays[0].relay.as_ref().unwrap().trust, Some(RelayTrust::Shared));
 }
 
 #[tokio::test]
@@ -979,9 +758,7 @@ fn with_remote_trust(mut r: Request, t: Option<RelayTrust>) -> Request {
 }
 
 async fn agent_info(ap: &mut Client, id: AgentId) -> AgentInfo {
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     agents.into_iter().find(|a| a.id == id).unwrap()
 }
 
@@ -996,9 +773,7 @@ async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
     let idc = request(&mut o, &mut c).await;
     // all are limited at first
     for id in [ida, idb, idc] {
-        let r =
-            o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
-                .await;
+        let r = o.ap.call(decide_req(id, GrantDuration::For(3600), None, None)).await;
         assert!(error_message(&r).contains("is shared"));
     }
     // the approver marks agent C as trusted with the decision: the 1h grant is allowed
@@ -1014,17 +789,11 @@ async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
         c.call(Request::WaitDecision { request_id: idc }).await,
         Response::AccessGranted { .. }
     ));
-    assert_eq!(
-        agent_info(&mut o.ap, c_id).await.remote_trust,
-        Some(RelayTrust::Personal)
-    );
+    assert_eq!(agent_info(&mut o.ap, c_id).await.remote_trust, Some(RelayTrust::Personal));
     // agent A is marked afterwards (Agents page, `sesa agents set`): audited
     assert_eq!(
-        o.ap.call(Request::SetRemoteTrust {
-            agent_id: a_id,
-            trust: Some(RelayTrust::Personal)
-        })
-        .await,
+        o.ap.call(Request::SetRemoteTrust { agent_id: a_id, trust: Some(RelayTrust::Personal) })
+            .await,
         Response::Ok
     );
     let tail = o.h.daemon.audit_tail(100);
@@ -1032,24 +801,16 @@ async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
         .iter()
         .find(|e| e.kind == AuditKind::AgentRemoteTrustChanged && e.agent_id == Some(a_id))
         .expect("audit event");
-    assert!(
-        ev.detail
-            .as_deref()
-            .unwrap()
-            .contains("inherit -> personal")
-    );
+    assert!(ev.detail.as_deref().unwrap().contains("inherit -> personal"));
     // the open request of A is now shown as personal with the override flag; B stays shared
     let rc = pending_of(&mut o.ap, ida).await.caller.relay.unwrap();
     assert!(!rc.is_shared() && rc.trust_override && rc.shared_max_secs.is_none());
     let rb = pending_of(&mut o.ap, idb).await.caller.relay.unwrap();
     assert!(rb.is_shared() && !rb.trust_override);
-    let r =
-        o.ap.call(decide_req(idb, GrantDuration::For(3600), None, None))
-            .await;
+    let r = o.ap.call(decide_req(idb, GrantDuration::For(3600), None, None)).await;
     assert!(error_message(&r).contains("is shared"));
     assert_eq!(
-        o.ap.call(decide_req(ida, GrantDuration::For(3600), None, None))
-            .await,
+        o.ap.call(decide_req(ida, GrantDuration::For(3600), None, None)).await,
         Response::Ok
     );
     assert_eq!(agent_info(&mut o.ap, b_id).await.remote_trust, None);
@@ -1069,37 +830,22 @@ async fn agent_override_lifts_the_shared_limit_for_that_agent_only() {
         confirm_each_use: false,
         claims: Vec::new(),
     };
-    assert!(matches!(
-        o.ap.call(add(a_id)).await,
-        Response::GrantCreated { .. }
-    ));
+    assert!(matches!(o.ap.call(add(a_id)).await, Response::GrantCreated { .. }));
     assert!(error_message(&o.ap.call(add(b_id)).await).contains("is shared"));
     // the long grants are usable through the shared relay for A (its trust is personal)
-    assert!(matches!(
-        a.access(LOGIN, MAP, true).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(a.access(LOGIN, MAP, true).await, Response::AccessGranted { .. }));
     // inherit restores the relay's level: the limit applies again, the grants are ignored
     assert_eq!(
-        o.ap.call(Request::SetRemoteTrust {
-            agent_id: a_id,
-            trust: None
-        })
-        .await,
+        o.ap.call(Request::SetRemoteTrust { agent_id: a_id, trust: None }).await,
         Response::Ok
     );
     assert_eq!(agent_info(&mut o.ap, a_id).await.remote_trust, None);
     assert!(error_message(&o.ap.call(add(a_id)).await).contains("is shared"));
-    assert!(matches!(
-        a.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
+    assert!(matches!(a.access(LOGIN, MAP, false).await, Response::AccessPending { .. }));
     let tail = o.h.daemon.audit_tail(100);
     assert!(tail.iter().any(|e| {
         e.kind == AuditKind::AgentRemoteTrustChanged
-            && e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains("personal -> inherit"))
+            && e.detail.as_deref().is_some_and(|d| d.contains("personal -> inherit"))
     }));
 }
 
@@ -1108,19 +854,14 @@ async fn agent_override_can_lower_a_personal_relay_and_relays_are_refused() {
     let mut o = one(Some(RelayTrust::Personal), common::BASE_CONFIG).await;
     let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
     assert_eq!(
-        o.ap.call(Request::SetRemoteTrust {
-            agent_id: a_id,
-            trust: Some(RelayTrust::Shared)
-        })
-        .await,
+        o.ap.call(Request::SetRemoteTrust { agent_id: a_id, trust: Some(RelayTrust::Shared) })
+            .await,
         Response::Ok
     );
     let id = request(&mut o, &mut a).await;
     let rc = pending_of(&mut o.ap, id).await.caller.relay.unwrap();
     assert!(rc.is_shared() && rc.trust_override);
-    let r =
-        o.ap.call(decide_req(id, GrantDuration::For(3600), None, None))
-            .await;
+    let r = o.ap.call(decide_req(id, GrantDuration::For(3600), None, None)).await;
     assert!(error_message(&r).contains("is shared"));
     // a relay record has its own level; unknown agents are refused
     assert!(matches!(
@@ -1132,11 +873,7 @@ async fn agent_override_can_lower_a_personal_relay_and_relays_are_refused() {
         Response::Error { .. }
     ));
     assert!(matches!(
-        o.ap.call(Request::SetRemoteTrust {
-            agent_id: AgentId::new(),
-            trust: None
-        })
-        .await,
+        o.ap.call(Request::SetRemoteTrust { agent_id: AgentId::new(), trust: None }).await,
         Response::Error { .. }
     ));
 }
@@ -1145,12 +882,8 @@ async fn agent_override_can_lower_a_personal_relay_and_relays_are_refused() {
 async fn an_agent_cannot_set_its_own_remote_trust() {
     let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
     let (mut a, a_id) = pair_agent(&o.acct.socket(), &mut o.ap, "agent").await;
-    let r = a
-        .call(Request::SetRemoteTrust {
-            agent_id: a_id,
-            trust: Some(RelayTrust::Personal),
-        })
-        .await;
+    let r =
+        a.call(Request::SetRemoteTrust { agent_id: a_id, trust: Some(RelayTrust::Personal) }).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     assert_eq!(agent_info(&mut o.ap, a_id).await.remote_trust, None);
     // a decision field sent by an agent connection is refused the same way
@@ -1166,13 +899,8 @@ async fn an_agent_cannot_set_its_own_remote_trust() {
 #[tokio::test]
 async fn pairing_through_a_relay_can_set_the_override() {
     let mut o = one(Some(RelayTrust::Shared), common::BASE_CONFIG).await;
-    let (mut p, _) = Client::connect(
-        &o.acct.socket(),
-        ClientAuth::Pairing {
-            display_name: "new".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(&o.acct.socket(), ClientAuth::Pairing { display_name: "new".into() }).await;
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
             display_name: "new".into(),
@@ -1197,8 +925,5 @@ async fn pairing_through_a_relay_can_set_the_override() {
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!("pair_wait")
     };
-    assert_eq!(
-        agent_info(&mut o.ap, agent_id).await.remote_trust,
-        Some(RelayTrust::Personal)
-    );
+    assert_eq!(agent_info(&mut o.ap, agent_id).await.remote_trust, Some(RelayTrust::Personal));
 }

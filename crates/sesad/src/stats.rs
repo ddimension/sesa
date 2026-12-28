@@ -48,9 +48,7 @@ const N_CLASSES: usize = 14;
 
 /// Value of `key=value` in a free-form audit detail (first whitespace-separated match).
 fn token<'a>(detail: &'a str, key: &str) -> Option<&'a str> {
-    detail
-        .split_whitespace()
-        .find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
+    detail.split_whitespace().find_map(|w| w.strip_prefix(key).and_then(|r| r.strip_prefix('=')))
 }
 
 /// Classifies one audit event (see the table in `docs/design/interfaces.md`).
@@ -137,10 +135,8 @@ impl Inner {
         if classes.is_empty() {
             return;
         }
-        let b = self
-            .buckets
-            .entry(ev.timestamp.timestamp().div_euclid(60))
-            .or_insert([0; N_CLASSES]);
+        let b =
+            self.buckets.entry(ev.timestamp.timestamp().div_euclid(60)).or_insert([0; N_CLASSES]);
         for c in &classes {
             b[*c as usize] = b[*c as usize].saturating_add(1);
         }
@@ -308,50 +304,29 @@ mod tests {
     #[test]
     fn classifies_deliveries() {
         let c = |k, d: &str| classify(&ev(k, 0, d));
-        assert_eq!(
-            c(AuditKind::AccessAllowed, "targets=A mode=reveal files=0"),
-            [Class::Access]
-        );
+        assert_eq!(c(AuditKind::AccessAllowed, "targets=A mode=reveal files=0"), [Class::Access]);
         assert_eq!(c(AuditKind::AccessAllowed, "targets=A"), [Class::Access]);
         assert_eq!(
             c(AuditKind::AccessAllowed, "targets=A mode=exec files=2"),
             [Class::Run, Class::Files]
         );
         assert_eq!(
-            c(
-                AuditKind::AccessAllowed,
-                "capture_command (exec grant) captures=1"
-            ),
+            c(AuditKind::AccessAllowed, "capture_command (exec grant) captures=1"),
             [Class::Run]
         );
         assert!(c(AuditKind::AccessAllowed, "targets=A mode=helper files=0").is_empty());
+        assert_eq!(c(AuditKind::SshSign, "outcome=signed fingerprint=x"), [Class::SshSign]);
         assert_eq!(
-            c(AuditKind::SshSign, "outcome=signed fingerprint=x"),
-            [Class::SshSign]
-        );
-        assert_eq!(
-            c(
-                AuditKind::CredentialHelper,
-                "helper=git op=get target=h outcome=found"
-            ),
+            c(AuditKind::CredentialHelper, "helper=git op=get target=h outcome=found"),
             [Class::CredentialHelper]
         );
         assert!(
-            c(
-                AuditKind::CredentialHelper,
-                "helper=git op=store target=h outcome=stored"
-            )
-            .is_empty()
+            c(AuditKind::CredentialHelper, "helper=git op=store target=h outcome=stored")
+                .is_empty()
         );
+        assert_eq!(c(AuditKind::SecretVerified, "outcome=match field=password"), [Class::Verify]);
         assert_eq!(
-            c(AuditKind::SecretVerified, "outcome=match field=password"),
-            [Class::Verify]
-        );
-        assert_eq!(
-            c(
-                AuditKind::SecretVerified,
-                "outcome=no_match many_compares=1"
-            ),
+            c(AuditKind::SecretVerified, "outcome=no_match many_compares=1"),
             [Class::Verify, Class::RateLimited]
         );
         assert_eq!(c(AuditKind::SendCreated, "send=1 kind=text"), [Class::Send]);
@@ -363,30 +338,12 @@ mod tests {
         assert_eq!(c(AuditKind::AccessDenied, "no grant"), [Class::Denied]);
         assert_eq!(c(AuditKind::ApprovalDenied, ""), [Class::Denied]);
         assert_eq!(c(AuditKind::ApprovalTimedOut, ""), [Class::TimedOut]);
-        assert_eq!(
-            c(AuditKind::SshSign, "outcome=denied_by_policy"),
-            [Class::Denied]
-        );
-        assert_eq!(
-            c(AuditKind::SshSign, "outcome=timed_out"),
-            [Class::TimedOut]
-        );
-        assert_eq!(
-            c(AuditKind::SshSign, "outcome=account is locked"),
-            [Class::Errors]
-        );
-        assert_eq!(
-            c(AuditKind::CredentialHelper, "op=get outcome=denied"),
-            [Class::Denied]
-        );
-        assert_eq!(
-            c(AuditKind::CredentialHelper, "op=get outcome=error"),
-            [Class::Errors]
-        );
-        assert_eq!(
-            c(AuditKind::SecretVerified, "outcome=error"),
-            [Class::Errors]
-        );
+        assert_eq!(c(AuditKind::SshSign, "outcome=denied_by_policy"), [Class::Denied]);
+        assert_eq!(c(AuditKind::SshSign, "outcome=timed_out"), [Class::TimedOut]);
+        assert_eq!(c(AuditKind::SshSign, "outcome=account is locked"), [Class::Errors]);
+        assert_eq!(c(AuditKind::CredentialHelper, "op=get outcome=denied"), [Class::Denied]);
+        assert_eq!(c(AuditKind::CredentialHelper, "op=get outcome=error"), [Class::Errors]);
+        assert_eq!(c(AuditKind::SecretVerified, "outcome=error"), [Class::Errors]);
         assert_eq!(c(AuditKind::RelayBypassRejected, "x"), [Class::RelayBypass]);
         assert_eq!(c(AuditKind::MirrorFailed, "x"), [Class::MirrorFailed]);
         assert!(c(AuditKind::Unlocked, "x").is_empty());
@@ -396,16 +353,8 @@ mod tests {
     fn windows_include_only_recent_events() {
         let s = Stats::default();
         s.record(&ev(AuditKind::AccessAllowed, 0, "mode=exec")); // 7 d ago
-        s.record(&ev(
-            AuditKind::AccessAllowed,
-            6 * 24 * 3600 - 600,
-            "mode=exec",
-        )); // 1 d 10 min ago
-        s.record(&ev(
-            AuditKind::AccessAllowed,
-            7 * 24 * 3600 - 1800,
-            "mode=exec",
-        )); // 30 min ago
+        s.record(&ev(AuditKind::AccessAllowed, 6 * 24 * 3600 - 600, "mode=exec")); // 1 d 10 min ago
+        s.record(&ev(AuditKind::AccessAllowed, 7 * 24 * 3600 - 1800, "mode=exec")); // 30 min ago
         s.record(&ev(AuditKind::AccessDenied, 7 * 24 * 3600 - 60, "x")); // 1 min ago
         let now = t(7 * 24 * 3600);
         let h = s.counters(StatusWindow::Hour, now);
@@ -444,11 +393,7 @@ mod tests {
         let mut text = String::new();
         // 20 000 old events (~3 MiB, more than one chunk), then 3 recent ones.
         for i in 0..20_000 {
-            let e = ev(
-                AuditKind::AccessAllowed,
-                -30 * 24 * 3600 + i,
-                "targets=OLD mode=exec",
-            );
+            let e = ev(AuditKind::AccessAllowed, -30 * 24 * 3600 + i, "targets=OLD mode=exec");
             text.push_str(&serde_json::to_string(&e).unwrap());
             text.push('\n');
         }

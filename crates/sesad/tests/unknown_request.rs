@@ -25,8 +25,5 @@ async fn an_unknown_request_gets_an_error_and_keeps_the_connection() {
         other => panic!("expected an error, got {other:?}"),
     }
     // the connection still works
-    assert!(matches!(
-        ap.call(Request::Status).await,
-        Response::Status { .. }
-    ));
+    assert!(matches!(ap.call(Request::Status).await, Response::Status { .. }));
 }

@@ -167,26 +167,15 @@ fn renew_to_send(p: &PendingApproval, st: &State) -> Option<u64> {
 /// a grant's pattern); otherwise the default would silently become "any command".
 fn pattern_needed(p: &PendingApproval, st: &State, existing: &[GrantHandle]) -> bool {
     let Some(cmd) = (match &p.kind {
-        PendingKind::Access {
-            command: Some(c),
-            ssh: None,
-            why,
-            ..
-        } if !matches!(
-            why,
-            ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse
-        ) =>
+        PendingKind::Access { command: Some(c), ssh: None, why, .. }
+            if !matches!(why, ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse) =>
         {
             Some(c.trim())
         }
         // a login pick (ssh key / password choice) creates no grant: the pattern has no effect
         PendingKind::PickItem { login: true, .. } => None,
-        PendingKind::PickItem {
-            command: Some(c), ..
-        }
-        | PendingKind::Multi {
-            command: Some(c), ..
-        } => Some(c.trim()),
+        PendingKind::PickItem { command: Some(c), .. }
+        | PendingKind::Multi { command: Some(c), .. } => Some(c.trim()),
         _ => None,
     }) else {
         return false;
@@ -198,9 +187,7 @@ fn pattern_needed(p: &PendingApproval, st: &State, existing: &[GrantHandle]) -> 
     if exact_issue(cmd).is_none() && !(ssh_string && st.command_pattern.is_none()) {
         return false;
     }
-    if let Some(g) = st
-        .extend
-        .and_then(|id| existing.iter().find(|g| g.grant_id == id))
+    if let Some(g) = st.extend.and_then(|id| existing.iter().find(|g| g.grant_id == id))
         && keep_covers(g.command_pattern.as_deref(), Some(cmd))
         && st.command_pattern == g.command_pattern
     {
@@ -216,10 +203,7 @@ fn shared_limit(c: &sesa_core::model::CallerContext) -> Option<u64> {
     if c.oidc.is_some() {
         return Some(sesa_core::oidc::DEFAULT_MAX_GRANT_SECS);
     }
-    c.relay
-        .as_ref()
-        .filter(|r| r.is_shared())
-        .map(|r| r.shared_max_secs.unwrap_or(0))
+    c.relay.as_ref().filter(|r| r.is_shared()).map(|r| r.shared_max_secs.unwrap_or(0))
 }
 
 /// The binding options of a caller's container, in the order `[i]` cycles through them (compose
@@ -228,14 +212,10 @@ pub fn container_options(
     c: &sesa_core::model::CallerContext,
 ) -> Vec<sesa_core::container::ContainerBinding> {
     match c.container.as_ref().filter(|k| !k.reported) {
-        Some(k) => [
-            k.compose_binding(),
-            k.devcontainer_binding(),
-            k.image_binding(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
+        Some(k) => [k.compose_binding(), k.devcontainer_binding(), k.image_binding()]
+            .into_iter()
+            .flatten()
+            .collect(),
         None => Vec::new(),
     }
 }
@@ -266,10 +246,7 @@ fn render_container(o: &mut String, c: &sesa_core::model::CallerContext, st: &St
         "Container: {} ({}){}\n",
         clean(&k.id),
         k.runtime,
-        k.name
-            .as_deref()
-            .map(|n| format!(" name {}", clean(n)))
-            .unwrap_or_default()
+        k.name.as_deref().map(|n| format!(" name {}", clean(n))).unwrap_or_default()
     ));
     if k.inspected {
         if let Some(i) = &k.image {
@@ -357,11 +334,7 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
         if !i.process_chain.is_empty() {
             o.push_str(&format!(
                 "Process:  {}\n",
-                i.process_chain
-                    .iter()
-                    .map(|p| clean(p))
-                    .collect::<Vec<_>>()
-                    .join(" < ")
+                i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
             ));
         }
         o.push_str(&format!("Command:  {}\n", clean(&i.command)));
@@ -377,10 +350,7 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
                 "{}://{}{}",
                 clean(i.protocol.as_deref().unwrap_or("https")),
                 clean(&i.target),
-                i.path
-                    .as_deref()
-                    .map(|p| format!("/{}", clean(p)))
-                    .unwrap_or_default()
+                i.path.as_deref().map(|p| format!("/{}", clean(p))).unwrap_or_default()
             ),
         ),
     };
@@ -388,11 +358,7 @@ fn helper_lines(i: &sesa_client::proto::HelperInfo) -> String {
     if !i.process_chain.is_empty() {
         o.push_str(&format!(
             "Process:  {}\n",
-            i.process_chain
-                .iter()
-                .map(|p| clean(p))
-                .collect::<Vec<_>>()
-                .join(" < ")
+            i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
         ));
     }
     o.push_str(&format!("Command:  {}\n", clean(&i.command)));
@@ -410,11 +376,9 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
         clean(&i.fingerprint)
     ));
     let host = match (&i.host, &i.host_key) {
-        (Some(h), Some(k)) if i.host_reported => format!(
-            "{}  (reported by relay, unverified; host key {})",
-            clean(h),
-            clean(k)
-        ),
+        (Some(h), Some(k)) if i.host_reported => {
+            format!("{}  (reported by relay, unverified; host key {})", clean(h), clean(k))
+        }
         (Some(h), Some(k)) => format!("{}  (host key {})", clean(h), clean(k)),
         (None, Some(k)) => format!("unknown name  (host key {})", clean(k)),
         _ => "unknown (no session-bind: not an ssh login)".to_owned(),
@@ -459,11 +423,7 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
     if !i.process_chain.is_empty() {
         o.push_str(&format!(
             "Process:  {}\n",
-            i.process_chain
-                .iter()
-                .map(|p| clean(p))
-                .collect::<Vec<_>>()
-                .join(" < ")
+            i.process_chain.iter().map(|p| clean(p)).collect::<Vec<_>>().join(" < ")
         ));
     }
     if i.host_reported
@@ -483,9 +443,7 @@ fn ssh_lines(i: &sesa_client::proto::SshSignInfo) -> String {
 
 /// Replaces control characters (terminal escape injection by an agent-supplied string).
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// Caller block of a request that came through a relay: the data is reported by the relay,
@@ -494,16 +452,10 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
     let host = c.host.as_deref().unwrap_or("unknown");
     o.push_str(&format!("Host:     REMOTE: {}\n", clean(host)));
     if let Some(r) = &c.relay {
-        o.push_str(&format!(
-            "Via:      relay user {} (paired relay)\n",
-            clean(&r.relay_user)
-        ));
+        o.push_str(&format!("Via:      relay user {} (paired relay)\n", clean(&r.relay_user)));
     }
     if let Some(r) = &c.relay {
-        o.push_str(&format!(
-            "Trust:    {}\n",
-            crate::fmt::relay_trust_label(r.trust)
-        ));
+        o.push_str(&format!("Trust:    {}\n", crate::fmt::relay_trust_label(r.trust)));
         if r.trust_override {
             // replaces the closing newline of the line above
             o.pop();
@@ -548,21 +500,13 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
     o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
     o.push_str(&format!(
         "Process:  {} (pid {}, uid {})\n",
-        clean(
-            &c.exe
-                .as_ref()
-                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-        ),
+        clean(&c.exe.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string())),
         c.pid,
         c.uid
     ));
     o.push_str(&format!(
         "Dir:      {}\n",
-        clean(
-            &c.cwd
-                .as_ref()
-                .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-        )
+        clean(&c.cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
     ));
     if let Some(r) = &c.relay {
         if let Some(p) = &r.project {
@@ -582,11 +526,7 @@ fn render_remote_caller(o: &mut String, c: &sesa_core::model::CallerContext) {
 
 pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>) -> String {
     let mut o = String::new();
-    o.push_str(&format!(
-        "\n=== Approval request {} (expires {}) ===\n",
-        p.id,
-        ts(p.expires_at)
-    ));
+    o.push_str(&format!("\n=== Approval request {} (expires {}) ===\n", p.id, ts(p.expires_at)));
     o.push_str(&format!(
         "Agent:    {} ({})\n",
         clean(&p.agent_name),
@@ -623,34 +563,18 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
         o.push_str(&format!("Anchor:   {}\n", clean(&anchor)));
         o.push_str(&format!(
             "Caller:   {} (pid {}, uid {})\n",
-            clean(
-                &c.exe
-                    .as_ref()
-                    .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-            ),
+            clean(&c.exe.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string())),
             c.pid,
             c.uid
         ));
         o.push_str(&format!(
             "Dir:      {}\n",
-            clean(
-                &c.cwd
-                    .as_ref()
-                    .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-            )
+            clean(&c.cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
         ));
-        o.push_str(&format!(
-            "Host:     {}\n",
-            clean(c.host.as_deref().unwrap_or("unknown"))
-        ));
+        o.push_str(&format!("Host:     {}\n", clean(c.host.as_deref().unwrap_or("unknown"))));
         render_container(&mut o, c, st, true);
     }
-    render_oidc(
-        &mut o,
-        c,
-        st,
-        !matches!(p.kind, PendingKind::Pairing { .. }),
-    );
+    render_oidc(&mut o, c, st, !matches!(p.kind, PendingKind::Pairing { .. }));
     match &p.kind {
         PendingKind::Pairing {
             code,
@@ -700,10 +624,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     o.push_str(&format!("  {}\n", clean(&e.display)));
                 }
                 for u in proposed_unresolved {
-                    o.push_str(&format!(
-                        "  {} (could not be resolved, ignored)\n",
-                        clean(u)
-                    ));
+                    o.push_str(&format!("  {} (could not be resolved, ignored)\n", clean(u)));
                 }
             }
             o.push_str(if relay.is_some() {
@@ -717,14 +638,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str(&super::share::render_send(&p.kind, e));
             }
         }
-        PendingKind::CaptureCommand {
-            command,
-            cwd,
-            captures,
-            reason,
-            context,
-            ..
-        } => {
+        PendingKind::CaptureCommand { command, cwd, captures, reason, context, .. } => {
             if captures.is_empty() {
                 o.push_str("Request:  run a command OUTSIDE the agent's sandbox (no secret is injected, nothing is stored)\n");
             } else {
@@ -737,10 +651,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             o.push_str(&format!(
                 "Run in:   {}\n",
-                clean(
-                    &cwd.as_ref()
-                        .map_or_else(|| "unknown".into(), |e| e.display().to_string())
-                )
+                clean(&cwd.as_ref().map_or_else(|| "unknown".into(), |e| e.display().to_string()))
             ));
             o.push_str(&format!(
                 "Captures: {} ({})\n",
@@ -787,9 +698,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     "WARNING:  outside the agent's search scope - approve only if you expect this\n",
                 );
             }
-            let acct = item
-                .map(|i| format!("  [account {}]", i.account))
-                .unwrap_or_default();
+            let acct = item.map(|i| format!("  [account {}]", i.account)).unwrap_or_default();
             let rep = if item.is_some_and(|i| i.item.reprompt) {
                 "  (master password re-prompt item)"
             } else {
@@ -806,11 +715,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             o.push_str(&format!(
                 "Mapping:  {}{}\n",
                 mapping_names(m),
-                if st.mapping.is_some() {
-                    "   (edited)"
-                } else {
-                    ""
-                }
+                if st.mapping.is_some() { "   (edited)" } else { "" }
             ));
             if let Some(v) = verify {
                 o.push_str("Mode:     compare only - the value is not revealed\n");
@@ -928,11 +833,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                         clean
                     )
                 ));
-                let extend_key = if existing_grants.is_empty() {
-                    ""
-                } else {
-                    "   [x] extend a grant"
-                };
+                let extend_key =
+                    if existing_grants.is_empty() { "" } else { "   [x] extend a grant" };
                 let approve_label = match st
                     .extend
                     .and_then(|id| existing_grants.iter().find(|g| g.grant_id == id))
@@ -1049,10 +951,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 parts.len() + usize::from(!pick_targets.is_empty())
             ));
             for (i, part) in parts.iter().enumerate() {
-                let name = part
-                    .item_display
-                    .clone()
-                    .unwrap_or_else(|| part.item.to_string());
+                let name = part.item_display.clone().unwrap_or_else(|| part.item.to_string());
                 o.push_str(&format!(
                     "  {}. {} [{}]  {}\n",
                     i + 1,
@@ -1102,11 +1001,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str(&picked_lines(st, pick_targets));
             }
             o.push_str(&settings_lines(st));
-            let pick_key = if pick_targets.is_empty() {
-                ""
-            } else {
-                "   [p] pick item and fields"
-            };
+            let pick_key = if pick_targets.is_empty() { "" } else { "   [p] pick item and fields" };
             o.push_str(&format!("\n[a] approve all   [d] deny (default){pick_key}   [t] duration   [o] output mode   [c] command pattern   [r] renew interval   [q] quit\n"));
         }
     }
@@ -1152,10 +1047,7 @@ pub fn review_block(p: &PendingApproval) -> String {
         o.push_str("  deep review running...\n");
     }
     if let Some(d) = &p.deep {
-        o.push_str(&format!(
-            "Deep review ({}):\n",
-            clean(d.model.as_deref().unwrap_or("model"))
-        ));
+        o.push_str(&format!("Deep review ({}):\n", clean(d.model.as_deref().unwrap_or("model"))));
         o.push_str(&detail_lines(d, &d.findings));
     }
     o
@@ -1231,11 +1123,7 @@ fn renders_line(renders: &[String]) -> String {
         format!(
             "Renders:  {} file(s): {}\n",
             renders.len(),
-            renders
-                .iter()
-                .map(|r| clean(r))
-                .collect::<Vec<_>>()
-                .join(", ")
+            renders.iter().map(|r| clean(r)).collect::<Vec<_>>().join(", ")
         )
     }
 }
@@ -1244,28 +1132,19 @@ fn renders_line(renders: &[String]) -> String {
 fn picked_lines(st: &State, targets: &[TargetHint]) -> String {
     let mut o = String::new();
     match (&st.picked, &st.mapping) {
-        (Some((_, name)), Some(m)) => o.push_str(&format!(
-            "Picked:   {} -> {}\n",
-            clean(name),
-            mapping_names(m)
-        )),
+        (Some((_, name)), Some(m)) => {
+            o.push_str(&format!("Picked:   {} -> {}\n", clean(name), mapping_names(m)))
+        }
         _ => o.push_str("Picked:   (nothing yet: press [p])\n"),
     }
     for (_, name, m) in &st.more {
-        o.push_str(&format!(
-            "Picked:   {} -> {}\n",
-            clean(name),
-            mapping_names(m)
-        ));
+        o.push_str(&format!("Picked:   {} -> {}\n", clean(name), mapping_names(m)));
     }
     let open = open_targets(st, targets);
     if st.picked.is_some() && !open.is_empty() {
         o.push_str(&format!(
             "Open:     {} (press [p] to pick another item for them)\n",
-            open.iter()
-                .map(|t| t.target.clone())
-                .collect::<Vec<_>>()
-                .join(", ")
+            open.iter().map(|t| t.target.clone()).collect::<Vec<_>>().join(", ")
         ));
     }
     o
@@ -1277,9 +1156,7 @@ fn settings_lines(st: &State) -> String {
         st.duration,
         format_secs(st.renew),
         st.output,
-        st.command_pattern
-            .as_deref()
-            .map_or_else(|| "(any command)".to_owned(), clean)
+        st.command_pattern.as_deref().map_or_else(|| "(any command)".to_owned(), clean)
     )
 }
 
@@ -1291,10 +1168,7 @@ fn open_targets<'a>(st: &State, targets: &'a [TargetHint]) -> Vec<&'a TargetHint
         .chain(st.more.iter().map(|(_, _, m)| m))
         .flat_map(|m| m.entries().iter().map(|e| e.target.to_string()))
         .collect();
-    targets
-        .iter()
-        .filter(|t| !mapped.contains(&t.target))
-        .collect()
+    targets.iter().filter(|t| !mapped.contains(&t.target)).collect()
 }
 
 /// The groups of a decision: `[(reference, mapping)]`; `None` when nothing was picked.
@@ -1318,9 +1192,7 @@ pub fn describe_grant(g: &GrantHandle) -> String {
             g.expires_at.map_or_else(|| "unlimited".to_owned(), ts)
         },
         g.output_mode,
-        g.command_pattern
-            .as_deref()
-            .map_or_else(|| "any".to_owned(), clean)
+        g.command_pattern.as_deref().map_or_else(|| "any".to_owned(), clean)
     )
 }
 
@@ -1347,11 +1219,8 @@ pub fn default_selector(
 
 /// Items matching the hint words first (stable otherwise).
 pub fn order_by_hint(items: &[ListedItem], hint: Option<&str>) -> Vec<ListedItem> {
-    let words: Vec<String> = hint
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect();
+    let words: Vec<String> =
+        hint.unwrap_or_default().split_whitespace().map(str::to_lowercase).collect();
     let score = |li: &ListedItem| {
         let n = li.item.name.to_lowercase();
         words.iter().filter(|w| n.contains(w.as_str())).count()
@@ -1371,10 +1240,7 @@ fn map_targets(
     use sesa_core::mapping::{EnvName, MappingEntry};
     let available = selectors_of(item);
     if available.is_empty() {
-        return Err(CliError::err(format!(
-            "item `{}` has no selectable fields",
-            item.name
-        )));
+        return Err(CliError::err(format!("item `{}` has no selectable fields", item.name)));
     }
     let mut labels: Vec<String> = available.iter().map(ToString::to_string).collect();
     let skippable = targets.len() > 1;
@@ -1398,9 +1264,7 @@ fn map_targets(
         });
     }
     if entries.is_empty() {
-        return Err(CliError::err(
-            "no target was mapped to a field of this item",
-        ));
+        return Err(CliError::err("no target was mapped to a field of this item"));
     }
     Ok(Mapping::new(entries)?)
 }
@@ -1409,9 +1273,9 @@ fn map_targets(
 fn pick_info(k: &PendingKind) -> Option<(&[TargetHint], Option<&str>)> {
     match k {
         PendingKind::PickItem { targets, hint, .. } => Some((targets, hint.as_deref())),
-        PendingKind::Multi {
-            pick_targets, hint, ..
-        } if !pick_targets.is_empty() => Some((pick_targets, hint.as_deref())),
+        PendingKind::Multi { pick_targets, hint, .. } if !pick_targets.is_empty() => {
+            Some((pick_targets, hint.as_deref()))
+        }
         _ => None,
     }
 }
@@ -1434,11 +1298,8 @@ async fn pick_item(
         st.mapping = None;
         st.more.clear();
     }
-    let remaining: Vec<&TargetHint> = if continuing {
-        open_targets(st, targets)
-    } else {
-        targets.iter().collect()
-    };
+    let remaining: Vec<&TargetHint> =
+        if continuing { open_targets(st, targets) } else { targets.iter().collect() };
     let ordered = order_by_hint(items, hint);
     let li = &ordered[choose_item(&ordered)?];
     if li.outside_scope
@@ -1472,31 +1333,15 @@ async fn pick_item(
 /// Choose which existing grant to extend (or none).
 fn pick_extend(existing: &[GrantHandle], current: Option<GrantId>) -> Res<Option<GrantId>> {
     let mut labels = vec!["create a NEW grant (default)".to_owned()];
-    labels.extend(
-        existing
-            .iter()
-            .map(|g| format!("extend {}", describe_grant(g))),
-    );
-    let default = current
-        .and_then(|c| existing.iter().position(|g| g.grant_id == c))
-        .map_or(0, |i| i + 1);
-    let i = Select::new()
-        .with_prompt("Approve as")
-        .items(&labels)
-        .default(default)
-        .interact()?;
-    Ok(if i == 0 {
-        None
-    } else {
-        Some(existing[i - 1].grant_id)
-    })
+    labels.extend(existing.iter().map(|g| format!("extend {}", describe_grant(g))));
+    let default =
+        current.and_then(|c| existing.iter().position(|g| g.grant_id == c)).map_or(0, |i| i + 1);
+    let i = Select::new().with_prompt("Approve as").items(&labels).default(default).interact()?;
+    Ok(if i == 0 { None } else { Some(existing[i - 1].grant_id) })
 }
 
 fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
-    let PendingKind::Access {
-        item, item_display, ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { item, item_display, .. } = &p.kind else {
         return None;
     };
     items.iter().find(|li| {
@@ -1558,10 +1403,7 @@ fn pick_duration(limit: Option<u64>) -> Res<GrantDuration> {
 fn pick_output() -> Res<OutputMode> {
     const MODES: [(&str, OutputMode); 3] = [
         ("masked (agent sees masked output)", OutputMode::Masked),
-        (
-            "exit-code-only (agent sees only the exit code)",
-            OutputMode::ExitCodeOnly,
-        ),
+        ("exit-code-only (agent sees only the exit code)", OutputMode::ExitCodeOnly),
         ("none (agent sees only success/failure)", OutputMode::None),
     ];
     let i = Select::new()
@@ -1604,9 +1446,7 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     // ssh / scp approvals: everything on this host (ADR 0038)
     v.extend(sesa_core::model::ssh_host_pattern(c));
     // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command.
-    let ssh_like = ["ssh ", "ssh-su ", "scp-up ", "scp-down "]
-        .iter()
-        .any(|v| c.starts_with(v));
+    let ssh_like = ["ssh ", "ssh-su ", "scp-up ", "scp-down "].iter().any(|v| c.starts_with(v));
     if let Some((first, _)) = c.split_once(' ')
         && !ssh_like
     {
@@ -1635,24 +1475,13 @@ pub fn exact_issue(command: &str) -> Option<&'static str> {
 /// The command of a grant-making request that cannot be remembered "exactly" (and why).
 fn exact_problem(p: &PendingApproval) -> Option<&'static str> {
     match &p.kind {
-        PendingKind::Access {
-            command: Some(c),
-            ssh: None,
-            why,
-            ..
-        } if !matches!(
-            why,
-            ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse
-        ) =>
+        PendingKind::Access { command: Some(c), ssh: None, why, .. }
+            if !matches!(why, ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse) =>
         {
             exact_issue(c)
         }
-        PendingKind::PickItem {
-            command: Some(c), ..
-        }
-        | PendingKind::Multi {
-            command: Some(c), ..
-        } => exact_issue(c),
+        PendingKind::PickItem { command: Some(c), .. }
+        | PendingKind::Multi { command: Some(c), .. } => exact_issue(c),
         _ => None,
     }
 }
@@ -1662,9 +1491,7 @@ fn exact_problem(p: &PendingApproval) -> Option<&'static str> {
 /// signatures or for an unsafe command, any command (the caller then defaults to `once`).
 fn default_command_pattern(p: &PendingApproval) -> Option<String> {
     match &p.kind {
-        PendingKind::Access {
-            command, ssh: None, ..
-        }
+        PendingKind::Access { command, ssh: None, .. }
         | PendingKind::PickItem { command, .. }
         | PendingKind::Multi { command, .. } => command
             .as_deref()
@@ -1678,19 +1505,13 @@ fn default_command_pattern(p: &PendingApproval) -> Option<String> {
 fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
     // An unbound grant never serves ssh/scp strings: "any command" is not offered for them.
     let no_any = command.is_some_and(|c| sesa_core::model::is_ssh_command_string(c.trim()));
-    let mut items = if no_any {
-        vec![]
-    } else {
-        vec![first.to_owned()]
-    };
+    let mut items = if no_any { vec![] } else { vec![first.to_owned()] };
     let sugg = command.map(pattern_suggestions).unwrap_or_default();
     items.extend(sugg.iter().cloned());
     items.push("custom glob...".to_owned());
     // The current pattern is preselected when it is one of the suggestions.
     let off = usize::from(!no_any);
-    let default = current
-        .and_then(|c| sugg.iter().position(|s| s == c))
-        .map_or(0, |i| i + off);
+    let default = current.and_then(|c| sugg.iter().position(|s| s == c)).map_or(0, |i| i + off);
     let i = Select::new()
         .with_prompt("Allow only commands matching")
         .items(&items)
@@ -1705,19 +1526,13 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
             .interact_text()?;
         let pat = s.trim().to_owned();
         if no_any && pat.is_empty() {
-            return Err(CliError::err(
-                "an ssh/scp approval needs a host or command pattern",
-            ));
+            return Err(CliError::err("an ssh/scp approval needs a host or command pattern"));
         }
         // The daemon refuses a pattern that does not cover the command itself.
-        if let Some(c) = command
-            .map(str::trim)
-            .filter(|c| !c.is_empty() && !pat.is_empty())
+        if let Some(c) = command.map(str::trim).filter(|c| !c.is_empty() && !pat.is_empty())
             && !sesa_core::model::command_pattern_match(&pat, c)
         {
-            return Err(CliError::err(
-                "the pattern does not cover the requested command",
-            ));
+            return Err(CliError::err("the pattern does not cover the requested command"));
         }
         Ok(Some(pat).filter(|s| !s.is_empty()))
     } else {
@@ -1737,10 +1552,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             .map(|a| a.id),
         _ => None,
     };
-    let mut items = c
-        .list_items_scoped(None, scope_of)
-        .await
-        .unwrap_or_default();
+    let mut items = c.list_items_scoped(None, scope_of).await.unwrap_or_default();
     // A `uri:` request with several matches: only the matching items can be picked.
     if let PendingKind::PickItem { candidates, .. } = &p.kind {
         crate::picker::restrict_to_candidates(&mut items, candidates);
@@ -1749,10 +1561,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     // A lease renewal and a light use confirmation (I1) need no grant settings.
     let renewing = matches!(
         &p.kind,
-        PendingKind::Access {
-            why: ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse,
-            ..
-        }
+        PendingKind::Access { why: ApprovalReason::LeaseExpired | ApprovalReason::ConfirmUse, .. }
     );
     let renew = match &p.kind {
         PendingKind::Access { agent_id, .. }
@@ -1804,28 +1613,13 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         container: if p.caller.remote {
             None
         } else {
-            p.caller
-                .container
-                .as_ref()
-                .filter(|k| !k.reported)
-                .and_then(|k| k.suggested_binding())
+            p.caller.container.as_ref().filter(|k| !k.reported).and_then(|k| k.suggested_binding())
         },
-        edits: Edits {
-            renew_orig: renew,
-            ..Edits::default()
-        },
+        edits: Edits { renew_orig: renew, ..Edits::default() },
     };
     // An extension that is preselected (a handle's grant that does not cover the command)
     // starts with that grant's duration class and pattern.
-    if let (
-        Some(g),
-        PendingKind::Access {
-            existing_grants,
-            command,
-            ..
-        },
-    ) = (st.extend, &p.kind)
-    {
+    if let (Some(g), PendingKind::Access { existing_grants, command, .. }) = (st.extend, &p.kind) {
         apply_extend(
             &mut st,
             existing_grants,
@@ -1843,12 +1637,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         };
         if let (
             Some(edit),
-            PendingKind::Send {
-                max_expiry_secs,
-                max_access_cap,
-                url_to_agent,
-                ..
-            },
+            PendingKind::Send { max_expiry_secs, max_access_cap, url_to_agent, .. },
         ) = (st.send.as_mut(), &p.kind)
         {
             match key {
@@ -1989,11 +1778,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     | PendingKind::Multi { command, .. } => command.clone(),
                     PendingKind::Pairing { .. } | PendingKind::Send { .. } => None,
                 };
-                let first = if is_capture {
-                    "this exact command"
-                } else {
-                    "any command (no restriction)"
-                };
+                let first =
+                    if is_capture { "this exact command" } else { "any command (no restriction)" };
                 match pick_pattern(cmd.as_deref(), st.command_pattern.as_deref(), first) {
                     Ok(v) => {
                         st.command_pattern = v;
@@ -2013,9 +1799,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 }
             }
             Key::Char('x' | 'X') if !renewing => {
-                if let PendingKind::Access {
-                    existing_grants, ..
-                } = &p.kind
+                if let PendingKind::Access { existing_grants, .. } = &p.kind
                     && !existing_grants.is_empty()
                 {
                     match pick_extend(existing_grants, st.extend) {
@@ -2036,9 +1820,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                 // Only a changed interval is sent: the agent keeps the value it has.
                 // (a pairing has no agent yet: its interval is always sent).
                 d.renew_secs = renew_to_send(&p, &st);
-                if let PendingKind::Access {
-                    existing_grants, ..
-                } = &p.kind
+                if let PendingKind::Access { existing_grants, .. } = &p.kind
                     && pattern_needed(&p, &st, existing_grants)
                 {
                     eprintln!(
@@ -2046,10 +1828,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     );
                     continue;
                 }
-                if matches!(
-                    &p.kind,
-                    PendingKind::PickItem { .. } | PendingKind::Multi { .. }
-                ) && pattern_needed(&p, &st, &[])
+                if matches!(&p.kind, PendingKind::PickItem { .. } | PendingKind::Multi { .. })
+                    && pattern_needed(&p, &st, &[])
                 {
                     eprintln!(
                         "This command cannot be remembered as it is (wildcards, several lines, too long, or an ssh/scp command that needs a host pattern): choose the allowed commands with [c] first."
@@ -2105,13 +1885,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     d.command_pattern = st.command_pattern.clone();
                     let reveal = matches!(
                         &p.kind,
-                        PendingKind::PickItem {
-                            mode: AccessMode::Reveal,
-                            ..
-                        } | PendingKind::Multi {
-                            mode: AccessMode::Reveal,
-                            ..
-                        }
+                        PendingKind::PickItem { mode: AccessMode::Reveal, .. }
+                            | PendingKind::Multi { mode: AccessMode::Reveal, .. }
                     );
                     if reveal
                         && !Confirm::new()
@@ -2125,11 +1900,10 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     let mut reprompt_ok = true;
                     for (r, _) in &groups {
                         let li = items.iter().find(|li| {
-                            r.parse::<sesa_core::item_ref::ItemRefInput>()
-                                .is_ok_and(|x| {
-                                    matches!(&x.item, ItemKey::Id(u) if *u == li.item.id)
-                                        && x.account.as_ref().is_none_or(|a| a == &li.account)
-                                })
+                            r.parse::<sesa_core::item_ref::ItemRefInput>().is_ok_and(|x| {
+                                matches!(&x.item, ItemKey::Id(u) if *u == li.item.id)
+                                    && x.account.as_ref().is_none_or(|a| a == &li.account)
+                            })
                         });
                         if let Some(li) = li.filter(|i| i.item.reprompt) {
                             let typed: String = Input::new()
@@ -2262,13 +2036,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
 }
 
 fn edit_mapping(p: &PendingApproval, item: Option<&ListedItem>, st: &mut State) -> Res<()> {
-    let PendingKind::Access {
-        mapping,
-        item_display,
-        ssh,
-        ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { mapping, item_display, ssh, .. } = &p.kind else {
         return Ok(());
     };
     if ssh.is_some() {
@@ -2540,20 +2308,11 @@ mod tests {
         let mut st = state();
         st.container = p.caller.container.as_ref().unwrap().suggested_binding();
         let s = render_request(&p, &st, None);
-        assert!(
-            s.contains("Container: 0123456789ab (docker) name shop-web-1"),
-            "{s}"
-        );
+        assert!(s.contains("Container: 0123456789ab (docker) name shop-web-1"), "{s}");
         assert!(s.contains("image:   ghcr.io/acme/app:1.2"), "{s}");
         assert!(s.contains("project shop service web?[2J"), "{s}");
-        assert!(
-            s.contains("/workspaces/proj -> /home/u/projects/proj"),
-            "{s}"
-        );
-        assert!(
-            s.contains("Bind to:  compose_project=shop compose_service=web%1B[2J"),
-            "{s}"
-        );
+        assert!(s.contains("/workspaces/proj -> /home/u/projects/proj"), "{s}");
+        assert!(s.contains("Bind to:  compose_project=shop compose_service=web%1B[2J"), "{s}");
         assert!(!s.contains('\x1b'));
         // [i] cycles compose -> devcontainer -> image -> none -> compose
         let opts = container_options(&p.caller);
@@ -2591,13 +2350,7 @@ mod tests {
     fn existing_grants_and_extend_are_shown() {
         let mut p = pending("r");
         let g = GrantId::new();
-        if let PendingKind::Access {
-            existing_grants,
-            grant,
-            why,
-            ..
-        } = &mut p.kind
-        {
+        if let PendingKind::Access { existing_grants, grant, why, .. } = &mut p.kind {
             *existing_grants = vec![handle(g, "A=password", Some("npm *"))];
             *grant = Some(g);
             *why = ApprovalReason::CommandNotCovered;
@@ -2628,10 +2381,7 @@ mod tests {
         g.expires_at = Some(now + chrono::Duration::minutes(10));
         assert_eq!(extension_duration(&g, now, None), GrantDuration::For(900));
         g.expires_at = Some(now + chrono::Duration::days(3));
-        assert_eq!(
-            extension_duration(&g, now, None),
-            GrantDuration::For(7 * 86400)
-        );
+        assert_eq!(extension_duration(&g, now, None), GrantDuration::For(7 * 86400));
         g.expires_at = Some(now - chrono::Duration::days(3));
         assert_eq!(extension_duration(&g, now, None), GrantDuration::For(900));
     }
@@ -2682,14 +2432,8 @@ mod tests {
             "unlimited is capped"
         );
         g.expires_at = Some(now + chrono::Duration::days(3));
-        assert_eq!(
-            extension_duration(&g, now, Some(900)),
-            GrantDuration::For(900)
-        );
-        assert_eq!(
-            extension_duration(&g, now, Some(30 * 86400)),
-            GrantDuration::For(7 * 86400)
-        );
+        assert_eq!(extension_duration(&g, now, Some(900)), GrantDuration::For(900));
+        assert_eq!(extension_duration(&g, now, Some(30 * 86400)), GrantDuration::For(7 * 86400));
     }
 
     #[test]
@@ -2758,10 +2502,7 @@ mod tests {
         st.duration = GrantDuration::Once;
         st.extend = Some(g);
         st.command_pattern = Some("echo *".into());
-        assert!(
-            !pattern_needed(&p, &st, &existing),
-            "keeps the covering pattern"
-        );
+        assert!(!pattern_needed(&p, &st, &existing), "keeps the covering pattern");
         st.command_pattern = None;
         assert!(pattern_needed(&p, &st, &existing));
     }
@@ -2773,10 +2514,7 @@ mod tests {
         let mut st = state();
         st.duration = GrantDuration::Once;
         st.command_pattern = None;
-        assert!(
-            pattern_needed(&p, &st, &[]),
-            "even once: an unbound grant is never served"
-        );
+        assert!(pattern_needed(&p, &st, &[]), "even once: an unbound grant is never served");
         st.command_pattern = Some("ssh web1 *".into());
         assert!(!pattern_needed(&p, &st, &[]));
         assert_eq!(
@@ -2797,14 +2535,8 @@ mod tests {
         p.kind = PendingKind::PickItem {
             agent_id: sesa_core::ids::AgentId::new(),
             targets: vec![
-                TargetHint {
-                    target: "NB_USER".into(),
-                    selector: None,
-                },
-                TargetHint {
-                    target: "NB_PASS".into(),
-                    selector: Some("password".into()),
-                },
+                TargetHint { target: "NB_USER".into(), selector: None },
+                TargetHint { target: "NB_PASS".into(), selector: Some("password".into()) },
             ],
             hint: Some("netbox".into()),
             uri: None,
@@ -2837,10 +2569,7 @@ mod tests {
         st.picked = Some(("vw://home/alice/x".into(), "Netbox".into()));
         st.mapping = Some("NB_USER=username,NB_PASS=password".parse().unwrap());
         let s = render_request(&p, &st, None);
-        assert!(
-            s.contains("Picked:   Netbox -> NB_USER<-username, NB_PASS<-password"),
-            "{s}"
-        );
+        assert!(s.contains("Picked:   Netbox -> NB_USER<-username, NB_PASS<-password"), "{s}");
     }
 
     #[test]
@@ -2878,12 +2607,7 @@ mod tests {
             outside_scope: false,
             confirm_always: false,
         };
-        let items = vec![
-            mk("gitlab"),
-            mk("NetBox admin"),
-            mk("netbox api"),
-            mk("other"),
-        ];
+        let items = vec![mk("gitlab"), mk("NetBox admin"), mk("netbox api"), mk("other")];
         let o = order_by_hint(&items, Some("netbox admin"));
         assert_eq!(o[0].item.name, "NetBox admin");
         assert_eq!(o[1].item.name, "netbox api");
@@ -2900,13 +2624,7 @@ mod tests {
     #[test]
     fn compare_only_and_scope_warning_are_rendered() {
         let mut p = pending("check drift");
-        if let PendingKind::Access {
-            mode,
-            outside_scope,
-            verify,
-            ..
-        } = &mut p.kind
-        {
+        if let PendingKind::Access { mode, outside_scope, verify, .. } = &mut p.kind {
             *mode = AccessMode::Verify;
             *outside_scope = true;
             *verify = Some(Box::new(sesa_client::proto::VerifyInfo {
@@ -2955,10 +2673,7 @@ mod tests {
         let review = s.find("Review (advisory").expect("block");
         let keys = s.find("[a] approve").expect("keys");
         assert!(review < keys, "{s}");
-        assert!(
-            s.contains("! high network_exfil: curl can send data?[2J"),
-            "{s}"
-        );
+        assert!(s.contains("! high network_exfil: curl can send data?[2J"), "{s}");
         assert!(s.contains("! info x [llm, no evidence]: m"), "{s}");
         assert!(!s.contains('\x1b'));
     }
@@ -3010,10 +2725,7 @@ mod tests {
         assert!(render_request(&p, &state(), None).contains("[v] deep review   [q] quit"));
         p.deep_state = ReviewState::Running;
         let s = render_request(&p, &state(), None);
-        assert!(
-            s.contains("deep review running") && !s.contains("[v] deep review"),
-            "{s}"
-        );
+        assert!(s.contains("deep review running") && !s.contains("[v] deep review"), "{s}");
         p.deep_state = ReviewState::Done;
         p.deep = Some(ReviewDetail {
             model: Some("big".into()),
@@ -3038,10 +2750,7 @@ mod tests {
         let mut p = pending("r");
         p.kind = PendingKind::PickItem {
             agent_id: sesa_core::ids::AgentId::new(),
-            targets: vec![TargetHint {
-                target: "TOKEN".into(),
-                selector: Some("password".into()),
-            }],
+            targets: vec![TargetHint { target: "TOKEN".into(), selector: Some("password".into()) }],
             hint: Some("netbox".into()),
             uri: None,
             candidates: vec![],
@@ -3057,10 +2766,7 @@ mod tests {
             context: None,
         };
         let s = render_request(&p, &state(), None);
-        assert!(
-            s.contains("remembered id vw://h/a/0000 is no longer valid"),
-            "{s}"
-        );
+        assert!(s.contains("remembered id vw://h/a/0000 is no longer valid"), "{s}");
         assert!(s.contains("the item was not found; you pick it"), "{s}");
     }
 
@@ -3115,16 +2821,8 @@ mod tests {
             relay_host: "laptop".into(),
             relay_user: "ci".into(),
             chain: vec![
-                ReportedProcess {
-                    pid: 42,
-                    exe: Some("/usr/bin/sesa".into()),
-                    cmdline: vec![],
-                },
-                ReportedProcess {
-                    pid: 41,
-                    exe: Some("/usr/bin/claude".into()),
-                    cmdline: vec![],
-                },
+                ReportedProcess { pid: 42, exe: Some("/usr/bin/sesa".into()), cmdline: vec![] },
+                ReportedProcess { pid: 41, exe: Some("/usr/bin/claude".into()), cmdline: vec![] },
             ],
             project: Some("/work/proj".into()),
             route: None,
@@ -3205,10 +2903,7 @@ mod tests {
             workload: None,
         };
         let s = render_request(&p, &st, None);
-        assert!(
-            s.contains("Pairing request: codex@web (codex) for project /work/web"),
-            "{s}"
-        );
+        assert!(s.contains("Pairing request: codex@web (codex) for project /work/web"), "{s}");
         assert!(s.contains("Anchor:") && s.contains("ABC234"));
     }
 
@@ -3245,10 +2940,7 @@ mod tests {
         if let PendingKind::Access { command, .. } = &mut p.kind {
             *command = Some(" psql -c 'select 1' ".into());
         }
-        assert_eq!(
-            default_command_pattern(&p).as_deref(),
-            Some("psql -c 'select 1'")
-        );
+        assert_eq!(default_command_pattern(&p).as_deref(), Some("psql -c 'select 1'"));
         if let PendingKind::Access { command, .. } = &mut p.kind {
             *command = None;
         }
@@ -3257,10 +2949,7 @@ mod tests {
 
     #[test]
     fn pattern_suggestions_exact_and_first_word() {
-        assert_eq!(
-            pattern_suggestions("npm run build"),
-            ["npm run build", "npm *"]
-        );
+        assert_eq!(pattern_suggestions("npm run build"), ["npm run build", "npm *"]);
         assert_eq!(pattern_suggestions("ls"), ["ls"]);
     }
 
@@ -3295,10 +2984,7 @@ mod tests {
         // ssh-su: exact and "this host" (host, ssh user and su user), never a first-word `ssh-su *`
         assert_eq!(
             pattern_suggestions("ssh-su deploy@web1 --su root systemctl restart x"),
-            [
-                "ssh-su deploy@web1 --su root systemctl restart x",
-                "ssh-su deploy@web1 --su root *"
-            ]
+            ["ssh-su deploy@web1 --su root systemctl restart x", "ssh-su deploy@web1 --su root *"]
         );
     }
 
@@ -3322,9 +3008,7 @@ mod tests {
         let mut q = VecDeque::new();
         let (mut seen, mut done) = (HashSet::new(), HashSet::new());
         let p = pending("x");
-        let ev = || Event::NewApprovalRequest {
-            pending: Box::new(p.clone()),
-        };
+        let ev = || Event::NewApprovalRequest { pending: Box::new(p.clone()) };
         absorb(ev(), &mut q, &mut seen, &mut done);
         absorb(ev(), &mut q, &mut seen, &mut done);
         assert_eq!(q.len(), 1);

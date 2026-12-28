@@ -85,9 +85,8 @@ fn str_array<'a>(t: &'a mut Table, key: &str) -> Result<&'a mut Array, String> {
 /// the socket group and `SESA_SOCKET` (and `SESA_VAULT_SOCKET`) in the job environment.
 /// Idempotent; comments and the rest of the file stay as they are.
 pub fn edit_runner_config(text: &str, plan: &Plan, only: Option<&str>) -> Result<Edited, String> {
-    let mut doc: DocumentMut = text
-        .parse()
-        .map_err(|e| format!("the runner configuration is not valid TOML: {e}"))?;
+    let mut doc: DocumentMut =
+        text.parse().map_err(|e| format!("the runner configuration is not valid TOML: {e}"))?;
     let runners = doc
         .get_mut("runners")
         .and_then(Item::as_array_of_tables_mut)
@@ -95,20 +94,15 @@ pub fn edit_runner_config(text: &str, plan: &Plan, only: Option<&str>) -> Result
     let mut out = Edited::default();
     let mut names = Vec::new();
     for t in runners.iter_mut() {
-        let name = t
-            .get("name")
-            .and_then(Item::as_str)
-            .unwrap_or("(unnamed)")
-            .to_owned();
+        let name = t.get("name").and_then(Item::as_str).unwrap_or("(unnamed)").to_owned();
         names.push(name.clone());
         if only.is_some_and(|o| o != name) {
             continue;
         }
         let exec = t.get("executor").and_then(Item::as_str).unwrap_or("");
         if exec != "docker" {
-            out.skipped.push(format!(
-                "{name}: executor `{exec}` is not `docker` (nothing to mount)"
-            ));
+            out.skipped
+                .push(format!("{name}: executor `{exec}` is not `docker` (nothing to mount)"));
             continue;
         }
         match edit_one(t, plan, &name, &mut out) {
@@ -119,10 +113,7 @@ pub fn edit_runner_config(text: &str, plan: &Plan, only: Option<&str>) -> Result
     if let Some(o) = only
         && !names.iter().any(|n| n == o)
     {
-        return Err(format!(
-            "no runner named `{o}` (found: {})",
-            names.join(", ")
-        ));
+        return Err(format!("no runner named `{o}` (found: {})", names.join(", ")));
     }
     out.text = doc.to_string();
     Ok(out)
@@ -139,10 +130,8 @@ fn edit_one(t: &mut Table, plan: &Plan, name: &str, out: &mut Edited) -> Result<
     if w.get("docker").is_none() {
         w.insert("docker", Item::Table(Table::new()));
     }
-    let docker = w
-        .get_mut("docker")
-        .and_then(Item::as_table_mut)
-        .ok_or("`docker` is not a table")?;
+    let docker =
+        w.get_mut("docker").and_then(Item::as_table_mut).ok_or("`docker` is not a table")?;
     {
         let vols = str_array(docker, "volumes")?;
         for (want, container) in plan.volumes() {
@@ -208,10 +197,7 @@ fn edit_one(t: &mut Table, plan: &Plan, name: &str, out: &mut Edited) -> Result<
     // Do not leave behind the empty tables we may have created.
     if let Some(d) = w.get_mut("docker").and_then(Item::as_table_mut) {
         for k in ["volumes", "group_add"] {
-            if d.get(k)
-                .and_then(Item::as_array)
-                .is_some_and(Array::is_empty)
-            {
+            if d.get(k).and_then(Item::as_array).is_some_and(Array::is_empty) {
                 d.remove(k);
             }
         }
@@ -228,11 +214,8 @@ pub fn line_diff(old: &str, new: &str) -> String {
     let mut lcs = vec![vec![0usize; n.len() + 1]; o.len() + 1];
     for i in (0..o.len()).rev() {
         for j in (0..n.len()).rev() {
-            lcs[i][j] = if o[i] == n[j] {
-                lcs[i + 1][j + 1] + 1
-            } else {
-                lcs[i + 1][j].max(lcs[i][j + 1])
-            };
+            lcs[i][j] =
+                if o[i] == n[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
         }
     }
     // (tag, line): ' ' keep, '-' removed, '+' added
@@ -354,13 +337,10 @@ pub fn is_dynamic_elf(head: &[u8]) -> Option<bool> {
 
 /// Numeric id of a group name in `/etc/group`.
 fn gid_of(name: &str) -> Option<u32> {
-    std::fs::read_to_string("/etc/group")
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let mut f = l.split(':');
-            (f.next()? == name).then(|| f.nth(1)?.parse().ok())?
-        })
+    std::fs::read_to_string("/etc/group").ok()?.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then(|| f.nth(1)?.parse().ok())?
+    })
 }
 
 fn sudo_hint(a: &GitlabRunnerArgs, plan: &Plan) -> String {
@@ -379,10 +359,7 @@ fn sudo_hint(a: &GitlabRunnerArgs, plan: &Plan) -> String {
     if let Some(v) = &plan.vault_socket
         && let Some(n) = v.file_name()
     {
-        c.push_str(&format!(
-            " --jobs-vault-socket-name {}",
-            n.to_string_lossy()
-        ));
+        c.push_str(&format!(" --jobs-vault-socket-name {}", n.to_string_lossy()));
     }
     if let Some(r) = &a.runner {
         c.push_str(&format!(" --runner {r}"));
@@ -424,30 +401,20 @@ fn plan(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<Plan> {
         (None, Some(s)) => Some(s.clone()),
         (None, None) => None,
     };
-    let group = a
-        .jobs_group
-        .clone()
-        .or_else(|| relay.as_ref().and_then(|r| r.jobs_socket_group.clone()));
+    let group =
+        a.jobs_group.clone().or_else(|| relay.as_ref().and_then(|r| r.jobs_socket_group.clone()));
     let gid = match group {
         None => None,
-        Some(g) => Some(
-            g.parse::<u32>()
-                .ok()
-                .or_else(|| gid_of(&g))
-                .ok_or_else(|| {
-                    CliError::err(format!("group `{g}` is not in /etc/group"))
-                        .hint("use the numeric group id with --jobs-group")
-                })?,
-        ),
+        Some(g) => Some(g.parse::<u32>().ok().or_else(|| gid_of(&g)).ok_or_else(|| {
+            CliError::err(format!("group `{g}` is not in /etc/group"))
+                .hint("use the numeric group id with --jobs-group")
+        })?),
     };
     Ok(Plan {
         jobs_dir,
         agent_socket,
         vault_socket,
-        bin_host: a
-            .sesa_bin
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(DEFAULT_SESA_BIN)),
+        bin_host: a.sesa_bin.clone().unwrap_or_else(|| PathBuf::from(DEFAULT_SESA_BIN)),
         gid,
     })
 }
@@ -457,11 +424,7 @@ async fn relay_report(ctx: &Ctx, plan: &Plan) {
     println!("relay checks:");
     println!(
         "  sesad --relay running:   {}",
-        if s.running {
-            "yes"
-        } else {
-            "no (start it, e.g. any `sesa` command autostarts it)"
-        }
+        if s.running { "yes" } else { "no (start it, e.g. any `sesa` command autostarts it)" }
     );
     println!(
         "  paired with a hub/desktop: {}",
@@ -473,11 +436,7 @@ async fn relay_report(ctx: &Ctx, plan: &Plan) {
     );
     println!(
         "  upstream (hub tunnel) live: {}",
-        if s.live > 0 {
-            "yes"
-        } else {
-            "no (the hub opens it; check `sesa hub status` there)"
-        }
+        if s.live > 0 { "yes" } else { "no (the hub opens it; check `sesa hub status` there)" }
     );
     println!(
         "  jobs socket:             {} ({})",
@@ -546,10 +505,8 @@ pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
             .hint(sudo_hint(a, &plan)));
         }
         Err(e) => {
-            return Err(
-                CliError::err(format!("cannot read {}: {e}", a.config.display()))
-                    .hint("pass the runner configuration with --config"),
-            );
+            return Err(CliError::err(format!("cannot read {}: {e}", a.config.display()))
+                .hint("pass the runner configuration with --config"));
         }
     };
     let edited = edit_runner_config(&text, &plan, a.runner.as_deref()).map_err(CliError::err)?;
@@ -612,10 +569,8 @@ fn write_config(path: &Path, text: &str) -> std::io::Result<()> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let name = path.file_name().map_or_else(
-        || "config.toml".into(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let name =
+        path.file_name().map_or_else(|| "config.toml".into(), |n| n.to_string_lossy().into_owned());
     let backup = path.with_file_name(format!("{name}.sesa-backup-{stamp}"));
     std::fs::copy(path, &backup)?;
     sesa_client::fsutil::write_keep_mode(path, text.as_bytes())?;
@@ -670,10 +625,7 @@ check_interval = 0
         assert!(e.text.contains("# cache"));
         assert!(e.text.contains(r#""/cache""#));
         assert!(e.text.contains(r#""/run/sesa-jobs:/run/sesa-jobs:ro""#));
-        assert!(
-            e.text
-                .contains(r#""/opt/sesa/bin/sesa:/usr/local/bin/sesa:ro""#)
-        );
+        assert!(e.text.contains(r#""/opt/sesa/bin/sesa:/usr/local/bin/sesa:ro""#));
         assert!(e.text.contains(r#"group_add = ["990"]"#));
         assert!(
             e.text
@@ -769,10 +721,7 @@ check_interval = 0
         let e = edit_runner_config(CFG, &plan(), None).unwrap();
         write_config(&f, &e.text).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), e.text);
-        assert_eq!(
-            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o640);
         let backups: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .filter_map(|d| d.ok())

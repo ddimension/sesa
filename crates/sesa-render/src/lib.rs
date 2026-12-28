@@ -65,10 +65,7 @@ impl RenderSpec {
         if t.is_empty() {
             return e("--render needs a template path");
         }
-        Ok(Self {
-            template: PathBuf::from(t),
-            target: tg.map(PathBuf::from),
-        })
+        Ok(Self { template: PathBuf::from(t), target: tg.map(PathBuf::from) })
     }
 
     /// Name used by `{{file:NAME}}`: TARGET basename, else template basename.
@@ -89,9 +86,7 @@ fn split_spec(s: &str) -> Option<(&str, &str)> {
 }
 
 fn base(p: &Path) -> String {
-    p.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Template basenames (for the approval display and the audit log; no content).
@@ -177,10 +172,7 @@ fn parse(src: &str, label: &str) -> Result<Vec<Tok>> {
             if !lit.is_empty() {
                 toks.push(Tok::Lit(std::mem::take(&mut lit)));
             }
-            toks.push(Tok::Var {
-                name: name.to_owned(),
-                filter,
-            });
+            toks.push(Tok::Var { name: name.to_owned(), filter });
             i += 2 + end + 2;
         } else {
             let ch = rest.chars().next().unwrap_or('\0');
@@ -196,8 +188,7 @@ fn parse(src: &str, label: &str) -> Result<Vec<Tok>> {
 
 fn valid_name(n: &str) -> bool {
     let mut c = n.chars();
-    c.next()
-        .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+    c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
         && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
@@ -245,22 +236,12 @@ fn apply(f: Filter, v: &str) -> String {
 
 fn read_template(path: &Path) -> Result<String> {
     let f = fs::File::open(path).map_err(|x| {
-        RenderError::Msg(format!(
-            "cannot read template {}: {}",
-            path.display(),
-            x.kind()
-        ))
+        RenderError::Msg(format!("cannot read template {}: {}", path.display(), x.kind()))
     })?;
     let mut buf = Vec::new();
-    f.take(MAX_TEMPLATE_BYTES + 1)
-        .read_to_end(&mut buf)
-        .map_err(|x| {
-            RenderError::Msg(format!(
-                "cannot read template {}: {}",
-                path.display(),
-                x.kind()
-            ))
-        })?;
+    f.take(MAX_TEMPLATE_BYTES + 1).read_to_end(&mut buf).map_err(|x| {
+        RenderError::Msg(format!("cannot read template {}: {}", path.display(), x.kind()))
+    })?;
     if buf.len() as u64 > MAX_TEMPLATE_BYTES {
         return e(format!("template {} is larger than 1 MiB", path.display()));
     }
@@ -272,10 +253,7 @@ fn load(path: &Path, allowed: &[String], files: &[String]) -> Result<Vec<Tok>> {
     let label = path.display().to_string();
     let toks = parse(&src, &label)?;
     for t in &toks {
-        let line_of = |name: &str| {
-            src.find(name)
-                .map_or(1, |p| src[..p].matches('\n').count() + 1)
-        };
+        let line_of = |name: &str| src.find(name).map_or(1, |p| src[..p].matches('\n').count() + 1);
         match t {
             Tok::Var { name, .. } if !allowed.iter().any(|a| a == name) => {
                 let line = line_of(name);
@@ -346,9 +324,7 @@ pub(crate) fn statfs_is_memfs(_p: &Path) -> Option<bool> {
 /// The base directory when the caller gives none: `$XDG_RUNTIME_DIR` (`None` if unset).
 #[cfg(not(windows))]
 pub(crate) fn env_runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 /// The base directory when the caller gives none: `%LOCALAPPDATA%\sesa\tmp`.
@@ -415,14 +391,7 @@ impl Rendered {
         cwd: &Path,
         runtime_dir: Option<PathBuf>,
     ) -> Result<Self> {
-        Self::create_full(
-            specs,
-            values,
-            file_paths,
-            cwd,
-            runtime_dir,
-            &statfs_is_memfs,
-        )
+        Self::create_full(specs, values, file_paths, cwd, runtime_dir, &statfs_is_memfs)
     }
 
     /// Like [`Rendered::create`] with an injectable "is tmpfs/ramfs" check (`None` = unknown).
@@ -457,11 +426,7 @@ impl Rendered {
         let allowed: Vec<String> = values.iter().map(|(n, _)| n.clone()).collect();
         let file_names: Vec<String> = file_paths.iter().map(|(n, _)| n.clone()).collect();
         let abs = |p: &Path| {
-            if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                cwd.join(p)
-            }
+            if p.is_absolute() { p.to_path_buf() } else { cwd.join(p) }
         };
         let mut parsed = Vec::new();
         let mut names = HashSet::new();
@@ -488,22 +453,14 @@ impl Rendered {
         let dir = rbase.join(format!("{id:032x}"));
         private::create_private_dir(&dir)
             .map_err(|x| RenderError::Msg(format!("cannot create render dir: {}", x.kind())))?;
-        let mut r = Self {
-            dir: Some(dir.clone()),
-            files: Vec::new(),
-            links: Vec::new(),
-            warnings,
-        };
+        let mut r = Self { dir: Some(dir.clone()), files: Vec::new(), links: Vec::new(), warnings };
         for (s, toks) in specs.iter().zip(&parsed) {
             let mut out = String::new();
             for t in toks {
                 match t {
                     Tok::Lit(l) => out.push_str(l),
                     Tok::Var { name, filter } => {
-                        let v = values
-                            .iter()
-                            .find(|(n, _)| n == name)
-                            .map_or("", |(_, v)| v);
+                        let v = values.iter().find(|(n, _)| n == name).map_or("", |(_, v)| v);
                         out.push_str(&apply(*filter, v));
                     }
                     Tok::File(name) => {
@@ -601,16 +558,9 @@ fn check_target(link: &Path, rbase: &Path) -> Result<()> {
     match fs::symlink_metadata(link) {
         Err(x) if x.kind() == std::io::ErrorKind::NotFound => match link.parent() {
             Some(p) if p.as_os_str().is_empty() || p.is_dir() => Ok(()),
-            _ => e(format!(
-                "directory of target {} does not exist",
-                link.display()
-            )),
+            _ => e(format!("directory of target {} does not exist", link.display())),
         },
-        Err(x) => e(format!(
-            "cannot inspect target {}: {}",
-            link.display(),
-            x.kind()
-        )),
+        Err(x) => e(format!("cannot inspect target {}: {}", link.display(), x.kind())),
         Ok(m) if m.file_type().is_symlink() => match fs::read_link(link) {
             Ok(t) if t.starts_with(rbase) => Ok(()),
             _ => e(format!(

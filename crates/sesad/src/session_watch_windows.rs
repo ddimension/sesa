@@ -182,25 +182,14 @@ async fn start(events: Sender) -> io::Result<Window> {
     let (ready, window) = oneshot::channel();
     let (done, ended) = oneshot::channel();
     let closing = Arc::new(AtomicBool::new(false));
-    let state = State {
-        events,
-        closing: closing.clone(),
-    };
-    std::thread::Builder::new()
-        .name("session-watch".into())
-        .spawn(move || {
-            crate::hardening::protect_thread();
-            message_loop(state, ready);
-            let _ = done.send(());
-        })?;
-    let handle = window
-        .await
-        .map_err(|_| io::Error::other("the session watch thread ended"))??;
-    Ok(Window {
-        handle,
-        closing,
-        ended,
-    })
+    let state = State { events, closing: closing.clone() };
+    std::thread::Builder::new().name("session-watch".into()).spawn(move || {
+        crate::hardening::protect_thread();
+        message_loop(state, ready);
+        let _ = done.send(());
+    })?;
+    let handle = window.await.map_err(|_| io::Error::other("the session watch thread ended"))??;
+    Ok(Window { handle, closing, ended })
 }
 
 #[async_trait]
@@ -290,12 +279,7 @@ mod tests {
         }
         // SAFETY: as above.
         unsafe {
-            PostMessageW(
-                handle as HWND,
-                WM_WTSSESSION_CHANGE,
-                WTS_SESSION_UNLOCK as WPARAM,
-                0,
-            )
+            PostMessageW(handle as HWND, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as WPARAM, 0)
         };
         assert_eq!(rx.recv().await, Some(SessionEvent::LockedHint(false)));
         window.close();

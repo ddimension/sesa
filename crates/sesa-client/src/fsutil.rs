@@ -26,9 +26,7 @@ pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()>
         #[cfg(windows)]
         sesa_platform::fs::create_private_dir_all(dir)?;
     }
-    let name = path
-        .file_name()
-        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let res = (|| {
@@ -64,9 +62,7 @@ fn resolve_link(path: &std::path::Path) -> std::path::PathBuf {
 pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let path = resolve_link(path);
-    let mode = std::fs::metadata(&path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777);
+    let mode = std::fs::metadata(&path).ok().map(|m| m.permissions().mode() & 0o7777);
     write_private(&path, data)?;
     if let Some(m) = mode.filter(|m| *m != 0o600) {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(m))?;
@@ -135,11 +131,8 @@ pub fn resolve_link_within(
     path: &std::path::Path,
     roots: &[&std::path::Path],
 ) -> std::io::Result<std::path::PathBuf> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()?.join(path)
-    };
+    let abs =
+        if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
     let target = resolve_fully(&abs)?;
     // already canonical: no link anywhere on the way
     if target == abs {
@@ -162,11 +155,7 @@ pub fn resolve_link_within(
                 "{} resolves to {}, which is outside {}; not writing through it",
                 path.display(),
                 target.display(),
-                roots
-                    .iter()
-                    .map(|r| r.display().to_string())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
+                roots.iter().map(|r| r.display().to_string()).collect::<Vec<_>>().join(" / ")
             ),
         ))
     }
@@ -195,12 +184,8 @@ pub fn write_shared(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
         std::fs::create_dir_all(dir)?;
     }
     #[cfg(unix)]
-    let mode = std::fs::metadata(&path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777);
-    let name = path
-        .file_name()
-        .map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
+    let mode = std::fs::metadata(&path).ok().map(|m| m.permissions().mode() & 0o7777);
+    let name = path.file_name().map_or_else(|| "file".into(), |n| n.to_string_lossy().into_owned());
     let tmp = path.with_file_name(format!(".{name}.tmp.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
     let res = (|| {
@@ -247,10 +232,7 @@ mod tests {
         std::os::unix::fs::symlink(t.path().join("created"), &dang).unwrap();
         write_shared(&dang, b"x").unwrap();
         assert!(std::fs::symlink_metadata(&dang).unwrap().is_symlink());
-        assert_eq!(
-            std::fs::read_to_string(t.path().join("created")).unwrap(),
-            "x"
-        );
+        assert_eq!(std::fs::read_to_string(t.path().join("created")).unwrap(), "x");
     }
 
     #[test]
@@ -264,10 +246,7 @@ mod tests {
         std::fs::write(root.join("AGENTS.md"), "old").unwrap();
         std::os::unix::fs::symlink(root.join("AGENTS.md"), root.join("CLAUDE.md")).unwrap();
         write_shared_within(&root.join("CLAUDE.md"), b"in", &[&root]).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
-            "in"
-        );
+        assert_eq!(std::fs::read_to_string(root.join("AGENTS.md")).unwrap(), "in");
         // outside (existing and dangling, also through `..`): refused, nothing created
         std::fs::write(outside.join("victim"), "keep").unwrap();
         std::os::unix::fs::symlink(outside.join("victim"), root.join("a.md")).unwrap();
@@ -277,10 +256,7 @@ mod tests {
             let e = write_shared_within(&root.join(n), b"x", &[&root]).unwrap_err();
             assert!(e.to_string().contains("outside"), "{e}");
         }
-        assert_eq!(
-            std::fs::read_to_string(outside.join("victim")).unwrap(),
-            "keep"
-        );
+        assert_eq!(std::fs::read_to_string(outside.join("victim")).unwrap(), "keep");
         assert!(!outside.join("new").exists() && !outside.join("c").exists());
     }
 
@@ -332,10 +308,8 @@ mod tests {
         std::os::unix::fs::symlink("AGENTS.md", t.join("CLAUDE.md")).unwrap();
         let old = std::env::current_dir().unwrap();
         std::env::set_current_dir(&t).unwrap();
-        let r = resolve_link_within(
-            std::path::Path::new("CLAUDE.md"),
-            &[std::path::Path::new(".")],
-        );
+        let r =
+            resolve_link_within(std::path::Path::new("CLAUDE.md"), &[std::path::Path::new(".")]);
         std::env::set_current_dir(old).unwrap();
         assert_eq!(r.unwrap(), t.join("AGENTS.md"));
     }

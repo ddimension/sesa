@@ -86,21 +86,15 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
             AgentsCmd::Scope { cmd } => approver::agent_scope(&ctx, cmd).await,
             AgentsCmd::Set(a) => approver::agent_set(&ctx, a).await,
         },
-        Command::Log {
-            n,
-            follow,
-            container,
-        } => approver::log(&ctx, n, follow, container.as_deref()).await,
-        Command::Items {
-            account,
-            search,
-            token,
-            cmd: None,
-        } => pick::items(&ctx, &token, account, search).await,
-        Command::Items {
-            cmd: Some(crate::cli::ItemsCmd::Policy(a)),
-            ..
-        } => approver::item_policy(&ctx, a).await,
+        Command::Log { n, follow, container } => {
+            approver::log(&ctx, n, follow, container.as_deref()).await
+        }
+        Command::Items { account, search, token, cmd: None } => {
+            pick::items(&ctx, &token, account, search).await
+        }
+        Command::Items { cmd: Some(crate::cli::ItemsCmd::Policy(a)), .. } => {
+            approver::item_policy(&ctx, a).await
+        }
         Command::Pick(a) => pick::run(&ctx, a).await,
         Command::Profile(c) => profile_cmd::run(&ctx, c),
         Command::Server(c) => server::server(&ctx, c).await,

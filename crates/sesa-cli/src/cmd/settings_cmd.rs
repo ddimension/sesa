@@ -24,9 +24,7 @@ pub fn export(ctx: &Ctx, a: ExportArgs) -> Res<u8> {
     let cf = ConfigFile::load(&ctx.paths.config_file).map_err(cfg_err)?;
     let data = transfer::export_data(
         &cf,
-        ExportOptions {
-            include_host_specific: a.include_host_specific,
-        },
+        ExportOptions { include_host_specific: a.include_host_specific },
         env!("CARGO_PKG_VERSION"),
         Utc::now(),
         &transfer::local_host_name(),
@@ -70,18 +68,11 @@ fn print_plan(plan: &ImportPlan) {
     if let Some(h) = &plan.source_host {
         println!(
             "export from {h}{}",
-            plan.source_version
-                .as_deref()
-                .map(|v| format!(" (sesa {v})"))
-                .unwrap_or_default()
+            plan.source_version.as_deref().map(|v| format!(" (sesa {v})")).unwrap_or_default()
         );
     }
-    let mut rows = vec![vec![
-        "KIND".into(),
-        "NAME".into(),
-        "STATUS".into(),
-        "LOCAL -> IMPORTED".into(),
-    ]];
+    let mut rows =
+        vec![vec!["KIND".into(), "NAME".into(), "STATUS".into(), "LOCAL -> IMPORTED".into()]];
     for i in &plan.items {
         let kind = match i.kind {
             ItemKind::Server => "server",
@@ -102,12 +93,7 @@ fn print_plan(plan: &ImportPlan) {
             }
             change.push_str(&format!("({n})"));
         }
-        rows.push(vec![
-            kind.into(),
-            i.key.clone(),
-            status_label(i.status).into(),
-            change,
-        ]);
+        rows.push(vec![kind.into(), i.key.clone(), status_label(i.status).into(), change]);
     }
     print!("{}", table(&rows));
     println!(
@@ -168,11 +154,7 @@ pub async fn import(ctx: &Ctx, a: ImportArgs) -> Res<u8> {
         }
         println!(
             "{}",
-            if plan.changed {
-                "dry run: nothing was written"
-            } else {
-                "nothing to change"
-            }
+            if plan.changed { "dry run: nothing was written" } else { "nothing to change" }
         );
         return Ok(EXIT_OK);
     }
@@ -211,11 +193,7 @@ pub async fn import(ctx: &Ctx, a: ImportArgs) -> Res<u8> {
     } else {
         println!("sesad is not running: start sesad (`sesa daemon start`) to apply the settings");
     }
-    if plan
-        .items
-        .iter()
-        .any(|i| i.restart && matches!(i.status, Status::Added | Status::Changed))
-    {
+    if plan.items.iter().any(|i| i.restart && matches!(i.status, Status::Added | Status::Changed)) {
         println!("some settings take effect after a daemon restart (`sesa daemon restart`)");
     }
     println!("next steps:");

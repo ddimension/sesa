@@ -202,11 +202,7 @@ type Digests = HashMap<String, String>;
 fn read_digests(conn: &Connection) -> Result<Digests> {
     let mut st = conn.prepare("SELECT id, token_hash, data FROM agents")?;
     let rows = st.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-        ))
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
     })?;
     let mut out = HashMap::new();
     for r in rows {
@@ -225,9 +221,7 @@ fn raw_rows_on(
     clause: &str,
     args: &[&dyn rusqlite::ToSql],
 ) -> Result<Vec<RawRow>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT {ROW_COLS} FROM grants {clause} ORDER BY rowid"
-    ))?;
+    let mut st = conn.prepare(&format!("SELECT {ROW_COLS} FROM grants {clause} ORDER BY rowid"))?;
     let rows = st.query_map(args, RawRow::read)?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
 }
@@ -242,10 +236,7 @@ fn item_column(g: &Grant) -> String {
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         // Create the file with 0600 before SQLite does.
-        crate::os::private_options()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        crate::os::private_options().create(true).append(true).open(path)?;
         Self::init(Connection::open(path)?)
     }
 
@@ -257,11 +248,10 @@ impl Store {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);",
         )?;
-        let current: i64 = conn.query_row(
-            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
-            [],
-            |r| r.get(0),
-        )?;
+        let current: i64 =
+            conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| {
+                r.get(0)
+            })?;
         for (i, sql) in MIGRATIONS.iter().enumerate() {
             let v = i64::try_from(i + 1).unwrap_or(i64::MAX);
             if v > current {
@@ -299,19 +289,14 @@ impl Store {
     /// Sets the configured default account (called on config load, empty = none): the
     /// preferred signer of new item-less grants.
     pub fn set_default_account(&self, account: &str) {
-        *self
-            .default_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = account.to_owned();
+        *self.default_account.lock().unwrap_or_else(|e| e.into_inner()) = account.to_owned();
     }
 
     /// Sets the configured accounts (called on config load): rows signed by another account
     /// are reported as "signer account removed".
     pub fn set_known_accounts<'a>(&self, accounts: impl IntoIterator<Item = &'a str>) {
-        *self
-            .known_accounts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = accounts.into_iter().map(str::to_owned).collect();
+        *self.known_accounts.lock().unwrap_or_else(|e| e.into_inner()) =
+            accounts.into_iter().map(str::to_owned).collect();
     }
 
     /// The account whose key signs rows of `account` (public form of `key_account`). For
@@ -344,11 +329,9 @@ impl Store {
     pub fn signer_of_row(&self, id: &str) -> Option<String> {
         let (account, sig): (String, Option<String>) = self
             .c()
-            .query_row(
-                "SELECT account, sig_account FROM grants WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT account, sig_account FROM grants WHERE id = ?1", params![id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()
             .ok()
             .flatten()?;
@@ -364,21 +347,12 @@ impl Store {
         {
             return Ok(c);
         }
-        let default = self
-            .default_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let default = self.default_account.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !default.is_empty() && self.has_keys(&default) {
             return Ok(default);
         }
-        let mut known: Vec<String> = self
-            .known_accounts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned()
-            .collect();
+        let mut known: Vec<String> =
+            self.known_accounts.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
         known.sort();
         known
             .into_iter()
@@ -392,19 +366,12 @@ impl Store {
     }
 
     fn exec_acct(&self) -> String {
-        self.exec_account
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.exec_account.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The account whose key signs rows of `account`.
     fn key_account(&self, account: &str) -> String {
-        if account == EXEC_ACCOUNT {
-            self.exec_acct()
-        } else {
-            account.to_owned()
-        }
+        if account == EXEC_ACCOUNT { self.exec_acct() } else { account.to_owned() }
     }
 
     /// True if this database was created by a version with signed grants.
@@ -492,46 +459,29 @@ impl Store {
     pub fn agent(&self, id: AgentId) -> Result<Option<Agent>> {
         let s: Option<String> = self
             .c()
-            .query_row(
-                "SELECT data FROM agents WHERE id = ?1",
-                [id.to_string()],
-                |r| r.get(0),
-            )
+            .query_row("SELECT data FROM agents WHERE id = ?1", [id.to_string()], |r| r.get(0))
             .optional()?;
-        s.map(|s| serde_json::from_str(&s).map_err(Error::from))
-            .transpose()
+        s.map(|s| serde_json::from_str(&s).map_err(Error::from)).transpose()
     }
 
     pub fn delete_agent(&self, id: AgentId) -> Result<bool> {
-        Ok(self
-            .c()
-            .execute("DELETE FROM agents WHERE id = ?1", [id.to_string()])?
-            > 0)
+        Ok(self.c().execute("DELETE FROM agents WHERE id = ?1", [id.to_string()])? > 0)
     }
 
     // --- signing keys (ADR 0039) ---
 
     /// Installs the keys of an account (it is unlocked and its key item was read).
     pub fn set_keys(&self, account: &str, keys: AccountKeys) {
-        self.keys
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .set(account, keys);
+        self.keys.write().unwrap_or_else(|e| e.into_inner()).set(account, keys);
     }
 
     /// Drops the keys of an account (lock, logout); its grants are neither served nor written.
     pub fn clear_keys(&self, account: &str) {
-        self.keys
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear(account);
+        self.keys.write().unwrap_or_else(|e| e.into_inner()).clear(account);
     }
 
     pub fn clear_all_keys(&self) {
-        self.keys
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear_all();
+        self.keys.write().unwrap_or_else(|e| e.into_inner()).clear_all();
     }
 
     pub fn has_keys(&self, account: &str) -> bool {
@@ -553,11 +503,7 @@ impl Store {
 
     /// All keys of an account (a copy), if loaded.
     pub fn keys_of(&self, account: &str) -> Option<AccountKeys> {
-        self.keys
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(account)
-            .cloned()
+        self.keys.read().unwrap_or_else(|e| e.into_inner()).get(account).cloned()
     }
 
     fn current_key(&self, account: &str) -> Result<SigningKey> {
@@ -571,21 +517,12 @@ impl Store {
     // --- replay protection ---
 
     fn note_mac(&self, id: &str, mac: &str) {
-        self.seen
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id.to_owned(), mac.to_owned());
-        self.tombstones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_owned(), mac.to_owned());
+        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
     }
 
     fn tombstone(&self, id: &str) {
-        self.seen
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id);
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         let mut t = self.tombstones.lock().unwrap_or_else(|e| e.into_inner());
         if t.len() >= MAX_TOMBSTONES {
             t.clear();
@@ -597,34 +534,21 @@ impl Store {
     /// account (the revocation list read from the vault, plus the entries not written there
     /// yet): grant id -> minimum `rev`.
     pub fn set_revoked_min(&self, account: &str, min: HashMap<String, u64>) {
-        self.revoked_min
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(account.to_owned(), min);
+        self.revoked_min.lock().unwrap_or_else(|e| e.into_inner()).insert(account.to_owned(), min);
     }
 
     /// Raises the minimum generation of one grant in the in-memory revocation set.
     pub fn raise_revoked_min(&self, account: &str, grant_id: &str, min_rev: u64) {
         let mut m = self.revoked_min.lock().unwrap_or_else(|e| e.into_inner());
-        let e = m
-            .entry(account.to_owned())
-            .or_default()
-            .entry(grant_id.to_owned())
-            .or_default();
+        let e = m.entry(account.to_owned()).or_default().entry(grant_id.to_owned()).or_default();
         *e = (*e).max(min_rev);
     }
 
     /// Forgets the in-memory replay state (what a restart does). Tests only.
     pub fn forget_replay_state(&self) {
         self.seen.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        self.tombstones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        self.revoked_min
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+        self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.revoked_min.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     // --- grants ---
@@ -653,9 +577,7 @@ impl Store {
 
     /// The account whose key signed (or signs) a row.
     fn row_signer(&self, r: &RawRow) -> String {
-        r.sig_account
-            .clone()
-            .unwrap_or_else(|| self.key_account(&r.account))
+        r.sig_account.clone().unwrap_or_else(|| self.key_account(&r.account))
     }
 
     /// Inserts or replaces a grant and signs it with the current key of its account.
@@ -716,10 +638,7 @@ impl Store {
     ) -> std::result::Result<(), Option<Invalid>> {
         let sig = self.row_signer(row);
         {
-            let known = self
-                .known_accounts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let known = self.known_accounts.lock().unwrap_or_else(|e| e.into_inner());
             if !known.is_empty() && !known.contains(&sig) {
                 return Err(Some(Invalid::SignerRemoved));
             }
@@ -748,12 +667,7 @@ impl Store {
             .map_err(Some)?;
         }
         let mac = row.mac.as_deref().unwrap_or_default();
-        if self
-            .tombstones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&row.id)
-        {
+        if self.tombstones.lock().unwrap_or_else(|e| e.into_inner()).contains(&row.id) {
             return Err(Some(Invalid::Replayed));
         }
         {
@@ -810,10 +724,7 @@ impl Store {
     }
 
     pub fn grant(&self, id: GrantId) -> Result<Option<Grant>> {
-        Ok(self
-            .grants_where("WHERE id = ?1", &[&id.to_string()])?
-            .into_iter()
-            .next())
+        Ok(self.grants_where("WHERE id = ?1", &[&id.to_string()])?.into_iter().next())
     }
 
     pub fn all_grants(&self) -> Result<Vec<Grant>> {
@@ -841,11 +752,9 @@ impl Store {
             .read_verified("", &[])?
             .into_iter()
             .filter_map(|(row, v)| match v {
-                Err(Some(reason)) => Some(InvalidGrant {
-                    id: row.id,
-                    account: row.account,
-                    reason,
-                }),
+                Err(Some(reason)) => {
+                    Some(InvalidGrant { id: row.id, account: row.account, reason })
+                }
                 _ => None,
             })
             .collect())
@@ -854,27 +763,17 @@ impl Store {
     /// Invalid grants not reported yet (each is returned once).
     pub fn unreported_invalid(&self) -> Result<Vec<InvalidGrant>> {
         let mut seen = self.reported.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(self
-            .invalid_grants()?
-            .into_iter()
-            .filter(|g| seen.insert(g.id.clone()))
-            .collect())
+        Ok(self.invalid_grants()?.into_iter().filter(|g| seen.insert(g.id.clone())).collect())
     }
 
     /// What verification says about one grant id.
     pub fn row_state(&self, id: GrantId) -> Result<RowState> {
-        Ok(
-            match self
-                .read_verified("WHERE id = ?1", &[&id.to_string()])?
-                .into_iter()
-                .next()
-            {
-                None => RowState::Missing,
-                Some((_, Ok(()))) => RowState::Verified,
-                Some((_, Err(None))) => RowState::Locked,
-                Some((_, Err(Some(r)))) => RowState::Invalid(r),
-            },
-        )
+        Ok(match self.read_verified("WHERE id = ?1", &[&id.to_string()])?.into_iter().next() {
+            None => RowState::Missing,
+            Some((_, Ok(()))) => RowState::Verified,
+            Some((_, Err(None))) => RowState::Locked,
+            Some((_, Err(Some(r)))) => RowState::Invalid(r),
+        })
     }
 
     /// Deletes a row that does not verify (needs no signature) and remembers its id. Returns
@@ -892,11 +791,7 @@ impl Store {
         };
         c.execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
         self.tombstone(&sid);
-        Ok(Some(InvalidGrant {
-            id: sid,
-            account: row.account,
-            reason,
-        }))
+        Ok(Some(InvalidGrant { id: sid, account: row.account, reason }))
     }
 
     /// Deletes all rows that do not verify (`account`: only the rows of that account). Rows of
@@ -912,11 +807,7 @@ impl Store {
             if let Err(Some(reason)) = self.verify_row(&row, &digests) {
                 c.execute("DELETE FROM grants WHERE id = ?1", [&row.id])?;
                 self.tombstone(&row.id);
-                out.push(InvalidGrant {
-                    id: row.id,
-                    account: row.account,
-                    reason,
-                });
+                out.push(InvalidGrant { id: row.id, account: row.account, reason });
             }
         }
         Ok(out)
@@ -1098,18 +989,15 @@ impl Store {
     pub fn grants_of_account_unchecked(&self, account: &str) -> Result<Vec<Grant>> {
         let ex = self.exec_acct();
         let c = self.c();
-        Ok(
-            raw_rows_on(&c, &format!("WHERE {OWN_ROWS}"), &[&account, &ex])?
-                .into_iter()
-                .filter_map(|r| serde_json::from_str(&r.data).ok())
-                .collect(),
-        )
+        Ok(raw_rows_on(&c, &format!("WHERE {OWN_ROWS}"), &[&account, &ex])?
+            .into_iter()
+            .filter_map(|r| serde_json::from_str(&r.data).ok())
+            .collect())
     }
 
     pub fn delete_grant(&self, id: GrantId) -> Result<()> {
         let sid = id.to_string();
-        self.c()
-            .execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
+        self.c().execute("DELETE FROM grants WHERE id = ?1", [&sid])?;
         self.tombstone(&sid);
         Ok(())
     }
@@ -1142,14 +1030,8 @@ impl Store {
 
     /// Inserts or replaces the record of a Send.
     pub fn put_send(&self, info: &SendInfo, item_id: Uuid) -> Result<()> {
-        let data = serde_json::to_string(&StoredSend {
-            info: info.clone(),
-            item_id,
-        })?;
-        let state = serde_json::to_value(info.state)?
-            .as_str()
-            .unwrap_or_default()
-            .to_owned();
+        let data = serde_json::to_string(&StoredSend { info: info.clone(), item_id })?;
+        let state = serde_json::to_value(info.state)?.as_str().unwrap_or_default().to_owned();
         self.c().execute(
             "INSERT INTO sends (id, agent_id, account, item_id, state, created_at, expires_at, data)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -1182,8 +1064,7 @@ impl Store {
             .c()
             .query_row("SELECT data FROM sends WHERE id = ?1", [id], |r| r.get(0))
             .optional()?;
-        s.map(|s| serde_json::from_str(&s).map_err(Error::from))
-            .transpose()
+        s.map(|s| serde_json::from_str(&s).map_err(Error::from)).transpose()
     }
 
     pub fn send(&self, id: &str) -> Result<Option<SendInfo>> {

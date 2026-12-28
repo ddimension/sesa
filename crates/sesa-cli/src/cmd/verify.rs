@@ -25,9 +25,7 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
         return Err(CliError::err("give --item (or --grant) to compare with"));
     }
     if !a.candidate_command && !a.command.is_empty() {
-        return Err(CliError::err(
-            "a command after `--` needs --candidate-command",
-        ));
+        return Err(CliError::err("a command after `--` needs --candidate-command"));
     }
     let c = ctx.agent(&a.token).await?;
     let wait = !a.no_wait;
@@ -68,9 +66,7 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
         }
     } else {
         if a.command.is_empty() {
-            return Err(CliError::err(
-                "--candidate-command needs a command after `--`",
-            ));
+            return Err(CliError::err("--candidate-command needs a command after `--`"));
         }
         match sesa_client::verify::from_command(
             &c,
@@ -99,18 +95,9 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
         reason: a.reason,
         wait,
     };
-    let out = if wait {
-        c.verify_blocking(params).await?
-    } else {
-        c.verify(params).await?
-    };
+    let out = if wait { c.verify_blocking(params).await? } else { c.verify(params).await? };
     match out {
-        VerifyOutcome::Verified {
-            result,
-            grant_id,
-            item_name,
-            secret_id,
-        } => {
+        VerifyOutcome::Verified { result, grant_id, item_name, secret_id } => {
             if ctx.json {
                 print_json(&serde_json::json!({
                     "result": result.as_str(),
@@ -124,11 +111,7 @@ pub async fn run(ctx: &Ctx, a: VerifyArgs) -> Res<u8> {
                     eprintln!("remember: secret_id {s}");
                 }
             }
-            Ok(if result == VerifyResult::Match {
-                EXIT_OK
-            } else {
-                EXIT_NO_MATCH
-            })
+            Ok(if result == VerifyResult::Match { EXIT_OK } else { EXIT_NO_MATCH })
         }
         VerifyOutcome::Pending { request_id } => pending(ctx, request_id),
         VerifyOutcome::Denied { reason } => Err(denied(&reason)),
@@ -174,10 +157,7 @@ fn relative_to_root(root: &std::path::Path, path: &std::path::Path) -> Option<St
     };
     let abs = sesa_platform::fs::canonicalize(&abs).unwrap_or(abs);
     let rel = abs.strip_prefix(root).ok()?;
-    if rel
-        .components()
-        .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
+    if rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
         return None;
     }
     Some(rel.display().to_string())

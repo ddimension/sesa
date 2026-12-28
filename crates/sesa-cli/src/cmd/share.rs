@@ -23,12 +23,8 @@ pub const SEND_WARNING: &str =
 // Agent: `sesa share`
 
 pub fn share_params(a: &ShareArgs) -> Res<ShareParams> {
-    let fields: Vec<String> = a
-        .field
-        .iter()
-        .map(|f| f.trim().to_owned())
-        .filter(|f| !f.is_empty())
-        .collect();
+    let fields: Vec<String> =
+        a.field.iter().map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect();
     if fields.is_empty() == a.attachment.is_none() {
         return Err(CliError::err(
             "give --field SELECTOR (repeatable) or --attachment NAME, not both",
@@ -141,10 +137,9 @@ pub async fn share(ctx: &Ctx, a: ShareArgs) -> Res<u8> {
             }
             Ok(EXIT_PENDING)
         }
-        ShareOutcome::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("sharing denied: {reason}"),
-        )),
+        ShareOutcome::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("sharing denied: {reason}")))
+        }
     }
 }
 
@@ -220,8 +215,7 @@ pub fn sends_table(sends: &[SendInfo]) -> String {
             ts(s.expires_at),
             format!(
                 "{}/{}",
-                s.access_count
-                    .map_or_else(|| "?".to_owned(), |n| n.to_string()),
+                s.access_count.map_or_else(|| "?".to_owned(), |n| n.to_string()),
                 s.max_access_count
             ),
             if s.password_protected { "yes" } else { "no" }.into(),
@@ -295,21 +289,14 @@ pub fn check_expiry(text: &str, max_expiry_secs: u64) -> Res<u64> {
 
 pub fn check_max_access(n: u32, cap: u32) -> Res<u32> {
     if n == 0 || n > cap {
-        return Err(CliError::err(format!(
-            "max access must be between 1 and {cap} (policy)"
-        )));
+        return Err(CliError::err(format!("max access must be between 1 and {cap} (policy)")));
     }
     Ok(n)
 }
 
 /// Flags of the non-interactive path applied to the request values.
 pub fn edit_from_flags(k: &PendingKind, f: &SendLimitArgs) -> Res<SendEdit> {
-    let PendingKind::Send {
-        max_expiry_secs,
-        max_access_cap,
-        ..
-    } = k
-    else {
+    let PendingKind::Send { max_expiry_secs, max_access_cap, .. } = k else {
         return Err(CliError::err("not a send request"));
     };
     let mut e = SendEdit::from_kind(k).ok_or_else(|| CliError::err("not a send request"))?;
@@ -397,11 +384,7 @@ pub fn render_send(k: &PendingKind, e: &SendEdit) -> String {
     ));
     o.push_str(&format!(
         "Password: {}\n",
-        if e.password {
-            "yes (generated; shown only to you)"
-        } else {
-            "no"
-        }
+        if e.password { "yes (generated; shown only to you)" } else { "no" }
     ));
     o.push_str(&format!(
         "Delivery: {}{}\n",
@@ -476,20 +459,14 @@ pub fn prompt_max_access(e: &mut SendEdit, cap: u32) -> Res<()> {
         .with_prompt(format!("Maximum number of accesses (1-{cap})"))
         .with_initial_text(e.max_access.to_string())
         .interact_text()?;
-    let n = s
-        .trim()
-        .parse::<u32>()
-        .map_err(|_| CliError::err("not a number"))?;
+    let n = s.trim().parse::<u32>().map_err(|_| CliError::err("not a number"))?;
     e.max_access = check_max_access(n, cap)?;
     Ok(())
 }
 
 pub fn prompt_expiry(e: &mut SendEdit, max_secs: u64) -> Res<()> {
     let s: String = dialoguer::Input::new()
-        .with_prompt(format!(
-            "Expires in (e.g. 1h, 24h, 2d; at most {})",
-            format_secs(max_secs)
-        ))
+        .with_prompt(format!("Expires in (e.g. 1h, 24h, 2d; at most {})", format_secs(max_secs)))
         .with_initial_text(format_secs(e.expires_secs))
         .interact_text()?;
     e.expires_secs = check_expiry(&s, max_secs)?;
@@ -515,15 +492,9 @@ mod tests {
             agent_id: AgentId::new(),
             item: "demo".parse().unwrap(),
             item_display: "Demo login".into(),
-            fields: if att {
-                vec![]
-            } else {
-                vec!["Password".into(), "field:token".into()]
-            },
-            attachment: att.then(|| SendAttachmentInfo {
-                name: "cert.pem".into(),
-                size: Some(2048),
-            }),
+            fields: if att { vec![] } else { vec!["Password".into(), "field:token".into()] },
+            attachment: att
+                .then(|| SendAttachmentInfo { name: "cert.pem".into(), size: Some(2048) }),
             recipient_hint: "Alice at ACME".into(),
             reason: "handover".into(),
             max_access_count: 1,
@@ -598,28 +569,13 @@ mod tests {
             ..Default::default()
         };
         let e = edit_from_flags(&k, &f).unwrap();
-        assert_eq!(
-            (e.max_access, e.expires_secs, e.password),
-            (2, 43_200, true)
-        );
-        let up = SendLimitArgs {
-            deliver: Some(DeliverArg::Agent),
-            ..Default::default()
-        };
+        assert_eq!((e.max_access, e.expires_secs, e.password), (2, 43_200, true));
+        let up = SendLimitArgs { deliver: Some(DeliverArg::Agent), ..Default::default() };
         assert!(edit_from_flags(&k, &up).is_err());
         let k = kind(SendDeliver::Agent, false);
-        let down = SendLimitArgs {
-            deliver: Some(DeliverArg::Approver),
-            ..Default::default()
-        };
-        assert_eq!(
-            edit_from_flags(&k, &down).unwrap().deliver,
-            SendDeliver::Approver
-        );
-        let too_much = SendLimitArgs {
-            max_access: Some(50),
-            ..Default::default()
-        };
+        let down = SendLimitArgs { deliver: Some(DeliverArg::Approver), ..Default::default() };
+        assert_eq!(edit_from_flags(&k, &down).unwrap().deliver, SendDeliver::Approver);
+        let too_much = SendLimitArgs { max_access: Some(50), ..Default::default() };
         assert!(edit_from_flags(&k, &too_much).is_err());
         assert!(has_send_flags(&down) && !has_send_flags(&SendLimitArgs::default()));
     }

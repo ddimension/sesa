@@ -170,96 +170,46 @@ pub struct GrantKeys {
 
 impl GrantKeys {
     fn lock_of(&self, a: &AccountId) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(a.clone())
-            .or_default()
-            .clone()
+        self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(a.clone()).or_default().clone()
     }
 
     fn set(&self, a: &AccountId, s: KeyState) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(a.clone(), (s, Instant::now()));
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).insert(a.clone(), (s, Instant::now()));
     }
 
     pub fn get(&self, a: &AccountId) -> Option<KeyState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(a)
-            .map(|(s, _)| s.clone())
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).get(a).map(|(s, _)| s.clone())
     }
 
     fn forget(&self, a: &AccountId) {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
-        self.unexpected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
-        self.failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
-        self.no_retry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.unexpected.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.no_retry.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
     }
 
     /// True if `id` is the key item of `a`.
     pub fn is_key_item(&self, a: &AccountId, id: Uuid) -> bool {
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(a)
-            .is_some_and(|v| v.contains(&id))
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).get(a).is_some_and(|v| v.contains(&id))
     }
 
     fn key_item_of(&self, a: &AccountId) -> Option<Uuid> {
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(a)
-            .and_then(|v| v.first().copied())
+        self.items.lock().unwrap_or_else(|e| e.into_inner()).get(a).and_then(|v| v.first().copied())
     }
 
     fn unexpected_of(&self, a: &AccountId) -> u32 {
-        self.unexpected
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(a)
-            .copied()
-            .unwrap_or(0)
+        self.unexpected.lock().unwrap_or_else(|e| e.into_inner()).get(a).copied().unwrap_or(0)
     }
 
     /// A sweep retries a failed key setup after an exponential pause (30 s, 1 min, ... 1 h);
     /// a permanent failure (no right to create the item) waits for the next unlock.
     fn retry_due(&self, a: &AccountId) -> bool {
-        if self
-            .no_retry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(a)
-        {
+        if self.no_retry.lock().unwrap_or_else(|e| e.into_inner()).contains(a) {
             return false;
         }
-        let failures = self
-            .failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(a)
-            .copied()
-            .unwrap_or(1);
+        let failures =
+            self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(a).copied().unwrap_or(1);
         match self.state.lock().unwrap_or_else(|e| e.into_inner()).get(a) {
             None => true,
             Some((KeyState::Unavailable(_), at)) => at.elapsed() >= backoff(failures),
@@ -284,19 +234,12 @@ impl GrantKeys {
     }
 
     fn flush_ok(&self, a: &AccountId) {
-        self.flush_backoff
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(a);
+        self.flush_backoff.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
     }
 
     /// True while a cleanup task of any account runs.
     pub fn cleanup_active(&self) -> bool {
-        !self
-            .cleanup_running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_empty()
+        !self.cleanup_running.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 }
 
@@ -328,10 +271,9 @@ async fn read_opt(
     sel: FieldSelector,
 ) -> Result<Option<Zeroizing<String>>, BackendError> {
     match b.read_fields(id, &[sel]).await {
-        Ok(v) => Ok(v
-            .into_iter()
-            .next()
-            .map(|(_, s)| Zeroizing::new(s.expose_secret().to_owned()))),
+        Ok(v) => {
+            Ok(v.into_iter().next().map(|(_, s)| Zeroizing::new(s.expose_secret().to_owned())))
+        }
         Err(BackendError::FieldUnavailable { .. }) => Ok(None),
         Err(e) => Err(e),
     }
@@ -392,10 +334,7 @@ async fn read_key_items(
         });
     }
     unexpected.extend(cands.into_iter().skip(1));
-    Ok(KeyScan {
-        items: out,
-        unexpected: unexpected.into_iter().map(|m| m.id).collect(),
-    })
+    Ok(KeyScan { items: out, unexpected: unexpected.into_iter().map(|m| m.id).collect() })
 }
 
 /// The chunk fields of the revocation list, in order (they are contiguous from 1).
@@ -576,9 +515,8 @@ fn parse_compact(chunks: &[String], now: chrono::DateTime<chrono::Utc>) -> Vec<R
                 }
                 let id = id.parse::<Uuid>().ok()?.to_string();
                 let min_rev = u64::from_str_radix(rev, 36).ok()?;
-                let prune = i64::try_from(u64::from_str_radix(days, 36).ok()?)
-                    .ok()?
-                    .checked_mul(DAY)?;
+                let prune =
+                    i64::try_from(u64::from_str_radix(days, 36).ok()?).ok()?.checked_mul(DAY)?;
                 (prune > now.timestamp()).then_some(RevokedEntry { id, min_rev, prune })
             })
             .collect(),
@@ -716,11 +654,7 @@ impl Inner {
                     "the grant is not served, approve a new one (`sesa grants purge-invalid` removes the row)"
                 }
             };
-            ev.detail = Some(format!(
-                "account={} reason={}; {hint}",
-                g.account,
-                g.reason.text()
-            ));
+            ev.detail = Some(format!("account={} reason={}; {hint}", g.account, g.reason.text()));
             self.audit.record(ev);
             tracing::warn!(grant = %g.id, account = %g.account, "grant signature invalid: {}", g.reason.text());
         }
@@ -732,16 +666,8 @@ impl Inner {
     /// migration cleanup may start (in a background task).
     pub(crate) async fn grant_keys_open(self: &Arc<Self>, account: &AccountId) {
         // An unlock is a new chance: forget permanent failures and the backoff.
-        self.grantkeys
-            .no_retry
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account);
-        self.grantkeys
-            .failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account);
+        self.grantkeys.no_retry.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
+        self.grantkeys.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
         self.grant_keys_open_mode(account, true).await;
     }
 
@@ -756,12 +682,7 @@ impl Inner {
             // hook; it never runs the migration step. So an unlock still opens again (one read
             // of the key item, no new key, no signing: the item exists now) while the durable
             // migration flag is not set.
-            let migrated = self
-                .store
-                .meta_get(&migrated_flag(account))
-                .ok()
-                .flatten()
-                .as_deref()
+            let migrated = self.store.meta_get(&migrated_flag(account)).ok().flatten().as_deref()
                 == Some("done");
             if !unlock || migrated {
                 return;
@@ -802,10 +723,8 @@ impl Inner {
         account: &AccountId,
         unlock: bool,
     ) -> Result<(), String> {
-        let entry = self
-            .accounts
-            .get(account)
-            .ok_or_else(|| "account is not configured".to_owned())?;
+        let entry =
+            self.accounts.get(account).ok_or_else(|| "account is not configured".to_owned())?;
         let raw = entry.raw.clone();
         if raw.status().await != BackendStatus::Unlocked {
             return Err("account is locked".into());
@@ -815,21 +734,18 @@ impl Inner {
         // The trusted item without a readable key is damaged: do not create another one.
         let mut created = false;
         if scan.items.is_empty() {
-            let id = self
-                .create_key_item(&raw)
-                .await
-                .map_err(|(msg, permanent)| {
-                    if permanent {
-                        // No right to create the folder or item: asking again changes nothing
-                        // until the next unlock.
-                        self.grantkeys
-                            .no_retry
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(account.clone());
-                    }
-                    msg
-                })?;
+            let id = self.create_key_item(&raw).await.map_err(|(msg, permanent)| {
+                if permanent {
+                    // No right to create the folder or item: asking again changes nothing
+                    // until the next unlock.
+                    self.grantkeys
+                        .no_retry
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(account.clone());
+                }
+                msg
+            })?;
             tracing::info!(%account, "created the grant signing key item");
             created = true;
             scan = read_key_items(&raw, &self.desktop_id)
@@ -869,12 +785,7 @@ impl Inner {
         let trust_unsigned = created
             && !self.store.is_fresh_install()
             && !self.store.has_signed_rows(account.as_str()).unwrap_or(true)
-            && self
-                .store
-                .meta_get(&migrated_flag(account))
-                .ok()
-                .flatten()
-                .as_deref()
+            && self.store.meta_get(&migrated_flag(account)).ok().flatten().as_deref()
                 != Some("done");
         if created && !trust_unsigned && !self.store.is_fresh_install() {
             tracing::warn!(%account, "a new grant signing key was created although this machine knew an earlier one: unsigned grants are not signed automatically (review them with `sesa grants adopt`)");
@@ -893,17 +804,13 @@ impl Inner {
                 let _ = self.store.meta_set(&cleanup_wanted_key(account), "1");
             }
         }
-        let primary_id = primary_of(&items)
-            .map(|i| i.id)
-            .ok_or("the key item has no readable key")?;
+        let primary_id =
+            primary_of(&items).map(|i| i.id).ok_or("the key item has no readable key")?;
         if let Err(e) = self
             .finish_rotation(
                 account,
                 &raw,
-                items
-                    .iter()
-                    .find(|i| i.id == primary_id)
-                    .unwrap_or(&items[0]),
+                items.iter().find(|i| i.id == primary_id).unwrap_or(&items[0]),
             )
             .await
         {
@@ -911,38 +818,21 @@ impl Inner {
             self.store.clear_keys(account.as_str());
             return Err(format!("cannot finish the interrupted key rotation: {e}"));
         }
-        items = read_key_items(&raw, &self.desktop_id)
-            .await
-            .map_err(read)?
-            .items;
+        items = read_key_items(&raw, &self.desktop_id).await.map_err(read)?.items;
         self.store.set_keys(account.as_str(), ring_of(&items));
-        let primary = primary_of(&items)
-            .cloned()
-            .ok_or("the key item has no readable key")?;
+        let primary = primary_of(&items).cloned().ok_or("the key item has no readable key")?;
         if unlock {
-            self.migration_step(account, &raw, &primary, created, signed)
-                .await;
+            self.migration_step(account, &raw, &primary, created, signed).await;
         }
         // Follow a rotation by another machine: rows signed with a previous key.
         self.follow_rotation(account);
         let key_id = ring_of(&items).current.map(|k| k.id).unwrap_or_default();
-        self.grantkeys.set(
-            account,
-            KeyState::Ready {
-                key_id,
-                migrated: true,
-            },
-        );
+        self.grantkeys.set(account, KeyState::Ready { key_id, migrated: true });
         if unlock {
             self.grantkeys.flush_ok(account);
-            self.flush_revocations_locked(account, &raw, primary.id)
-                .await;
+            self.flush_revocations_locked(account, &raw, primary.id).await;
         }
-        self.grantkeys
-            .failures
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account);
+        self.grantkeys.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
         Ok(())
     }
 
@@ -978,18 +868,11 @@ impl Inner {
             .collect();
         // Under the pending lock: a concurrent `queue_revocation_entry` raises the minimum
         // inside the same lock, so this replace cannot drop it.
-        let _l = self
-            .grantkeys
-            .pending_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
         all.extend(self.pending_revoked(account));
         self.store.set_revoked_min(
             account.as_str(),
-            merge_revoked(all)
-                .into_iter()
-                .map(|e| (e.id, e.min_rev))
-                .collect(),
+            merge_revoked(all).into_iter().map(|e| (e.id, e.min_rev)).collect(),
         );
     }
 
@@ -1072,22 +955,12 @@ impl Inner {
             .timestamp();
         let signer_id = AccountId::from(signer.as_str());
         {
-            let _l = self
-                .grantkeys
-                .pending_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
             self.store.raise_revoked_min(&signer, id, min_rev);
             let mut v = self.pending_revoked(&signer_id);
-            v.push(RevokedEntry {
-                id: id.to_owned(),
-                min_rev,
-                prune,
-            });
+            v.push(RevokedEntry { id: id.to_owned(), min_rev, prune });
             let v = self.cap_revoked_audited(&signer_id, merge_revoked(v));
-            let _ = self
-                .store
-                .meta_set(&revoked_pending_key(&signer_id), &render_revoked(&v));
+            let _ = self.store.meta_set(&revoked_pending_key(&signer_id), &render_revoked(&v));
         }
         self.grantkeys.flush_wake.notify_one();
     }
@@ -1108,16 +981,14 @@ impl Inner {
         if self.pending_revoked(account).is_empty() || !self.grantkeys.flush_due(account) {
             return;
         }
-        let (Some(entry), Some(item)) = (
-            self.accounts.get(account),
-            self.grantkeys.key_item_of(account),
-        ) else {
+        let (Some(entry), Some(item)) =
+            (self.accounts.get(account), self.grantkeys.key_item_of(account))
+        else {
             return;
         };
         let lock = self.grantkeys.lock_of(account);
         let _g = lock.lock().await;
-        self.flush_revocations_locked(account, &entry.raw, item)
-            .await;
+        self.flush_revocations_locked(account, &entry.raw, item).await;
     }
 
     /// Merges the pending entries into the `grant_revoked_N` fields of the key item, drops
@@ -1153,11 +1024,7 @@ impl Inner {
                     self.audit_revoked_overflow(account, n);
                 }
                 self.grantkeys.flush_ok(account);
-                let _l = self
-                    .grantkeys
-                    .pending_lock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
+                let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let rest: Vec<RevokedEntry> = self
                     .pending_revoked(account)
                     .into_iter()
@@ -1167,9 +1034,7 @@ impl Inner {
                             .any(|p| p.id == e.id && p.min_rev >= e.min_rev && p.prune >= e.prune)
                     })
                     .collect();
-                let _ = self
-                    .store
-                    .meta_set(&revoked_pending_key(account), &render_revoked(&rest));
+                let _ = self.store.meta_set(&revoked_pending_key(account), &render_revoked(&rest));
             }
             Err(e) => {
                 tracing::warn!(%account, "cannot write the revocation list (retried later): {e}");
@@ -1189,11 +1054,8 @@ impl Inner {
     /// Number of revocation entries of an account not yet written to the vault.
     pub(crate) fn pending_revocations(&self, account: &AccountId) -> u32 {
         let signer = self.store.signer_account(account.as_str());
-        u32::try_from(
-            self.pending_revoked(&AccountId::from(signer.as_str()))
-                .len(),
-        )
-        .unwrap_or(u32::MAX)
+        u32::try_from(self.pending_revoked(&AccountId::from(signer.as_str())).len())
+            .unwrap_or(u32::MAX)
     }
 
     // ---- migration ----
@@ -1249,9 +1111,7 @@ impl Inner {
             .and_then(|t| t.parse().ok())
             .unwrap_or(0)
             + 1;
-        let _ = self
-            .store
-            .meta_set(&marker_tries_key(account), &tries.to_string());
+        let _ = self.store.meta_set(&marker_tries_key(account), &tries.to_string());
         if self.commit_marker(account, raw, item, &v).await {
             return;
         }
@@ -1286,13 +1146,7 @@ impl Inner {
         }
         // The cleanup finished or ran out of attempts: never scan again. Only the marker write
         // may be outstanding (retried above, bounded).
-        if self
-            .store
-            .meta_get(&cleanup_wanted_key(account))
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("0")
+        if self.store.meta_get(&cleanup_wanted_key(account)).ok().flatten().as_deref() == Some("0")
         {
             // No marker write outstanding either (a crash between the two steps): the
             // migration is over, record it so nothing ever looks at it again.
@@ -1309,12 +1163,7 @@ impl Inner {
             return;
         }
         let marker = primary.marker.clone().unwrap_or_default();
-        let wanted = self
-            .store
-            .meta_get(&cleanup_wanted_key(account))
-            .ok()
-            .flatten()
-            .as_deref()
+        let wanted = self.store.meta_get(&cleanup_wanted_key(account)).ok().flatten().as_deref()
             == Some("1");
         if marker.starts_with("done") {
             let _ = self.store.meta_set(&flag, "done");
@@ -1337,8 +1186,7 @@ impl Inner {
             }
         }
         if created && marker.is_empty() {
-            self.commit_marker(account, raw, primary.id, &stamp("signed", self.clock.now()))
-                .await;
+            self.commit_marker(account, raw, primary.id, &stamp("signed", self.clock.now())).await;
         }
         let _ = signed;
         self.spawn_cleanup(account, primary.id, true);
@@ -1361,11 +1209,7 @@ impl Inner {
         let account = account.clone();
         tokio::spawn(async move {
             me.cleanup_run(&account, item, persist).await;
-            me.grantkeys
-                .cleanup_running
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&account);
+            me.grantkeys.cleanup_running.lock().unwrap_or_else(|e| e.into_inner()).remove(&account);
         });
     }
 
@@ -1393,17 +1237,13 @@ impl Inner {
                 .and_then(|t| t.parse().ok())
                 .unwrap_or(0)
                 + 1;
-            let _ = self
-                .store
-                .meta_set(&cleanup_tries_key(account), &t.to_string());
+            let _ = self.store.meta_set(&cleanup_tries_key(account), &t.to_string());
             t
         } else {
             1
         };
         let mut c = MirrorCleanup::default();
-        let result = self
-            .mirror_cleanup(account, &backend, &mut c, tries == 1 || !persist)
-            .await;
+        let result = self.mirror_cleanup(account, &backend, &mut c, tries == 1 || !persist).await;
         if !persist {
             if let Err(e) = result {
                 tracing::warn!(%account, "grant mirror cleanup failed: {e}");
@@ -1423,8 +1263,7 @@ impl Inner {
         // Done (or out of attempts): the migration is never tried again.
         let _ = self.store.meta_set(&cleanup_wanted_key(account), "0");
         let _ = self.store.meta_set(&cleaned_key(account), "[]");
-        self.commit_marker(account, &raw, item, &stamp("done", self.clock.now()))
-            .await;
+        self.commit_marker(account, &raw, item, &stamp("done", self.clock.now())).await;
         let mut ev = self.ev(AuditKind::GrantStoreMigrated);
         ev.detail = Some(format!(
             "account={account} mirror_fields_own={} removed={} foreign_left={} revoked_from_vault={} items_skipped={} leftover_own_fields={leftover} attempts={tries}{}",
@@ -1448,20 +1287,12 @@ impl Inner {
                 ),
                 true,
             ),
-            e => (
-                format!("cannot create the grant signing key item ({what}): {e}"),
-                false,
-            ),
+            e => (format!("cannot create the grant signing key item ({what}): {e}"), false),
         };
         let folders = raw.list_folders().await.map_err(|e| forb("folders", e))?;
         let folder = match folders.iter().find(|f| f.name == KEY_FOLDER) {
             Some(f) => f.id,
-            None => {
-                raw.create_folder(KEY_FOLDER)
-                    .await
-                    .map_err(|e| forb("folder", e))?
-                    .id
-            }
+            None => raw.create_folder(KEY_FOLDER).await.map_err(|e| forb("folder", e))?.id,
         };
         let key = SigningKey::generate();
         raw.create_item(CreateItem {
@@ -1493,23 +1324,13 @@ impl Inner {
         if cur.id != next.id {
             // The rows are signed with the old key, the new one, or a mix; all verify (both
             // keys are in the ring). Signing everything with the new key is idempotent.
-            self.store
-                .resign_account(account.as_str(), next)
-                .map_err(|e| e.to_string())?;
-            write_slot(raw, item.id, F_PREV, Some(cur))
-                .await
-                .map_err(|e| e.to_string())?;
-            write_slot(raw, item.id, F_KEY, Some(next))
-                .await
-                .map_err(|e| e.to_string())?;
+            self.store.resign_account(account.as_str(), next).map_err(|e| e.to_string())?;
+            write_slot(raw, item.id, F_PREV, Some(cur)).await.map_err(|e| e.to_string())?;
+            write_slot(raw, item.id, F_KEY, Some(next)).await.map_err(|e| e.to_string())?;
         }
-        write_slot(raw, item.id, F_NEXT, None)
-            .await
-            .map_err(|e| e.to_string())?;
+        write_slot(raw, item.id, F_NEXT, None).await.map_err(|e| e.to_string())?;
         let mut ev = self.ev(AuditKind::GrantKeyRotated);
-        ev.detail = Some(format!(
-            "account={account} recovered an interrupted rotation"
-        ));
+        ev.detail = Some(format!("account={account} recovered an interrupted rotation"));
         self.audit.record(ev);
         Ok(())
     }
@@ -1518,10 +1339,7 @@ impl Inner {
     /// rotated): sign them again with the current key. Rows that do not verify are ignored
     /// (no action, no audit entry).
     fn follow_rotation(&self, account: &AccountId) {
-        let ids = self
-            .store
-            .key_ids_in_use(account.as_str())
-            .unwrap_or_default();
+        let ids = self.store.key_ids_in_use(account.as_str()).unwrap_or_default();
         let Some(key) = self.store.current_key_of(account.as_str()) else {
             return;
         };
@@ -1615,13 +1433,8 @@ impl Inner {
             }
         }
         // (e) backup before anything is removed from the vault (written once)
-        let backup_done = self
-            .store
-            .meta_get(&backup_done_key(account))
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("1");
+        let backup_done =
+            self.store.meta_get(&backup_done_key(account)).ok().flatten().as_deref() == Some("1");
         if !removals.is_empty() && write_backup && !backup_done {
             self.write_grants_backup(account).map_err(|e| {
                 format!("cannot write the grant backup (nothing was removed from the vault): {e}")
@@ -1685,15 +1498,10 @@ impl Inner {
             "note": "Backup of the grant table before the vault mirror fields were removed (ADR 0039). Contains no secret values.",
             "grants": records,
         });
-        let path = self.state_dir.join(format!(
-            "grants-backup-{}.json",
-            now.format("%Y%m%d-%H%M%S")
-        ));
-        let mut f = crate::os::private_options()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&path)?;
+        let path =
+            self.state_dir.join(format!("grants-backup-{}.json", now.format("%Y%m%d-%H%M%S")));
+        let mut f =
+            crate::os::private_options().write(true).create(true).truncate(true).open(&path)?;
         f.write_all(serde_json::to_string_pretty(&doc)?.as_bytes())?;
         f.sync_all()
     }
@@ -1726,15 +1534,10 @@ impl Inner {
             if !self.store.has_keys(a.as_str()) {
                 continue;
             }
-            let rows = self
-                .store
-                .unsigned_rows(a.as_str())
-                .map_err(|e| e.to_string())?;
-            let want: Option<Vec<(String, String)>> = selection.as_ref().map(|v| {
-                v.iter()
-                    .map(|s| (s.id.to_string(), s.digest.clone()))
-                    .collect()
-            });
+            let rows = self.store.unsigned_rows(a.as_str()).map_err(|e| e.to_string())?;
+            let want: Option<Vec<(String, String)>> = selection
+                .as_ref()
+                .map(|v| v.iter().map(|s| (s.id.to_string(), s.digest.clone())).collect());
             let rows: Vec<_> = rows
                 .into_iter()
                 .filter(|r| {
@@ -1757,12 +1560,7 @@ impl Inner {
                         .map(|p| p.display().to_string()),
                     agent_created: agent.map(|x| x.created_at),
                     item: resolved.unwrap_or_else(|| g.item.display_name.clone()),
-                    fields: g
-                        .mapping
-                        .entries()
-                        .iter()
-                        .map(|e| e.selector.to_string())
-                        .collect(),
+                    fields: g.mapping.entries().iter().map(|e| e.selector.to_string()).collect(),
                     command_pattern: g.command_pattern.clone(),
                     expires_at: g.expires_at,
                     once: g.once,
@@ -1795,8 +1593,7 @@ impl Inner {
             };
             if rows.is_empty() {
                 report.changed.extend(
-                    want.iter()
-                        .filter_map(|(id, _)| id.parse::<sesa_core::ids::GrantId>().ok()),
+                    want.iter().filter_map(|(id, _)| id.parse::<sesa_core::ids::GrantId>().ok()),
                 );
                 continue;
             }
@@ -1890,10 +1687,7 @@ impl Inner {
         if out.is_empty() && !errors.is_empty() {
             return Err(errors.join("; "));
         }
-        Ok(GrantsRekeyed {
-            accounts: out,
-            errors,
-        })
+        Ok(GrantsRekeyed { accounts: out, errors })
     }
 
     async fn grants_rekey_one(
@@ -1901,10 +1695,8 @@ impl Inner {
         account: &AccountId,
         drop_previous: bool,
     ) -> Result<RekeyedAccount, String> {
-        let entry = self
-            .accounts
-            .get(account)
-            .ok_or_else(|| "account is not configured".to_owned())?;
+        let entry =
+            self.accounts.get(account).ok_or_else(|| "account is not configured".to_owned())?;
         let raw = entry.raw;
         if raw.status().await != BackendStatus::Unlocked {
             return Err("account is locked; unlock it first".into());
@@ -1928,13 +1720,9 @@ impl Inner {
         let primary = primary_of(&items).ok_or("the key item is gone")?.clone();
         let old = primary.current.clone().ok_or("the key item has no key")?;
         if drop_previous {
-            write_slot(&raw, primary.id, F_PREV, None)
-                .await
-                .map_err(|e| e.to_string())?;
-            let items = read_key_items(&raw, &self.desktop_id)
-                .await
-                .map_err(|e| e.to_string())?
-                .items;
+            write_slot(&raw, primary.id, F_PREV, None).await.map_err(|e| e.to_string())?;
+            let items =
+                read_key_items(&raw, &self.desktop_id).await.map_err(|e| e.to_string())?.items;
             self.store.set_keys(account.as_str(), ring_of(&items));
             return Ok(RekeyedAccount {
                 account: account.clone(),
@@ -1949,10 +1737,7 @@ impl Inner {
         write_slot(&raw, primary.id, F_NEXT, Some(&new))
             .await
             .map_err(|e| format!("cannot store the new key in the vault: {e}"))?;
-        let mut keys = self
-            .store
-            .keys_of(account.as_str())
-            .ok_or("signing keys are not loaded")?;
+        let mut keys = self.store.keys_of(account.as_str()).ok_or("signing keys are not loaded")?;
         keys.others.push(new.clone());
         self.store.set_keys(account.as_str(), keys);
         // (2) all grants of the account signed again, in one transaction
@@ -1961,27 +1746,12 @@ impl Inner {
             .resign_account(account.as_str(), &new)
             .map_err(|e| format!("cannot sign the grants with the new key: {e}"))?;
         // (3) promote in the vault: previous := current, current := new, next := empty
-        write_slot(&raw, primary.id, F_PREV, Some(&old))
-            .await
-            .map_err(|e| e.to_string())?;
-        write_slot(&raw, primary.id, F_KEY, Some(&new))
-            .await
-            .map_err(|e| e.to_string())?;
-        write_slot(&raw, primary.id, F_NEXT, None)
-            .await
-            .map_err(|e| e.to_string())?;
-        let items = read_key_items(&raw, &self.desktop_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .items;
+        write_slot(&raw, primary.id, F_PREV, Some(&old)).await.map_err(|e| e.to_string())?;
+        write_slot(&raw, primary.id, F_KEY, Some(&new)).await.map_err(|e| e.to_string())?;
+        write_slot(&raw, primary.id, F_NEXT, None).await.map_err(|e| e.to_string())?;
+        let items = read_key_items(&raw, &self.desktop_id).await.map_err(|e| e.to_string())?.items;
         self.store.set_keys(account.as_str(), ring_of(&items));
-        self.grantkeys.set(
-            account,
-            KeyState::Ready {
-                key_id: new.id.clone(),
-                migrated: true,
-            },
-        );
+        self.grantkeys.set(account, KeyState::Ready { key_id: new.id.clone(), migrated: true });
         let mut ev = self.ev(AuditKind::GrantKeyRotated);
         ev.detail = Some(format!(
             "account={account} key_id={} resigned={} skipped_invalid={}",
@@ -2008,11 +1778,7 @@ impl Inner {
         let rows: Vec<_> = self
             .store
             .invalid_grants()
-            .map(|v| {
-                v.into_iter()
-                    .filter(|g| g.account == account.as_str())
-                    .collect()
-            })
+            .map(|v| v.into_iter().filter(|g| g.account == account.as_str()).collect())
             .unwrap_or_default();
         let count = |f: &dyn Fn(&Invalid) -> bool| {
             u32::try_from(rows.iter().filter(|g| f(&g.reason)).count()).unwrap_or(u32::MAX)
@@ -2056,14 +1822,7 @@ mod tests {
         let list = format!("{ID1}:1:5000, {ID1}:3:4000,{ID2}:2:500,bad,{ID2}:x:9000,{ID2}:1");
         let v = parse_revoked(&list, now());
         // ID2's only well-formed entry has ended; ID1's entries are merged (max of both)
-        assert_eq!(
-            v,
-            vec![RevokedEntry {
-                id: ID1.into(),
-                min_rev: 3,
-                prune: 5000
-            }]
-        );
+        assert_eq!(v, vec![RevokedEntry { id: ID1.into(), min_rev: 3, prune: 5000 }]);
         assert_eq!(render_revoked(&v), format!("{ID1}:3:5000"));
     }
 
@@ -2101,11 +1860,7 @@ mod tests {
             assert_eq!((b.min_rev, b.prune), (e.min_rev, e.prune));
         }
         // the prune time rounds up to a whole day, never down
-        let odd = RevokedEntry {
-            id: ID1.into(),
-            min_rev: 36,
-            prune: 20_000 * DAY + 1,
-        };
+        let odd = RevokedEntry { id: ID1.into(), min_rev: 36, prune: 20_000 * DAY + 1 };
         let b = parse_compact(&render_chunks(std::slice::from_ref(&odd)), now());
         assert_eq!(b[0].prune, 20_001 * DAY);
         assert_eq!(b[0].min_rev, 36);
@@ -2120,11 +1875,7 @@ mod tests {
 
     #[test]
     fn the_ban_of_every_generation_round_trips_in_both_forms() {
-        let e = RevokedEntry {
-            id: ID1.into(),
-            min_rev: u64::MAX,
-            prune: 20_000 * DAY,
-        };
+        let e = RevokedEntry { id: ID1.into(), min_rev: u64::MAX, prune: 20_000 * DAY };
         let back = parse_compact(&render_chunks(std::slice::from_ref(&e)), now());
         assert_eq!(back[0].min_rev, u64::MAX);
         let back = parse_revoked(&render_revoked(std::slice::from_ref(&e)), now());

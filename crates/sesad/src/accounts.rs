@@ -51,11 +51,7 @@ impl AccountManager {
     }
 
     pub fn get(&self, id: &AccountId) -> Option<AccountEntry> {
-        self.map
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(id)
-            .cloned()
+        self.map.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
     }
 
     /// All accounts, sorted by id.
@@ -90,23 +86,13 @@ impl AccountManager {
     }
 
     pub fn set_watcher(&self, id: AccountId, h: JoinHandle<()>) {
-        if let Some(old) = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(id, h)
-        {
+        if let Some(old) = self.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(id, h) {
             old.abort();
         }
     }
 
     pub fn stop_watcher(&self, id: &AccountId) {
-        if let Some(h) = self
-            .watchers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(id)
-        {
+        if let Some(h) = self.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
             h.abort();
         }
     }
@@ -122,11 +108,8 @@ impl AccountManager {
     ) -> Reconciled {
         let mut out = Reconciled::default();
         let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
-        let wanted: HashMap<&AccountId, (&AccountConfig, Option<&InstanceConfig>)> = cfg
-            .accounts
-            .iter()
-            .map(|a| (&a.id, (a, cfg.instance(&a.instance))))
-            .collect();
+        let wanted: HashMap<&AccountId, (&AccountConfig, Option<&InstanceConfig>)> =
+            cfg.accounts.iter().map(|a| (&a.id, (a, cfg.instance(&a.instance)))).collect();
         let stale: Vec<AccountId> = map
             .iter()
             .filter(|(id, e)| match wanted.get(id) {
@@ -153,18 +136,11 @@ impl AccountManager {
             };
             match factory.create(inst, a, state_dir) {
                 Ok(raw) => {
-                    let backend: Arc<dyn VaultBackend> = Arc::new(crate::reserved::Guarded::new(
-                        raw.clone(),
-                        self.reserved.clone(),
-                    ));
+                    let backend: Arc<dyn VaultBackend> =
+                        Arc::new(crate::reserved::Guarded::new(raw.clone(), self.reserved.clone()));
                     map.insert(
                         a.id.clone(),
-                        AccountEntry {
-                            cfg: a.clone(),
-                            instance: inst.clone(),
-                            backend,
-                            raw,
-                        },
+                        AccountEntry { cfg: a.clone(), instance: inst.clone(), backend, raw },
                     );
                     out.added.push(a.id.clone());
                 }
@@ -195,9 +171,7 @@ pub struct SdkFactory {
 #[cfg(feature = "sdk")]
 impl Default for SdkFactory {
     fn default() -> Self {
-        Self {
-            poll_interval: sesa_core::config::SyncConfig::default().poll_interval(),
-        }
+        Self { poll_interval: sesa_core::config::SyncConfig::default().poll_interval() }
     }
 }
 
@@ -249,15 +223,8 @@ mod mock_factory {
         pub const ATTACH_PEM: &str = "-----BEGIN DUMMY CERTIFICATE-----\nZHVtbXktY2VydC1saW5lLW9uZS0wMDAx\nZHVtbXktY2VydC1saW5lLXR3by0wMDAy\n-----END DUMMY CERTIFICATE-----\n";
         /// Binary attachment of `files-demo`.
         pub const ATTACH_BIN: &[u8] = &[0, 255, 254, 16, 128, 0, 127, 195, 40, 160, 161];
-        pub const ALL: &[&str] = &[
-            MASTER_PASSWORD,
-            USERNAME,
-            PASSWORD,
-            TOTP,
-            CUSTOM,
-            ORG_PASSWORD,
-            RO_PASSWORD,
-        ];
+        pub const ALL: &[&str] =
+            &[MASTER_PASSWORD, USERNAME, PASSWORD, TOTP, CUSTOM, ORG_PASSWORD, RO_PASSWORD];
     }
 
     /// Builds [`MockBackend`]s seeded with demo items.
@@ -309,11 +276,7 @@ mod mock_factory {
 
         /// The most recently created backend of an account (for test assertions).
         pub fn backend(&self, id: &AccountId) -> Option<Arc<MockBackend>> {
-            self.created
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(id)
-                .cloned()
+            self.created.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
         }
 
         /// How many backends were created so far.
@@ -327,12 +290,8 @@ mod mock_factory {
             .with_value(FieldSelector::Totp, secrets::TOTP)
             .with_custom("api_key", secrets::CUSTOM, true);
         login.id = MockFactory::LOGIN_ID;
-        let mut org = MockItem::login("org-item", "org-user", secrets::ORG_PASSWORD).in_scope(
-            VaultScope::Org {
-                org: "acme".into(),
-                collection: None,
-            },
-        );
+        let mut org = MockItem::login("org-item", "org-user", secrets::ORG_PASSWORD)
+            .in_scope(VaultScope::Org { org: "acme".into(), collection: None });
         org.id = MockFactory::ORG_ID;
         org.kind = ItemKind::Login;
         let mut ro = MockItem::login("readonly-item", "ro-user", secrets::RO_PASSWORD).read_only();

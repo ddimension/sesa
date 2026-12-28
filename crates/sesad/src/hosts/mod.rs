@@ -95,7 +95,7 @@ impl HostsState {
             }
             if l.len() >= MAX_LEARNED {
                 return Err(
-                    "too many learned host keys are waiting; try again in a few minutes".to_owned(),
+                    "too many learned host keys are waiting; try again in a few minutes".to_owned()
                 );
             }
         }
@@ -157,10 +157,7 @@ pub(crate) struct Behind {
 }
 
 pub(crate) fn one_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if is_hidden(c) { ' ' } else { c })
-        .take(200)
-        .collect()
+    s.chars().map(|c| if is_hidden(c) { ' ' } else { c }).take(200).collect()
 }
 
 /// Control characters (newline, tab, ESC, ...) and invisible / direction-changing format
@@ -186,9 +183,7 @@ impl Inner {
     async fn hosts_backend(&self) -> Result<(AccountId, Arc<dyn VaultBackend>), Response> {
         let account = self.hosts_account().map_err(bad)?;
         let Some(entry) = self.accounts.get(&account) else {
-            return Err(bad(format!(
-                "inventory account `{account}` is not configured"
-            )));
+            return Err(bad(format!("inventory account `{account}` is not configured")));
         };
         if entry.backend.status().await != BackendStatus::Unlocked {
             return Err(err(
@@ -210,10 +205,7 @@ impl Inner {
         let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
         let mut out = Vec::new();
         if let Some(f) = folders.iter().find(|f| f.name == HOSTS_FOLDER) {
-            let metas = backend
-                .list_item_meta()
-                .await
-                .map_err(|e| backend_err(&e))?;
+            let metas = backend.list_item_meta().await.map_err(|e| backend_err(&e))?;
             for m in metas.into_iter().filter(|m| {
                 m.folder == Some(f.id)
                     && m.org.is_none()
@@ -222,10 +214,8 @@ impl Inner {
                 let Ok(vals) = backend.read_fields(m.id, &[FieldSelector::All]).await else {
                     continue;
                 };
-                let vals: Vec<(FieldSelector, String)> = vals
-                    .into_iter()
-                    .map(|(k, v)| (k, v.expose_secret().to_owned()))
-                    .collect();
+                let vals: Vec<(FieldSelector, String)> =
+                    vals.into_iter().map(|(k, v)| (k, v.expose_secret().to_owned())).collect();
                 if let Some(r) = HostRecord::from_fields(account.clone(), m.id, &vals) {
                     out.push(r);
                 }
@@ -241,10 +231,7 @@ impl Inner {
         backend
             .update_item(
                 rec.item_id,
-                UpdateItem {
-                    set_fields: rec.to_fields(),
-                    ..Default::default()
-                },
+                UpdateItem { set_fields: rec.to_fields(), ..Default::default() },
             )
             .await
             .map_err(|e| backend_err(&e))?;
@@ -257,13 +244,7 @@ impl Inner {
         let folders = backend.list_folders().await.map_err(|e| backend_err(&e))?;
         let folder = match folders.iter().find(|f| f.name == HOSTS_FOLDER) {
             Some(f) => f.id,
-            None => {
-                backend
-                    .create_folder(HOSTS_FOLDER)
-                    .await
-                    .map_err(|e| backend_err(&e))?
-                    .id
-            }
+            None => backend.create_folder(HOSTS_FOLDER).await.map_err(|e| backend_err(&e))?.id,
         };
         let id = backend
             .create_item(CreateItem {
@@ -291,8 +272,7 @@ impl Inner {
         hostname: &str,
         port: u16,
     ) -> Option<&'a HostRecord> {
-        all.iter()
-            .find(|r| r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
+        all.iter().find(|r| r.port == port && r.hostname.eq_ignore_ascii_case(hostname))
     }
 
     /// Resolves the host argument of `hosts show|forget|...`: name, hostname or `hostname:port`.
@@ -385,12 +365,7 @@ impl Inner {
                         ),
                     ));
                 }
-                (
-                    rec.keys.clone(),
-                    false,
-                    None,
-                    rec.facts.is_none() && rec.facts_error.is_none(),
-                )
+                (rec.keys.clone(), false, None, rec.facts.is_none() && rec.facts_error.is_none())
             }
             // The host cannot be scanned from here (ProxyJump, firewall): ssh itself still
             // verifies the stored keys (StrictHostKeyChecking=yes).
@@ -483,12 +458,10 @@ impl Inner {
             if rec.via.as_deref() != now {
                 let w = format!(
                     "the inventory remembers this host {} but it is now reached {}",
-                    rec.via
-                        .as_deref()
-                        .map_or("as directly reachable".to_owned(), |v| format!(
-                            "via {}",
-                            one_line(v)
-                        )),
+                    rec.via.as_deref().map_or("as directly reachable".to_owned(), |v| format!(
+                        "via {}",
+                        one_line(v)
+                    )),
                     now.map_or("directly".to_owned(), |v| format!("via {}", one_line(v)))
                 );
                 line = Some(line.map_or(w.clone(), |l| format!("{l}; {w}")));
@@ -554,10 +527,7 @@ impl Inner {
         HostSeen {
             at: self.clock.now(),
             agent: name,
-            machine: self
-                .hostname
-                .clone()
-                .unwrap_or_else(|| "unknown-host".to_owned()),
+            machine: self.hostname.clone().unwrap_or_else(|| "unknown-host".to_owned()),
         }
     }
 
@@ -643,9 +613,7 @@ impl Inner {
             let mut t = self.hosts.touched.lock().unwrap_or_else(|e| e.into_inner());
             let k = (rec.account.clone(), rec.item_id);
             let now = Instant::now();
-            let due = t
-                .get(&k)
-                .is_none_or(|x| now.saturating_duration_since(*x) >= TOUCH_INTERVAL);
+            let due = t.get(&k).is_none_or(|x| now.saturating_duration_since(*x) >= TOUCH_INTERVAL);
             if due || key_changed {
                 t.insert(k, now);
             }
@@ -716,11 +684,8 @@ impl Inner {
                 rec.facts_error = None;
             }
             Err(why) => {
-                ev.detail = Some(format!(
-                    "host={} failed: {}",
-                    one_line(&rec.name),
-                    one_line(&why)
-                ));
+                ev.detail =
+                    Some(format!("host={} failed: {}", one_line(&rec.name), one_line(&why)));
                 rec.facts_error = Some(one_line(&why));
             }
         }
@@ -848,10 +813,7 @@ fn new_record_name(all: &[HostRecord], label: &str, hostname: &str, port: u16) -
 }
 
 fn fp_list(keys: &[HostKey]) -> String {
-    keys.iter()
-        .map(|k| format!("{}:{}", k.key_type, k.fingerprint()))
-        .collect::<Vec<_>>()
-        .join(",")
+    keys.iter().map(|k| format!("{}:{}", k.key_type, k.fingerprint())).collect::<Vec<_>>().join(",")
 }
 
 fn response_text(r: &Response) -> String {
@@ -876,10 +838,7 @@ mod label_tests {
 
     #[test]
     fn two_destinations_with_one_label_are_no_conflict() {
-        let all = vec![
-            rec("localhost", "localhost", 2201),
-            rec("localhost", "localhost", 2202),
-        ];
+        let all = vec![rec("localhost", "localhost", 2201), rec("localhost", "localhost", 2202)];
         assert!(label_conflict(&all, "localhost", "localhost", 2201).is_none());
         assert!(label_conflict(&all, "localhost", "localhost", 2202).is_none());
         assert!(label_conflict(&all, "localhost", "localhost", 2203).is_some());

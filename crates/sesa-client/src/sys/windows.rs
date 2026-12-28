@@ -33,11 +33,7 @@ use windows_sys::Win32::System::Threading::{
 const SIGKILL: i32 = 9;
 
 fn check(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Takes ownership of a handle that the API returned (null on failure).
@@ -111,9 +107,7 @@ fn resume(pid: u32) -> io::Result<()> {
     if resumed {
         Ok(())
     } else {
-        Err(io::Error::other(
-            "cannot find the thread of the new process",
-        ))
+        Err(io::Error::other("cannot find the thread of the new process"))
     }
 }
 
@@ -203,10 +197,7 @@ fn terminate_job(pid: u32, sig: i32) -> io::Result<bool> {
 /// Ends process `pid` (the whole job if it is a command of ours); Windows has no signals.
 pub fn signal_process(pid: u32, sig: i32) -> io::Result<()> {
     if pid == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "refusing to signal pid 0",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to signal pid 0"));
     }
     if terminate_job(pid, sig)? {
         return Ok(());
@@ -222,10 +213,7 @@ pub fn signal_group(pgid: u32, sig: i32) -> io::Result<()> {
     if terminate_job(pgid, sig)? {
         Ok(())
     } else {
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no job for this process",
-        ))
+        Err(io::Error::new(io::ErrorKind::NotFound, "no job for this process"))
     }
 }
 
@@ -262,13 +250,7 @@ pub fn process_alive(pid: u32) -> bool {
         return false;
     }
     // SAFETY: plain call.
-    let h = unsafe {
-        OpenProcess(
-            PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
-            0,
-            pid,
-        )
-    };
+    let h = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     match owned(h) {
         // SAFETY: a valid process handle.
         Ok(h) => unsafe { WaitForSingleObject(h.as_raw_handle(), 0) == WAIT_TIMEOUT },
@@ -325,12 +307,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("lock");
         let open = || {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&p)
-                .unwrap()
+            std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(&p).unwrap()
         };
         let first = try_lock_exclusive(open()).unwrap();
         assert!(first.is_some());

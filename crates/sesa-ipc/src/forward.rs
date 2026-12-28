@@ -104,13 +104,8 @@ pub fn ensure_forward_dir(dir: &Path, uid: u32) -> Result<(), String> {
 /// `upstream-*.sock`.
 pub fn is_in_forward_dir(path: &Path, dir: &Path) -> bool {
     path.parent() == Some(dir)
-        && path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(is_forward_name)
-        && !path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && path.file_name().and_then(|n| n.to_str()).is_some_and(is_forward_name)
+        && !path.components().any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// The forward sockets in `dir` (sorted): sockets owned by `uid`, no symlinks. The directory
@@ -191,11 +186,8 @@ pub fn probe_listener(path: &Path) -> Listener {
             (&raw const addr).cast::<libc::sockaddr>(),
             std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
         );
-        let errno = if rc == 0 {
-            0
-        } else {
-            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
-        };
+        let errno =
+            if rc == 0 { 0 } else { std::io::Error::last_os_error().raw_os_error().unwrap_or(0) };
         libc::close(fd);
         match errno {
             0 => Listener::Alive,
@@ -253,10 +245,7 @@ pub fn prune_stale(dir: &Path, uid: u32) -> (Vec<PathBuf>, Vec<PathBuf>) {
 
 /// The forward sockets of `dir` that currently refuse connections (see [`prune_stale`]).
 pub fn stale_forwards(dir: &Path, uid: u32) -> Vec<PathBuf> {
-    discover(dir, uid)
-        .into_iter()
-        .filter(|p| probe_listener(p) == Listener::Refused)
-        .collect()
+    discover(dir, uid).into_iter().filter(|p| probe_listener(p) == Listener::Refused).collect()
 }
 
 /// What the mapping needs to know about a process.
@@ -368,21 +357,13 @@ pub struct SessionMatch {
 /// Maps the caller `pid` to the forward held by its ssh session.
 pub fn map_by_session(env: &dyn ProcEnv, pid: u32, uid: u32, forwards: &[PathBuf]) -> SessionMatch {
     let Some(sshd) = find_sshd_session(env, pid, uid) else {
-        return SessionMatch {
-            sshd_pid: None,
-            forward: None,
-        };
+        return SessionMatch { sshd_pid: None, forward: None };
     };
-    let mut held = forwards
-        .iter()
-        .filter(|f| env.listener_pid(f) == Some(sshd));
+    let mut held = forwards.iter().filter(|f| env.listener_pid(f) == Some(sshd));
     let first = held.next().cloned();
     // Two forwards of one session are ambiguous.
     let forward = if held.next().is_some() { None } else { first };
-    SessionMatch {
-        sshd_pid: Some(sshd),
-        forward,
-    }
+    SessionMatch { sshd_pid: Some(sshd), forward }
 }
 
 /// Message for a caller whose desktop cannot be determined. `live` lists `(desktop name,
@@ -395,10 +376,7 @@ pub fn ambiguous_message(live: &[(String, PathBuf)]) -> String {
         m.push_str(" (no live forward found)");
     } else {
         m.push_str("; live forwards: ");
-        let l: Vec<String> = live
-            .iter()
-            .map(|(n, p)| format!("{n} ({})", p.display()))
-            .collect();
+        let l: Vec<String> = live.iter().map(|(n, p)| format!("{n} ({})", p.display())).collect();
         m.push_str(&l.join(", "));
     }
     m
@@ -408,9 +386,7 @@ pub fn ambiguous_message(live: &[(String, PathBuf)]) -> String {
 pub fn valid_desktop_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// Directory with the per-desktop relay keys.
@@ -479,10 +455,7 @@ mod windows_tests {
         assert!(migrate_legacy_key(t.path(), "desk").unwrap());
         sesa_platform::fs::check_private(&relays_dir(t.path())).unwrap();
         assert_eq!(list_relay_keys(t.path()).len(), 1);
-        assert_eq!(
-            probe_listener(&d.join("upstream-x.sock")),
-            Listener::Unknown
-        );
+        assert_eq!(probe_listener(&d.join("upstream-x.sock")), Listener::Unknown);
     }
 }
 
@@ -565,14 +538,7 @@ mod tests {
 
     impl Fake {
         fn add(&mut self, pid: u32, ppid: u32, uid: u32, title: &str) {
-            self.procs.insert(
-                pid,
-                ProcNode {
-                    ppid,
-                    uid,
-                    title: title.to_owned(),
-                },
-            );
+            self.procs.insert(pid, ProcNode { ppid, uid, title: title.to_owned() });
         }
     }
 
@@ -619,14 +585,8 @@ mod tests {
         let m = map_by_session(&f, 312, UID, &fw);
         assert_eq!((m.sshd_pid, m.forward.as_ref()), (Some(300), Some(&fw[1])));
         // the sshd process itself and its direct child shell
-        assert_eq!(
-            map_by_session(&f, 200, UID, &fw).forward.as_ref(),
-            Some(&fw[0])
-        );
-        assert_eq!(
-            map_by_session(&f, 310, UID, &fw).forward.as_ref(),
-            Some(&fw[1])
-        );
+        assert_eq!(map_by_session(&f, 200, UID, &fw).forward.as_ref(), Some(&fw[0]));
+        assert_eq!(map_by_session(&f, 310, UID, &fw).forward.as_ref(), Some(&fw[1]));
     }
 
     #[test]
@@ -670,22 +630,14 @@ mod tests {
         assert_eq!(find_sshd_session(&g, 3, UID), None);
         // the root [priv] process is not the session either
         assert!(!is_sshd_session(
-            &ProcNode {
-                ppid: 1,
-                uid: UID,
-                title: "sshd: alice [priv]".into()
-            },
+            &ProcNode { ppid: 1, uid: UID, title: "sshd: alice [priv]".into() },
             UID
         ));
     }
 
     #[test]
     fn old_openssh_title_is_recognised() {
-        let n = ProcNode {
-            ppid: 1,
-            uid: UID,
-            title: "sshd: alice@pts/3".into(),
-        };
+        let n = ProcNode { ppid: 1, uid: UID, title: "sshd: alice@pts/3".into() };
         assert!(is_sshd_session(&n, UID));
     }
 
@@ -724,14 +676,8 @@ mod tests {
         assert!(!is_forward_name("other-abc.sock"));
         let dir = Path::new("/tmp/sesa-a");
         assert!(is_in_forward_dir(&dir.join("upstream-x.sock"), dir));
-        assert!(!is_in_forward_dir(
-            Path::new("/tmp/sesa-a/sub/upstream-x.sock"),
-            dir
-        ));
-        assert!(!is_in_forward_dir(
-            Path::new("/tmp/sesa-a/../upstream-x.sock"),
-            dir
-        ));
+        assert!(!is_in_forward_dir(Path::new("/tmp/sesa-a/sub/upstream-x.sock"), dir));
+        assert!(!is_in_forward_dir(Path::new("/tmp/sesa-a/../upstream-x.sock"), dir));
         assert!(!is_in_forward_dir(Path::new("/etc/upstream-x.sock"), dir));
         assert!(!is_in_forward_dir(&dir.join("passwd"), dir));
     }
@@ -742,10 +688,7 @@ mod tests {
         let d = t.path().join("fw");
         // created with 0700 when missing
         ensure_forward_dir(&d, own_uid()).unwrap();
-        assert_eq!(
-            std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&d).unwrap().permissions().mode() & 0o777, 0o700);
         // group/other access is refused
         std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
         let e = validate_forward_dir(&d, own_uid()).unwrap_err();
@@ -775,10 +718,7 @@ mod tests {
         std::os::unix::fs::symlink(d.join("upstream-a.sock"), d.join("upstream-link.sock"))
             .unwrap();
         let found = discover(&d, own_uid());
-        assert_eq!(
-            found,
-            vec![d.join("upstream-a.sock"), d.join("upstream-b.sock")]
-        );
+        assert_eq!(found, vec![d.join("upstream-a.sock"), d.join("upstream-b.sock")]);
         // sockets of another owner are not listed
         assert!(discover(&d, own_uid() + 1).is_empty());
     }
@@ -787,10 +727,7 @@ mod tests {
     fn key_paths_and_migration() {
         let t = tempfile::tempdir().unwrap();
         let c = t.path();
-        assert_eq!(
-            relay_key_path(c, "desk-1").unwrap(),
-            c.join("relays/desk-1.key")
-        );
+        assert_eq!(relay_key_path(c, "desk-1").unwrap(), c.join("relays/desk-1.key"));
         assert!(relay_key_path(c, "../x").is_none());
         assert!(relay_key_path(c, "").is_none());
         assert!(!valid_desktop_id("a/b"));
@@ -803,18 +740,8 @@ mod tests {
         assert!(!legacy_key_path(c).exists());
         let new = relay_key_path(c, "desk-1").unwrap();
         assert_eq!(std::fs::read(&new).unwrap(), b"seed\n");
-        assert_eq!(
-            std::fs::metadata(&new).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            std::fs::metadata(relays_dir(c))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(relays_dir(c)).unwrap().permissions().mode() & 0o777, 0o700);
         // an existing target is never overwritten
         std::fs::write(legacy_key_path(c), b"other\n").unwrap();
         assert!(!migrate_legacy_key(c, "desk-1").unwrap());

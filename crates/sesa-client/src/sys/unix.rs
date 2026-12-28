@@ -27,11 +27,7 @@ pub fn signal_process(pid: u32, sig: i32) -> std::io::Result<()> {
     }
     // SAFETY: plain syscall with checked arguments (pid > 0).
     let rc = unsafe { libc::kill(pid, sig) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Sends `sig` to the process group `pgid` (the child must have been started as group leader).
@@ -46,11 +42,7 @@ pub fn signal_group(pgid: u32, sig: i32) -> std::io::Result<()> {
     }
     // SAFETY: plain syscall with checked arguments (pgid > 1, negated for the group).
     let rc = unsafe { libc::kill(-pgid, sig) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    if rc == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
 /// Restores the default action of `sig` and delivers it to this process (it normally ends the
@@ -84,11 +76,7 @@ pub fn try_lock_exclusive(file: std::fs::File) -> std::io::Result<Option<FileLoc
         return Ok(Some(FileLock(file)));
     }
     let e = std::io::Error::last_os_error();
-    if e.kind() == std::io::ErrorKind::WouldBlock {
-        Ok(None)
-    } else {
-        Err(e)
-    }
+    if e.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) }
 }
 
 /// Makes the child a detached daemon: new session (no controlling terminal), `umask 077`,

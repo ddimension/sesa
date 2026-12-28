@@ -78,29 +78,16 @@ pub struct VaultState {
 
 impl VaultState {
     pub fn socket(&self) -> Option<PathBuf> {
-        self.listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|l| l.socket.clone())
+        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.socket.clone())
     }
 
     pub fn tcp(&self) -> Option<SocketAddr> {
-        self.listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|l| l.tcp)
+        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|l| l.tcp)
     }
 
     /// Stops the listeners and removes the socket.
     pub fn stop(&self) {
-        if let Some(l) = self
-            .listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
+        if let Some(l) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
             for t in l.tasks {
                 t.abort();
             }
@@ -135,10 +122,7 @@ pub(crate) struct VConn {
 }
 
 fn shown(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_SHOWN)
-        .collect()
+    s.chars().filter(|c| !c.is_control()).take(MAX_SHOWN).collect()
 }
 
 fn chain_names(chain: &[ProcessInfo]) -> Vec<String> {
@@ -146,9 +130,7 @@ fn chain_names(chain: &[ProcessInfo]) -> Vec<String> {
         .iter()
         .take(6)
         .map(|p| {
-            p.exe
-                .as_ref()
-                .map_or_else(|| format!("pid {}", p.pid), |e| e.display().to_string())
+            p.exe.as_ref().map_or_else(|| format!("pid {}", p.pid), |e| e.display().to_string())
         })
         .collect()
 }
@@ -217,11 +199,7 @@ impl Inner {
             let left = u64::try_from((o.exp - now).num_seconds()).unwrap_or(0);
             ttl = ttl.min(left.max(1));
         }
-        let origin = caller
-            .relay
-            .as_ref()
-            .filter(|_| caller.remote)
-            .map(|r| r.relay_host.clone());
+        let origin = caller.relay.as_ref().filter(|_| caller.remote).map(|r| r.relay_host.clone());
         let token = AgentToken::generate();
         let expires_at = now + Duration::seconds(i64::try_from(ttl).unwrap_or(3600));
         {
@@ -291,18 +269,12 @@ impl Inner {
     /// Starts, restarts or stops the listeners according to the configuration.
     pub(crate) async fn vault_reconcile(self: &Arc<Self>, daemon_socket: &Path) {
         let cfg = self.cfg();
-        let want = cfg.vault_api.enabled.then(|| {
-            (
-                cfg.vault_socket(daemon_socket),
-                cfg.vault_api.tcp_addr().ok().flatten(),
-            )
-        });
+        let want = cfg
+            .vault_api
+            .enabled
+            .then(|| (cfg.vault_socket(daemon_socket), cfg.vault_api.tcp_addr().ok().flatten()));
         let have = {
-            let l = self
-                .vault
-                .listening
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let l = self.vault.listening.lock().unwrap_or_else(|e| e.into_inner());
             l.as_ref().map(|l| (l.socket.clone(), l.tcp))
         };
         if want == have {
@@ -332,15 +304,8 @@ impl Inner {
                 Err(e) => tracing::error!("cannot listen on {addr} for the Vault API: {e}"),
             }
         }
-        *self
-            .vault
-            .listening
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Listening {
-            socket: path.clone(),
-            tcp: bound,
-            tasks,
-        });
+        *self.vault.listening.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Listening { socket: path.clone(), tcp: bound, tasks });
         tracing::info!(socket = %path.display(), "Vault API listening");
     }
 }
@@ -353,11 +318,7 @@ async fn serve_unix(inner: Arc<Inner>, listener: LocalListener) {
                     let me = inner.clone();
                     tokio::spawn(async move {
                         let (caller, chain) = crate::transport::caller_with_chain(&me, &peer).await;
-                        let conn = VConn {
-                            chain: chain_names(&chain),
-                            caller,
-                            origin: None,
-                        };
+                        let conn = VConn { chain: chain_names(&chain), caller, origin: None };
                         serve_stream(me, stream, conn).await;
                     });
                 }
@@ -396,11 +357,7 @@ async fn serve_tcp(inner: Arc<Inner>, listener: TcpListener) {
         match listener.accept().await {
             Ok((stream, peer)) if peer.ip().is_loopback() => {
                 let (caller, chain) = tcp_conn(&inner, peer);
-                let conn = VConn {
-                    caller,
-                    chain,
-                    origin: None,
-                };
+                let conn = VConn { caller, chain, origin: None };
                 tokio::spawn(serve_stream(inner.clone(), stream, conn));
             }
             Ok(_) => {}
@@ -420,16 +377,7 @@ where
 {
     let origin = caller.relay.as_ref().map(|r| r.relay_host.clone());
     let chain = reported_names(&caller);
-    serve_stream(
-        inner,
-        stream,
-        VConn {
-            caller,
-            chain,
-            origin,
-        },
-    )
-    .await;
+    serve_stream(inner, stream, VConn { caller, chain, origin }).await;
 }
 
 async fn serve_stream<S>(inner: Arc<Inner>, stream: S, mut conn: VConn)
@@ -480,10 +428,7 @@ fn auth_token(req: &Request) -> Option<String> {
         return Some(t.to_owned());
     }
     req.header("authorization")
-        .and_then(|a| {
-            a.strip_prefix("Bearer ")
-                .or_else(|| a.strip_prefix("bearer "))
-        })
+        .and_then(|a| a.strip_prefix("Bearer ").or_else(|| a.strip_prefix("bearer ")))
         .map(|t| t.trim().to_owned())
         .filter(|t| !t.is_empty())
 }
@@ -511,10 +456,7 @@ impl Inner {
             return Response::error(404, "unsupported path (the API lives below /v1/)");
         };
         let path = path.trim_end_matches('/');
-        if req
-            .header("x-vault-namespace")
-            .is_some_and(|n| !n.is_empty())
-        {
+        if req.header("x-vault-namespace").is_some_and(|n| !n.is_empty()) {
             return Response::error(400, "namespaces are not supported");
         }
         if req.header("x-vault-wrap-ttl").is_some() {
@@ -538,13 +480,7 @@ impl Inner {
             return denied();
         };
         // The jobs socket of a CI runner host (ADR 0030) serves tokens of an OIDC login only.
-        if rec.oidc.is_none()
-            && conn
-                .caller
-                .relay
-                .as_ref()
-                .is_some_and(|r| r.is_jobs_listener())
-        {
+        if rec.oidc.is_none() && conn.caller.relay.as_ref().is_some_and(|r| r.is_jobs_listener()) {
             return denied();
         }
         if let Some(rest) = path.strip_prefix("auth/") {
@@ -625,10 +561,7 @@ impl Inner {
                 json_ok(&doc)
             }
             ("GET", r) if r.starts_with("internal/ui/mounts/") || r == "internal/ui/mounts" => {
-                let p = r
-                    .strip_prefix("internal/ui/mounts")
-                    .unwrap_or("")
-                    .trim_start_matches('/');
+                let p = r.strip_prefix("internal/ui/mounts").unwrap_or("").trim_start_matches('/');
                 if p == "sesa" || p.starts_with("sesa/") {
                     let mut e = kv::mount_entry();
                     e["path"] = json!(kv::MOUNT);
@@ -710,9 +643,8 @@ impl Inner {
                         i64::try_from(sesa_core::config::MAX_VAULT_TOKEN_TTL_SECS)
                             .unwrap_or(86_400),
                     );
-                let mut new_exp = (now + Duration::seconds(inc))
-                    .min(cap)
-                    .max(rec.expires_at.min(cap));
+                let mut new_exp =
+                    (now + Duration::seconds(inc)).min(cap).max(rec.expires_at.min(cap));
                 // A workload's token never outlives its JWT.
                 if let Some(o) = &rec.oidc {
                     new_exp = new_exp.min(o.exp.max(rec.expires_at));
@@ -772,24 +704,14 @@ impl Inner {
         req: &Request,
     ) -> Response {
         let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        let Some(jwt) = body
-            .get("jwt")
-            .and_then(Value::as_str)
-            .filter(|j| !j.is_empty())
-        else {
+        let Some(jwt) = body.get("jwt").and_then(Value::as_str).filter(|j| !j.is_empty()) else {
             return Response::error(
                 400,
                 "the login body needs a `jwt` (and a `role` naming the issuer)",
             );
         };
-        let role = body
-            .get("role")
-            .and_then(Value::as_str)
-            .filter(|r| !r.is_empty());
-        let mount = path
-            .strip_prefix("auth/")
-            .and_then(|p| p.strip_suffix("/login"))
-            .unwrap_or("");
+        let role = body.get("role").and_then(Value::as_str).filter(|r| !r.is_empty());
+        let mount = path.strip_prefix("auth/").and_then(|p| p.strip_suffix("/login")).unwrap_or("");
         let cfg = self.cfg();
         let name = match (mount, role) {
             ("jwt" | "oidc", Some(r)) => r.to_owned(),
@@ -880,10 +802,7 @@ impl Inner {
             Target::Secret(sid) => match self.resolve_secret_ref(sid, "").await {
                 Ok((input, _)) => input,
                 // Not an agent-created secret: a bare item id of the default account.
-                Err(IpcResponse::Error {
-                    code: ErrorCode::NotFound,
-                    ..
-                }) => ItemRefInput {
+                Err(IpcResponse::Error { code: ErrorCode::NotFound, .. }) => ItemRefInput {
                     instance: None,
                     account: None,
                     scope: None,
@@ -913,9 +832,7 @@ impl Inner {
             ev.grant_id = grant;
             ev.item = item.map(str::to_owned);
             ev.caller = Some(conn.caller.summary());
-            ev.detail = Some(format!(
-                "outcome={outcome} path={shown_path} fields={fields}"
-            ));
+            ev.detail = Some(format!("outcome={outcome} path={shown_path} fields={fields}"));
             this.audit.record(ev);
         };
         let target = match kv::parse_data_path(rest) {
@@ -928,12 +845,8 @@ impl Inner {
         {
             return Response::error(404, "version not found");
         }
-        let only: Option<Vec<String>> = kv::query_param(query, "fields").map(|f| {
-            f.split(',')
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-                .collect()
-        });
+        let only: Option<Vec<String>> = kv::query_param(query, "fields")
+            .map(|f| f.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect());
         if only.as_ref().is_some_and(Vec::is_empty) {
             return Response::error(400, "`fields` names no field");
         }
@@ -942,11 +855,7 @@ impl Inner {
             Err(resp) => {
                 audit(
                     self,
-                    if resp.status == 404 {
-                        "not_found"
-                    } else {
-                        "error"
-                    },
+                    if resp.status == 404 { "not_found" } else { "error" },
                     None,
                     None,
                     "-",
@@ -973,11 +882,7 @@ impl Inner {
             command: command.clone(),
             process_chain: conn.chain.clone(),
         };
-        let names = fields
-            .iter()
-            .map(|f| f.key.as_str())
-            .collect::<Vec<_>>()
-            .join(",");
+        let names = fields.iter().map(|f| f.key.as_str()).collect::<Vec<_>>().join(",");
         let args = AccessArgs {
             item: Some(resolved.to_string()),
             mapping: kv::mapping_string(&fields),
@@ -996,13 +901,9 @@ impl Inner {
         let mut caller = conn.caller.clone();
         caller.oidc = rec.oidc.clone();
         match self.access(rec.agent_id, &caller, args).await {
-            IpcResponse::AccessGranted {
-                values, grant_id, ..
-            } => {
-                let pairs: Vec<(String, String)> = values
-                    .iter()
-                    .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-                    .collect();
+            IpcResponse::AccessGranted { values, grant_id, .. } => {
+                let pairs: Vec<(String, String)> =
+                    values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect();
                 let data = kv::build_data(&fields, &pairs, only.as_deref());
                 let mut pairs = pairs;
                 for (_, v) in &mut pairs {
@@ -1041,10 +942,7 @@ impl Inner {
         };
         // Existence is only reported inside the agent's search scope (like `list_items`).
         let allowed = match self.store.agent(rec.agent_id).ok().flatten() {
-            Some(a) => self
-                .scope_allowed_ids(&a, &account)
-                .await
-                .contains(&summary.id),
+            Some(a) => self.scope_allowed_ids(&a, &account).await.contains(&summary.id),
             None => false,
         };
         if !allowed {
@@ -1068,11 +966,7 @@ fn status_of(code: ErrorCode) -> u16 {
 fn map_ipc(r: &IpcResponse) -> Response {
     match r {
         IpcResponse::Error { code, message } => {
-            let m = if *code == ErrorCode::NotFound {
-                ""
-            } else {
-                message.as_str()
-            };
+            let m = if *code == ErrorCode::NotFound { "" } else { message.as_str() };
             Response::error(status_of(*code), m)
         }
         IpcResponse::AccessDenied { reason } => Response::error(403, reason),

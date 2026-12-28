@@ -30,34 +30,19 @@ fn key_items(h: &H) -> Vec<uuid::Uuid> {
     let b = h.factory.backend(&AccountId::new("alice")).unwrap();
     b.item_ids()
         .into_iter()
-        .filter(|i| {
-            b.item_name(*i)
-                .is_some_and(|n| n.starts_with(APPROVER_ITEM_PREFIX))
-        })
+        .filter(|i| b.item_name(*i).is_some_and(|n| n.starts_with(APPROVER_ITEM_PREFIX)))
         .collect()
 }
 
 async fn unlock(ap: &mut common::Client) {
-    let id = ap
-        .send(Request::LoginStart {
-            account: AccountId::new("alice"),
-        })
-        .await;
-    let Response::LoginPrompt { session, .. } = ap.recv(id).await else {
-        panic!()
-    };
+    let id = ap.send(Request::LoginStart { account: AccountId::new("alice") }).await;
+    let Response::LoginPrompt { session, .. } = ap.recv(id).await else { panic!() };
     ap.call(Request::LoginInput {
         session,
         value: SecretValue::new(sesad::accounts::secrets::MASTER_PASSWORD),
     })
     .await;
-    assert!(matches!(
-        ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
+    assert!(matches!(ap.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
 }
 
 // Unix only: attaching a hub is refused on Windows until `sesa link-stdio` exists.
@@ -68,9 +53,7 @@ async fn attach_needs_an_unlocked_vault_and_stores_the_key_there() {
     let mut ap = h.approver().await;
     // locked: a clear error, nothing is created
     let r = ap.call(attach_req()).await;
-    let Response::Error { code, message } = r else {
-        panic!("{r:?}")
-    };
+    let Response::Error { code, message } = r else { panic!("{r:?}") };
     assert_eq!(code, ErrorCode::Locked);
     assert!(message.contains("unlock"), "{message}");
     assert!(!h.daemon.state_dir().join("hub-approver.ref").exists());
@@ -96,17 +79,10 @@ async fn attach_needs_an_unlocked_vault_and_stores_the_key_there() {
     assert!(!reference.contains("PRIVATE") && !reference.contains(&private));
     let key = h.daemon.approver_key(false).await.unwrap();
     assert_eq!(
-        sesad::hublink::public_line(&key, "x")
-            .split_whitespace()
-            .nth(1),
+        sesad::hublink::public_line(&key, "x").split_whitespace().nth(1),
         public_key.split_whitespace().nth(1)
     );
-    let kinds: Vec<_> = h
-        .daemon
-        .audit_tail(100)
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<_> = h.daemon.audit_tail(100).into_iter().map(|e| e.kind).collect();
     assert!(kinds.contains(&AuditKind::HubApproverKeyStored));
     let tail = format!("{:?}", h.daemon.audit_tail(100));
     assert!(!tail.contains("PRIVATE"));
@@ -116,10 +92,7 @@ async fn attach_needs_an_unlocked_vault_and_stores_the_key_there() {
     common::eventually(|| h.daemon.approver_key_cached().not()).await;
     let e = h.daemon.approver_key(false).await.unwrap_err();
     assert!(e.contains("locked"), "{e}");
-    let Response::HubTargets {
-        public_key: pk2, ..
-    } = ap.call(Request::HubTargets).await
-    else {
+    let Response::HubTargets { public_key: pk2, .. } = ap.call(Request::HubTargets).await else {
         panic!()
     };
     assert_eq!(pk2.as_deref(), Some(public_key.as_str()));
@@ -140,12 +113,7 @@ async fn a_legacy_key_file_moves_into_the_vault() {
     assert_eq!(key.to_bytes(), seed, "the same identity");
     assert!(!file.exists(), "the file is deleted");
     assert_eq!(key_items(&h).len(), 1);
-    let kinds: Vec<_> = h
-        .daemon
-        .audit_tail(100)
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<_> = h.daemon.audit_tail(100).into_iter().map(|e| e.kind).collect();
     assert!(kinds.contains(&AuditKind::HubApproverKeyMigrated));
     assert!(!format!("{:?}", h.daemon.audit_tail(100)).contains(&B64.encode(seed)));
     // the item is not visible as an ordinary item (kind check on the raw mock)

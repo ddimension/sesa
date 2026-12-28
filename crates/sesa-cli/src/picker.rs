@@ -21,14 +21,8 @@ pub fn selectors_of(item: &ItemSummary) -> Vec<FieldSelector> {
 pub fn scope_label(s: &VaultScope) -> String {
     match s {
         VaultScope::Personal => "personal".into(),
-        VaultScope::Org {
-            org,
-            collection: None,
-        } => format!("org:{org}"),
-        VaultScope::Org {
-            org,
-            collection: Some(c),
-        } => format!("org:{org}/col:{c}"),
+        VaultScope::Org { org, collection: None } => format!("org:{org}"),
+        VaultScope::Org { org, collection: Some(c) } => format!("org:{org}/col:{c}"),
     }
 }
 
@@ -49,11 +43,7 @@ pub fn human_size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    if i == 0 {
-        format!("{n} B")
-    } else {
-        format!("{v:.1} {}", U[i])
-    }
+    if i == 0 { format!("{n} B") } else { format!("{v:.1} {}", U[i]) }
 }
 
 pub fn kind_label(k: sesa_client::ItemKind) -> &'static str {
@@ -140,9 +130,7 @@ pub fn item_reference(li: &ListedItem, instance: Option<&sesa_core::ids::Instanc
 
 pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
     if items.is_empty() {
-        return Err(CliError::err(
-            "no items (is an account unlocked? `sesa status`)",
-        ));
+        return Err(CliError::err("no items (is an account unlocked? `sesa status`)"));
     }
     let labels: Vec<String> = items
         .iter()
@@ -153,11 +141,7 @@ pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
                 kind_label(li.item.kind),
                 li.account,
                 scope_label(&li.item.scope),
-                if li.outside_scope {
-                    "  [OUTSIDE SEARCH SCOPE]"
-                } else {
-                    ""
-                }
+                if li.outside_scope { "  [OUTSIDE SEARCH SCOPE]" } else { "" }
             )
         })
         .collect();
@@ -172,10 +156,7 @@ pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
 pub fn choose_fields(item: &ItemSummary, preselect: &[FieldSelector]) -> Res<Vec<FieldSelector>> {
     let sels = selectors_of(item);
     if sels.is_empty() {
-        return Err(CliError::err(format!(
-            "item `{}` has no selectable fields",
-            item.name
-        )));
+        return Err(CliError::err(format!("item `{}` has no selectable fields", item.name)));
     }
     let labels: Vec<String> = item
         .fields
@@ -185,9 +166,7 @@ pub fn choose_fields(item: &ItemSummary, preselect: &[FieldSelector]) -> Res<Vec
             format!(
                 "{}{}  ({}){}",
                 f.label,
-                f.size
-                    .map(|n| format!(" [{}]", human_size(n)))
-                    .unwrap_or_default(),
+                f.size.map(|n| format!(" [{}]", human_size(n))).unwrap_or_default(),
                 f.selector,
                 if f.secret { "  [secret]" } else { "" }
             )
@@ -227,10 +206,7 @@ pub fn name_targets(
             .and_then(|m| m.entries().iter().find(|e| &e.selector == sel))
             .map(|e| e.target.to_string())
             .or_else(|| {
-                suggested
-                    .as_ref()
-                    .and_then(|m| m.entries().get(i))
-                    .map(|e| e.target.to_string())
+                suggested.as_ref().and_then(|m| m.entries().get(i)).map(|e| e.target.to_string())
             })
             .or_else(|| auto_target(prefix, sel).ok().map(|t| t.to_string()))
             .unwrap_or_default();
@@ -241,10 +217,7 @@ pub fn name_targets(
                 .interact_text()?;
             match EnvName::new(name.trim()) {
                 Ok(t) if entries.iter().all(|e| e.target != t) => {
-                    entries.push(MappingEntry {
-                        target: t,
-                        selector: sel.clone(),
-                    });
+                    entries.push(MappingEntry { target: t, selector: sel.clone() });
                     break;
                 }
                 Ok(_) => eprintln!("target already used"),
@@ -281,11 +254,7 @@ mod tests {
                     f(FieldSelector::Username, "Username", false),
                     f(FieldSelector::Password, "Password", true),
                     f(FieldSelector::Custom("api key".into()), "api key", true),
-                    f(
-                        FieldSelector::Custom("agent_x_1".into()),
-                        "agent_x_1",
-                        false,
-                    ),
+                    f(FieldSelector::Custom("agent_x_1".into()), "agent_x_1", false),
                 ],
                 reprompt: false,
                 writable: true,
@@ -310,20 +279,11 @@ mod tests {
     #[test]
     fn find_by_name_id_and_ambiguity() {
         let items = vec![li("db", "a", 1), li("db", "b", 2), li("web", "a", 3)];
-        assert_eq!(
-            find_item(&items, "web", None).unwrap().item.id,
-            Uuid::from_u128(3)
-        );
+        assert_eq!(find_item(&items, "web", None).unwrap().item.id, Uuid::from_u128(3));
         assert!(find_item(&items, "db", None).is_err());
+        assert_eq!(find_item(&items, "db", Some("b")).unwrap().item.id, Uuid::from_u128(2));
         assert_eq!(
-            find_item(&items, "db", Some("b")).unwrap().item.id,
-            Uuid::from_u128(2)
-        );
-        assert_eq!(
-            find_item(&items, &Uuid::from_u128(2).to_string(), None)
-                .unwrap()
-                .account
-                .as_str(),
+            find_item(&items, &Uuid::from_u128(2).to_string(), None).unwrap().account.as_str(),
             "b"
         );
         assert!(find_item(&items, "nope", None).is_err());

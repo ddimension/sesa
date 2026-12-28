@@ -116,11 +116,7 @@ impl Frame {
         };
         out.push(t);
         out.extend_from_slice(&ch.to_be_bytes());
-        out.extend_from_slice(
-            &u32::try_from(payload.len())
-                .unwrap_or(u32::MAX)
-                .to_be_bytes(),
-        );
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(u32::MAX).to_be_bytes());
         out.extend_from_slice(payload);
     }
 }
@@ -229,9 +225,7 @@ where
         }
         Ok(())
     };
-    tokio::time::timeout(timeout, step)
-        .await
-        .map_err(|_| MuxError::Timeout)?
+    tokio::time::timeout(timeout, step).await.map_err(|_| MuxError::Timeout)?
 }
 
 /// Unexpected output, printable, for the error message.
@@ -435,9 +429,7 @@ impl Driver {
         if id <= self.last_id {
             Ok(())
         } else {
-            Err(MuxError::Violation(
-                "frame for a channel that was never opened",
-            ))
+            Err(MuxError::Violation("frame for a channel that was never opened"))
         }
     }
 
@@ -742,11 +734,7 @@ impl ChannelTask {
             let Ok(slot) = self.data_slots.clone().acquire_owned().await else {
                 return Upload::Broken;
             };
-            if self
-                .out
-                .send((Frame::Data(self.id, buf[..n].to_vec()), Some(slot)))
-                .is_err()
-            {
+            if self.out.send((Frame::Data(self.id, buf[..n].to_vec()), Some(slot))).is_err() {
                 return Upload::Broken;
             }
         }
@@ -774,11 +762,7 @@ mod tests {
         match r.next(7) {
             0 => Frame::Open(ch),
             1 => {
-                let len = 1 + if r.next(8) == 0 {
-                    r.next(MAX_DATA)
-                } else {
-                    r.next(200)
-                };
+                let len = 1 + if r.next(8) == 0 { r.next(MAX_DATA) } else { r.next(200) };
                 Frame::Data(ch, (0..len).map(|i| (i ^ len) as u8).collect())
             }
             2 => Frame::Close(ch),
@@ -842,10 +826,7 @@ mod tests {
         ] {
             let mut d = Decoder::default();
             d.push(&bad);
-            assert!(
-                matches!(d.next_frame(), Err(MuxError::Violation(_))),
-                "{bad:?}"
-            );
+            assert!(matches!(d.next_frame(), Err(MuxError::Violation(_))), "{bad:?}");
         }
     }
 
@@ -864,28 +845,13 @@ mod tests {
             let (a, mut b) = duplex(64);
             let (mut ar, mut aw) = tokio::io::split(a);
             b.write_all(bytes).await.unwrap();
-            handshake(
-                &mut ar,
-                &mut aw,
-                Role::Daemon,
-                Role::Listen,
-                Duration::from_millis(100),
-            )
-            .await
+            handshake(&mut ar, &mut aw, Role::Daemon, Role::Listen, Duration::from_millis(100))
+                .await
         };
         let e = answer(b"Welcome to host\n").await.unwrap_err();
-        assert!(
-            matches!(&e, MuxError::NotALink(s) if s.contains("Welcome")),
-            "{e}"
-        );
-        assert!(matches!(
-            answer(b"sesamux\n\x00\x02\x02").await,
-            Err(MuxError::Version(2))
-        ));
-        assert!(matches!(
-            answer(b"sesamux\n\x00\x01\x03").await,
-            Err(MuxError::Violation(_))
-        ));
+        assert!(matches!(&e, MuxError::NotALink(s) if s.contains("Welcome")), "{e}");
+        assert!(matches!(answer(b"sesamux\n\x00\x02\x02").await, Err(MuxError::Version(2))));
+        assert!(matches!(answer(b"sesamux\n\x00\x01\x03").await, Err(MuxError::Violation(_))));
         assert!(matches!(answer(b"sesa").await, Err(MuxError::Timeout)));
     }
 
@@ -893,10 +859,7 @@ mod tests {
         let (a, b) = duplex(4096);
         let (ar, aw) = tokio::io::split(a);
         let (br, bw) = tokio::io::split(b);
-        (
-            Link::start(ar, aw, None, limits),
-            Link::start(br, bw, Some(acceptor), limits),
-        )
+        (Link::start(ar, aw, None, limits), Link::start(br, bw, Some(acceptor), limits))
     }
 
     /// An acceptor that echoes.
@@ -932,10 +895,7 @@ mod tests {
 
     #[tokio::test]
     async fn channels_carry_more_than_a_window_concurrently() {
-        let limits = Limits {
-            window: 8 * 1024,
-            ..Limits::default()
-        };
+        let limits = Limits { window: 8 * 1024, ..Limits::default() };
         let (open, _accept) = links(limits, echo());
         let open = Arc::new(open);
         let mut set = JoinSet::new();
@@ -951,10 +911,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_stalled_channel_does_not_block_the_others() {
-        let limits = Limits {
-            window: 4 * 1024,
-            ..Limits::default()
-        };
+        let limits = Limits { window: 4 * 1024, ..Limits::default() };
         let (open, _accept) = links(limits, echo());
         // never read: the echo fills the windows of this channel only
         let (mut stalled, mine) = duplex(100);
@@ -963,17 +920,12 @@ mod tests {
             let _ = stalled.write_all(&[1u8; 100_000]).await;
             stalled
         });
-        tokio::time::timeout(Duration::from_secs(10), round_trip(&open, 50_000, 3))
-            .await
-            .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), round_trip(&open, 50_000, 3)).await.unwrap();
     }
 
     #[tokio::test]
     async fn close_reaches_the_other_end_and_the_channel_limit_holds() {
-        let limits = Limits {
-            max_channels: 2,
-            ..Limits::default()
-        };
+        let limits = Limits { max_channels: 2, ..Limits::default() };
         let (open, _accept) = links(limits, echo());
         let mut ends = Vec::new();
         for _ in 0..2 {
@@ -1081,10 +1033,7 @@ mod tests {
         assert!(buf.is_empty() && open.is_alive());
         accept.task.abort();
         let _ = accept.closed().await;
-        assert!(matches!(
-            open.closed().await,
-            MuxError::Closed | MuxError::Io(_)
-        ));
+        assert!(matches!(open.closed().await, MuxError::Closed | MuxError::Io(_)));
     }
 
     /// A raw peer: whatever it writes goes into a link that accepts channels.
@@ -1096,18 +1045,12 @@ mod tests {
         let mut wire = Vec::new();
         frames.iter().for_each(|f| f.encode(&mut wire));
         raw.write_all(&wire).await.unwrap();
-        tokio::time::timeout(Duration::from_secs(10), link.closed())
-            .await
-            .unwrap()
+        tokio::time::timeout(Duration::from_secs(10), link.closed()).await.unwrap()
     }
 
     #[tokio::test]
     async fn protocol_violations_end_the_link() {
-        let small = Limits {
-            window: 10,
-            max_channels: 1,
-            ..Limits::default()
-        };
+        let small = Limits { window: 10, max_channels: 1, ..Limits::default() };
         for bad in [
             vec![Frame::Data(1, vec![0])],
             vec![Frame::Close(5)],

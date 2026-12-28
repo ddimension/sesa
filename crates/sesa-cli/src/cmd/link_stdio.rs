@@ -19,10 +19,8 @@ use crate::ctx::{CliError, Res};
 
 #[cfg(not(unix))]
 pub async fn run(_a: LinkStdioArgs) -> Res<u8> {
-    Err(
-        CliError::err("`sesa link-stdio` runs on the remote Linux host, not on Windows")
-            .hint("sesad on this computer starts it there over ssh"),
-    )
+    Err(CliError::err("`sesa link-stdio` runs on the remote Linux host, not on Windows")
+        .hint("sesad on this computer starts it there over ssh"))
 }
 
 /// Never returns after a successful start: the blocking read of stdin would keep the runtime
@@ -76,9 +74,7 @@ mod imp {
     /// user can use, mode 0600, replacing only a socket nobody listens on.
     fn bind(path: &Path) -> Res<LocalListener> {
         let uid = sesa_platform::user::current_uid();
-        let dir = path
-            .parent()
-            .ok_or_else(|| err("the socket path has no directory"))?;
+        let dir = path.parent().ok_or_else(|| err("the socket path has no directory"))?;
         forward::ensure_forward_dir(dir, uid).map_err(err)?;
         match std::fs::symlink_metadata(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

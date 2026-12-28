@@ -5,13 +5,8 @@ use sesa_ipc::proto::hosts::{FACTS_MARKER, classify_shell};
 use sesa_ipc::proto::{HostFacts, RemoteShell};
 
 fn clean(s: &str) -> Option<String> {
-    let t: String = s
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(200)
-        .collect::<String>()
-        .trim()
-        .to_owned();
+    let t: String =
+        s.chars().filter(|c| !c.is_control()).take(200).collect::<String>().trim().to_owned();
     (!t.is_empty()).then_some(t)
 }
 
@@ -29,11 +24,7 @@ pub fn parse(output: &str, now: DateTime<Utc>) -> Result<HostFacts, String> {
     let shell = classify_shell(output);
     // `cmd` echoes the whole probe line: there is nothing else to read
     if shell == Some(RemoteShell::Cmd) {
-        return Ok(HostFacts {
-            shell,
-            collected_at: Some(now),
-            ..HostFacts::default()
-        });
+        return Ok(HostFacts { shell, collected_at: Some(now), ..HostFacts::default() });
     }
     let mut sections: Vec<Vec<&str>> = vec![Vec::new()];
     for l in output.lines().filter(|l| l.trim() != FACTS_MARKER) {
@@ -43,11 +34,7 @@ pub fn parse(output: &str, now: DateTime<Utc>) -> Result<HostFacts, String> {
             sections.last_mut().unwrap_or(&mut Vec::new()).push(l);
         }
     }
-    let first = |i: usize| {
-        sections
-            .get(i)
-            .and_then(|s| s.iter().find_map(|l| clean(l)))
-    };
+    let first = |i: usize| sections.get(i).and_then(|s| s.iter().find_map(|l| clean(l)));
     let mut f = HostFacts {
         uname: first(0),
         hostname: first(2),
@@ -84,10 +71,7 @@ mod tests {
         assert_eq!(f.uname.as_deref(), Some("Linux 6.1.0-18-amd64 x86_64"));
         assert_eq!(f.os_id.as_deref(), Some("debian"));
         assert_eq!(f.os_version_id.as_deref(), Some("12"));
-        assert_eq!(
-            f.os_pretty_name.as_deref(),
-            Some("Debian GNU/Linux 12 (bookworm)")
-        );
+        assert_eq!(f.os_pretty_name.as_deref(), Some("Debian GNU/Linux 12 (bookworm)"));
         assert_eq!(f.hostname.as_deref(), Some("web1"));
     }
 

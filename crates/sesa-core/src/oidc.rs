@@ -40,9 +40,8 @@ pub const MAX_IDENTITY: usize = 200;
 
 /// Algorithms an issuer may allow. `none` and the HMAC family are never accepted: with a shared
 /// secret anyone who knows the public JWKS could forge tokens.
-pub const SUPPORTED_ALGS: &[&str] = &[
-    "RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "PS384", "PS512",
-];
+pub const SUPPORTED_ALGS: &[&str] =
+    &["RS256", "RS384", "RS512", "ES256", "ES384", "PS256", "PS384", "PS512"];
 
 /// Claims shown to the approver by default (the GitLab CI `id_token` claims).
 pub const GITLAB_CLAIMS_DISPLAY: &[&str] = &[
@@ -72,10 +71,7 @@ fn default_skew() -> u64 {
     DEFAULT_CLOCK_SKEW_SECS
 }
 fn default_display() -> Vec<String> {
-    GITLAB_CLAIMS_DISPLAY
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect()
+    GITLAB_CLAIMS_DISPLAY.iter().map(|s| (*s).to_owned()).collect()
 }
 
 /// One trusted issuer (`[[oidc.issuer]]`).
@@ -156,11 +152,7 @@ impl OidcIssuerConfig {
         if self.audiences.is_empty() || self.audiences.iter().any(|a| a.trim().is_empty()) {
             return bad("audiences must list at least one non-empty value".into());
         }
-        if self
-            .audiences
-            .iter()
-            .any(|a| a.chars().any(char::is_control))
-        {
+        if self.audiences.iter().any(|a| a.chars().any(char::is_control)) {
             return bad("audiences must not contain control characters".into());
         }
         if self.allowed_algs.is_empty() {
@@ -221,19 +213,14 @@ pub struct OidcConfig {
 
 impl Default for OidcConfig {
     fn default() -> Self {
-        Self {
-            max_grant_secs: DEFAULT_MAX_GRANT_SECS,
-            issuers: Vec::new(),
-        }
+        Self { max_grant_secs: DEFAULT_MAX_GRANT_SECS, issuers: Vec::new() }
     }
 }
 
 impl OidcConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !(60..=MAX_GRANT_CAP_SECS).contains(&self.max_grant_secs) {
-            return Err(ConfigError::BadOidc(
-                "max_grant must be between 1m and 365d".into(),
-            ));
+            return Err(ConfigError::BadOidc("max_grant must be between 1m and 365d".into()));
         }
         let mut seen = std::collections::HashSet::new();
         for i in &self.issuers {
@@ -260,15 +247,13 @@ impl OidcConfig {
 
 fn valid_name(n: &str) -> bool {
     (1..=32).contains(&n.len())
-        && n.chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && n.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
 /// Claim names: `[A-Za-z0-9_.:-]{1,64}`.
 pub fn valid_claim_name(n: &str) -> bool {
     (1..=64).contains(&n.len())
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':' | '-'))
 }
 
 /// `https://...`, or `http://` on loopback (`localhost`, `127.0.0.1`, `[::1]`).
@@ -412,32 +397,23 @@ pub fn parse_header(header_b64: &str) -> Result<JwtHeader, OidcError> {
         .map_err(|_| OidcError::Malformed("header is not base64url"))?;
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|_| OidcError::Malformed("header is not JSON"))?;
-    let obj = v
-        .as_object()
-        .ok_or(OidcError::Malformed("header is not an object"))?;
-    let alg = obj
-        .get("alg")
-        .and_then(Value::as_str)
-        .ok_or(OidcError::Malformed("header has no alg"))?;
+    let obj = v.as_object().ok_or(OidcError::Malformed("header is not an object"))?;
+    let alg =
+        obj.get("alg").and_then(Value::as_str).ok_or(OidcError::Malformed("header has no alg"))?;
     let lower = alg.to_ascii_lowercase();
     if lower == "none" || lower.starts_with("hs") || !SUPPORTED_ALGS.contains(&alg) {
         return Err(OidcError::Alg(alg.chars().take(16).collect()));
     }
     for k in ["crit", "jwk", "jku", "x5u", "x5c"] {
         if obj.contains_key(k) {
-            return Err(OidcError::Malformed(
-                "header carries an unsupported parameter",
-            ));
+            return Err(OidcError::Malformed("header carries an unsupported parameter"));
         }
     }
     let kid = obj.get("kid").and_then(Value::as_str).map(str::to_owned);
     if kid.as_ref().is_some_and(|k| k.len() > 256) {
         return Err(OidcError::Malformed("kid too long"));
     }
-    Ok(JwtHeader {
-        alg: alg.to_owned(),
-        kid,
-    })
+    Ok(JwtHeader { alg: alg.to_owned(), kid })
 }
 
 /// The unverified `iss` of a payload: only used to select the configured issuer whose keys
@@ -455,11 +431,7 @@ pub fn parse_payload(payload_b64: &str) -> Result<Value, OidcError> {
         .map_err(|_| OidcError::Malformed("payload is not base64url"))?;
     let v: Value =
         serde_json::from_slice(&bytes).map_err(|_| OidcError::Malformed("payload is not JSON"))?;
-    if v.is_object() {
-        Ok(v)
-    } else {
-        Err(OidcError::Malformed("payload is not an object"))
-    }
+    if v.is_object() { Ok(v) } else { Err(OidcError::Malformed("payload is not an object")) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -533,11 +505,7 @@ pub fn flatten_claims(payload: &Value) -> BTreeMap<String, String> {
             Value::Number(n) => n.to_string(),
             _ => continue,
         };
-        let text: String = text
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(MAX_CLAIM_VALUE)
-            .collect();
+        let text: String = text.chars().filter(|c| !c.is_control()).take(MAX_CLAIM_VALUE).collect();
         out.insert(k.clone(), text);
     }
     out
@@ -553,9 +521,7 @@ pub fn render_identity(
     while let Some(open) = rest.find('{') {
         out.push_str(&rest[..open]);
         let after = &rest[open + 1..];
-        let close = after
-            .find('}')
-            .ok_or_else(|| OidcError::Identity("bad template".into()))?;
+        let close = after.find('}').ok_or_else(|| OidcError::Identity("bad template".into()))?;
         let name = &after[..close];
         match claims.get(name).filter(|v| !v.is_empty()) {
             Some(v) => out.push_str(v),
@@ -587,19 +553,15 @@ pub fn check_claims(
     }
     let aud_ok = match payload.get("aud") {
         Some(Value::String(a)) => cfg.audiences.iter().any(|x| x == a),
-        Some(Value::Array(list)) => list
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|a| cfg.audiences.iter().any(|x| x == a)),
+        Some(Value::Array(list)) => {
+            list.iter().filter_map(Value::as_str).any(|a| cfg.audiences.iter().any(|x| x == a))
+        }
         _ => false,
     };
     if !aud_ok {
         return Err(OidcError::Audience);
     }
-    let exp = payload
-        .get("exp")
-        .and_then(ts)
-        .ok_or(OidcError::MissingClaim("exp"))?;
+    let exp = payload.get("exp").and_then(ts).ok_or(OidcError::MissingClaim("exp"))?;
     if now >= exp + skew {
         return Err(OidcError::Expired);
     }
@@ -609,10 +571,7 @@ pub fn check_claims(
             return Err(OidcError::NotYetValid);
         }
     }
-    let iat = payload
-        .get("iat")
-        .and_then(ts)
-        .ok_or(OidcError::MissingClaim("iat"))?;
+    let iat = payload.get("iat").and_then(ts).ok_or(OidcError::MissingClaim("iat"))?;
     if iat > now + skew {
         return Err(OidcError::NotYetValid);
     }
@@ -662,9 +621,8 @@ pub struct ClaimConstraint {
 impl ClaimConstraint {
     /// Parses `claim=pattern` (the first `=` splits).
     pub fn parse(s: &str) -> Result<Self, String> {
-        let (c, p) = s
-            .split_once('=')
-            .ok_or_else(|| format!("`{s}` is not of the form claim=pattern"))?;
+        let (c, p) =
+            s.split_once('=').ok_or_else(|| format!("`{s}` is not of the form claim=pattern"))?;
         let c = c.trim();
         if !valid_claim_name(c) {
             return Err(format!("`{c}` is not a valid claim name"));
@@ -674,16 +632,11 @@ impl ClaimConstraint {
                 "the pattern of `{c}` is empty, too long or has control characters"
             ));
         }
-        Ok(Self {
-            claim: c.to_owned(),
-            pattern: p.to_owned(),
-        })
+        Ok(Self { claim: c.to_owned(), pattern: p.to_owned() })
     }
 
     pub fn matches(&self, claims: &BTreeMap<String, String>) -> bool {
-        claims
-            .get(&self.claim)
-            .is_some_and(|v| crate::model::glob_match(&self.pattern, v))
+        claims.get(&self.claim).is_some_and(|v| crate::model::glob_match(&self.pattern, v))
     }
 }
 
@@ -695,10 +648,7 @@ impl fmt::Display for ClaimConstraint {
 
 /// Parses a list of `claim=pattern` entries.
 pub fn parse_constraints<S: AsRef<str>>(items: &[S]) -> Result<Vec<ClaimConstraint>, String> {
-    items
-        .iter()
-        .map(|s| ClaimConstraint::parse(s.as_ref()))
-        .collect()
+    items.iter().map(|s| ClaimConstraint::parse(s.as_ref())).collect()
 }
 
 /// All constraints hold (an empty list holds for everyone, a caller without claims fails any
@@ -709,10 +659,7 @@ pub fn constraints_hold(cs: &[ClaimConstraint], caller: Option<&OidcCaller>) -> 
 
 /// Text of a constraint list for the grant mirror (`claims:` line) and listings.
 pub fn constraints_text(cs: &[ClaimConstraint]) -> String {
-    cs.iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("; ")
+    cs.iter().map(ToString::to_string).collect::<Vec<_>>().join("; ")
 }
 
 /// The constraints proposed for a request with these claims: `project_path`, `ref_protected`
@@ -721,14 +668,11 @@ pub fn proposed_constraints(claims: &BTreeMap<String, String>) -> Vec<ClaimConst
     PROPOSED_CLAIMS
         .iter()
         .filter_map(|k| {
-            claims
-                .get(*k)
-                .filter(|v| !v.is_empty())
-                .map(|v| ClaimConstraint {
-                    claim: (*k).to_owned(),
-                    // A literal value must not be read as a glob.
-                    pattern: v.replace('*', "?"),
-                })
+            claims.get(*k).filter(|v| !v.is_empty()).map(|v| ClaimConstraint {
+                claim: (*k).to_owned(),
+                // A literal value must not be read as a glob.
+                pattern: v.replace('*', "?"),
+            })
         })
         .collect()
 }
@@ -814,10 +758,7 @@ mod tests {
         for k in ["exp", "iat", "sub"] {
             let mut p = payload();
             p.as_object_mut().unwrap().remove(k);
-            assert!(matches!(
-                check_claims(&cfg(), &p, now()),
-                Err(OidcError::MissingClaim(_))
-            ));
+            assert!(matches!(check_claims(&cfg(), &p, now()), Err(OidcError::MissingClaim(_))));
         }
     }
 
@@ -826,28 +767,16 @@ mod tests {
         let mut c = cfg();
         // default: project_path, else sub
         let mut p = payload();
-        assert_eq!(
-            check_claims(&c, &p, now()).unwrap().caller.identity,
-            "infra/switches"
-        );
+        assert_eq!(check_claims(&c, &p, now()).unwrap().caller.identity, "infra/switches");
         p.as_object_mut().unwrap().remove("project_path");
-        assert!(
-            check_claims(&c, &p, now())
-                .unwrap()
-                .caller
-                .identity
-                .starts_with("project_path:")
-        );
+        assert!(check_claims(&c, &p, now()).unwrap().caller.identity.starts_with("project_path:"));
         c.identity = Some("{project_path}@{ref}".into());
         assert_eq!(
             check_claims(&c, &payload(), now()).unwrap().caller.identity,
             "infra/switches@main"
         );
         // a claim the template needs is missing
-        assert!(matches!(
-            check_claims(&c, &p, now()),
-            Err(OidcError::Identity(_))
-        ));
+        assert!(matches!(check_claims(&c, &p, now()), Err(OidcError::Identity(_))));
         assert!(check_template("no placeholder").is_err());
         assert!(check_template("{a").is_err());
         assert!(check_template("{a b}").is_err());
@@ -861,10 +790,7 @@ mod tests {
         assert_eq!((ok.alg.as_str(), ok.kid.as_deref()), ("RS256", Some("k1")));
         for alg in ["none", "None", "HS256", "hs512", "EdDSA", "RS1"] {
             assert!(
-                matches!(
-                    parse_header(&h(json!({"alg": alg}))),
-                    Err(OidcError::Alg(_))
-                ),
+                matches!(parse_header(&h(json!({"alg": alg}))), Err(OidcError::Alg(_))),
                 "{alg}"
             );
         }
@@ -879,10 +805,7 @@ mod tests {
     fn split_rules() {
         assert!(split_jwt("a.b.c").is_ok());
         assert_eq!(split_jwt("a.b.c").unwrap().signing_input, "a.b");
-        assert!(
-            split_jwt("a.b.").is_err(),
-            "empty signature (alg none shape)"
-        );
+        assert!(split_jwt("a.b.").is_err(), "empty signature (alg none shape)");
         assert!(split_jwt("a.b").is_err());
         assert!(split_jwt("a.b.c.d").is_err());
         assert!(split_jwt("").is_err());
@@ -897,11 +820,7 @@ mod tests {
         let mut c = cfg();
         c.issuer = "http://gitlab.example".into();
         assert!(!ok(&c));
-        for loopback in [
-            "http://localhost:8080",
-            "http://127.0.0.1:9",
-            "http://[::1]:1",
-        ] {
+        for loopback in ["http://localhost:8080", "http://127.0.0.1:9", "http://[::1]:1"] {
             c.issuer = loopback.into();
             assert!(ok(&c), "{loopback}");
         }
@@ -923,12 +842,7 @@ mod tests {
         c.clock_skew_secs = 3600;
         assert!(!ok(&c));
         assert!(
-            OidcConfig {
-                issuers: vec![cfg(), cfg()],
-                ..Default::default()
-            }
-            .validate()
-            .is_err()
+            OidcConfig { issuers: vec![cfg(), cfg()], ..Default::default() }.validate().is_err()
         );
     }
 
@@ -944,10 +858,7 @@ mod tests {
         assert_eq!(i.max_token_age_secs, 3600);
         assert_eq!(i.clock_skew_secs, 60);
         assert!(i.claims_display.contains(&"project_path".to_owned()));
-        assert_eq!(
-            crate::config::Config::default().oidc.max_grant_secs,
-            DEFAULT_MAX_GRANT_SECS
-        );
+        assert_eq!(crate::config::Config::default().oidc.max_grant_secs, DEFAULT_MAX_GRANT_SECS);
         assert!(
             crate::config::Config::from_toml_str(
                 "[[oidc.issuer]]\nname = 'g'\nissuer = 'https://g'\n"
@@ -985,10 +896,7 @@ mod tests {
         assert!(constraints_hold(&[], None));
         let bad = parse_constraints(&["project_path=infra/*", "ref=dev"]).unwrap();
         assert!(!constraints_hold(&bad, Some(&c)));
-        assert_eq!(
-            constraints_text(&all),
-            "project_path=infra/*; ref_protected=true"
-        );
+        assert_eq!(constraints_text(&all), "project_path=infra/*; ref_protected=true");
     }
 
     #[test]
@@ -1008,9 +916,6 @@ mod tests {
         let mut claims = BTreeMap::new();
         claims.insert("environment".to_owned(), "a*b".to_owned());
         let p = proposed_constraints(&claims);
-        assert!(!p[0].matches(&BTreeMap::from([(
-            "environment".to_owned(),
-            "axxb".to_owned()
-        )])));
+        assert!(!p[0].matches(&BTreeMap::from([("environment".to_owned(), "axxb".to_owned())])));
     }
 }

@@ -14,9 +14,8 @@ fn main() {
         Ok(background) => {
             #[cfg(windows)]
             {
-                if let Some(pid) = args
-                    .iter()
-                    .find_map(|a| a.strip_prefix("--wait-pid=")?.parse().ok())
+                if let Some(pid) =
+                    args.iter().find_map(|a| a.strip_prefix("--wait-pid=")?.parse().ok())
                 {
                     sesa_gui::os::wait_for_exit(pid);
                 }

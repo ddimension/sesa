@@ -103,11 +103,7 @@ pub enum GrantFieldError {
 pub fn normalize_name(display_name: &str) -> String {
     let mut out = String::new();
     for c in display_name.chars().flat_map(char::to_lowercase) {
-        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            c
-        } else {
-            '-'
-        };
+        let c = if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '-' };
         if c != '-' || !out.ends_with('-') {
             out.push(c);
         }
@@ -115,27 +111,17 @@ pub fn normalize_name(display_name: &str) -> String {
     let mut t = out.trim_matches('-').to_owned();
     t.truncate(MAX_NAME_LEN); // ASCII only at this point
     let t = t.trim_end_matches('-');
-    if t.is_empty() {
-        "agent".to_owned()
-    } else {
-        t.to_owned()
-    }
+    if t.is_empty() { "agent".to_owned() } else { t.to_owned() }
 }
 
 /// Legacy (v0) field name of an agent: `agent_<name>_<agent uuid>`.
 pub fn field_name(display_name: &str, agent_id: AgentId) -> String {
-    format!(
-        "{GRANT_FIELD_PREFIX}{}_{agent_id}",
-        normalize_name(display_name)
-    )
+    format!("{GRANT_FIELD_PREFIX}{}_{agent_id}", normalize_name(display_name))
 }
 
 /// Field name of a grant: `agent_<name>_<grant uuid>`.
 pub fn grant_field_name(display_name: &str, grant_id: GrantId) -> String {
-    format!(
-        "{GRANT_FIELD_PREFIX}{}_{grant_id}",
-        normalize_name(display_name)
-    )
+    format!("{GRANT_FIELD_PREFIX}{}_{grant_id}", normalize_name(display_name))
 }
 
 /// Splits `agent_<name>_<uuid>` into the name and the UUID suffix (a grant id in the current
@@ -153,10 +139,7 @@ pub fn parse_field_suffix(field: &str) -> Option<(String, Uuid)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldClass {
     /// Current format: exactly one grant whose id is the name suffix.
-    PerGrant {
-        grant: GrantId,
-        agent: Option<AgentId>,
-    },
+    PerGrant { grant: GrantId, agent: Option<AgentId> },
     /// Legacy v0: one field per agent (suffix = agent id), possibly several blocks.
     Legacy { agent: AgentId },
     /// Unknown format version or malformed; never a revocation, never rewritten.
@@ -172,9 +155,7 @@ pub fn classify_field(name: &str, value: &str) -> FieldClass {
     };
     match text_format(value) {
         TextFormat::Unsupported(_) => FieldClass::Unreadable,
-        TextFormat::Legacy => FieldClass::Legacy {
-            agent: AgentId::from_uuid(suffix),
-        },
+        TextFormat::Legacy => FieldClass::Legacy { agent: AgentId::from_uuid(suffix) },
         TextFormat::Current => {
             let Ok(doc) = GrantFieldDoc::parse(value) else {
                 return FieldClass::Unreadable;
@@ -209,9 +190,7 @@ pub fn format_time(t: DateTime<Utc>, offset: FixedOffset) -> String {
 }
 
 pub fn parse_time(s: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_str(s.trim(), TIME_FORMAT)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
+    DateTime::parse_from_str(s.trim(), TIME_FORMAT).ok().map(|d| d.with_timezone(&Utc))
 }
 
 /// Ordered `key: value` lines. Unknown keys are preserved in order.
@@ -221,19 +200,12 @@ pub struct GrantFieldValue {
 }
 
 fn single_line(s: &str) -> String {
-    s.split(['\n', '\r'])
-        .map(str::trim)
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    s.split(['\n', '\r']).map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 impl GrantFieldValue {
     pub fn get(&self, key: &str) -> Option<&str> {
-        self.lines
-            .iter()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.as_str())
+        self.lines.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
     }
 
     /// Replaces the value of `key` in place or appends it. Newlines in values become spaces.
@@ -299,9 +271,8 @@ impl GrantFieldValue {
     pub fn parse(text: &str) -> Result<Self, GrantFieldError> {
         let mut lines = Vec::new();
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let (k, v) = l
-                .split_once(':')
-                .ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
+            let (k, v) =
+                l.split_once(':').ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
             lines.push((k.trim().to_owned(), v.trim().to_owned()));
         }
         Ok(Self { lines })
@@ -313,10 +284,7 @@ impl GrantFieldValue {
         self.set("grant", &g.id.to_string());
         self.set("reason", &g.reason);
         self.set("fields", &g.mapping.to_string());
-        self.set(
-            "granted",
-            &format!("{} by {}", format_time(g.granted_at, off), g.granted_by),
-        );
+        self.set("granted", &format!("{} by {}", format_time(g.granted_at, off), g.granted_by));
         let expires = match (g.expires_at, g.once) {
             (Some(e), _) => format_time(e, off),
             (None, true) => "once".to_owned(),
@@ -348,10 +316,7 @@ impl GrantFieldValue {
             self.set("last_renew", &format_time(t, off));
         }
         if let Some(t) = g.last_access_at {
-            let ctx = input
-                .last_access_ctx
-                .map(|c| format!(" ({c})"))
-                .unwrap_or_default();
+            let ctx = input.last_access_ctx.map(|c| format!(" ({c})")).unwrap_or_default();
             self.set("last_access", &format!("{}{ctx}", format_time(t, off)));
         }
         match &a.project {
@@ -382,9 +347,7 @@ impl GrantFieldValue {
     /// Reads the fields relevant for revocation detection.
     pub fn view(&self) -> Result<MirrorView, GrantFieldError> {
         let req = |k: &'static str| self.get(k).ok_or(GrantFieldError::Missing(k));
-        let grant_id = req("grant")?
-            .parse()
-            .map_err(|_| GrantFieldError::Invalid("grant"))?;
+        let grant_id = req("grant")?.parse().map_err(|_| GrantFieldError::Invalid("grant"))?;
         let status = match req("status")? {
             "active" => MirrorStatus::Active,
             "revoked" => MirrorStatus::Revoked,
@@ -399,13 +362,7 @@ impl GrantFieldValue {
         };
         let renew_secs =
             parse_secs(req("renew")?).map_err(|_| GrantFieldError::Invalid("renew"))?;
-        Ok(MirrorView {
-            grant_id,
-            status,
-            expires,
-            fields: req("fields")?.to_owned(),
-            renew_secs,
-        })
+        Ok(MirrorView { grant_id, status, expires, fields: req("fields")?.to_owned(), renew_secs })
     }
 }
 
@@ -440,9 +397,8 @@ impl GrantFieldDoc {
     pub fn parse(text: &str) -> Result<Self, GrantFieldError> {
         let mut blocks: Vec<GrantFieldValue> = Vec::new();
         for l in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let (k, v) = l
-                .split_once(':')
-                .ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
+            let (k, v) =
+                l.split_once(':').ok_or_else(|| GrantFieldError::MalformedLine(l.to_owned()))?;
             let (k, v) = (k.trim(), v.trim());
             let has_grant = |b: &GrantFieldValue| b.lines.iter().any(|(x, _)| x == "grant");
             if blocks.is_empty() || (k == "grant" && blocks.last().is_some_and(has_grant)) {
@@ -496,11 +452,8 @@ impl GrantFieldDoc {
         let finished = |b: &GrantFieldValue| {
             matches!(b.get("status"), Some("revoked" | "expired" | "consumed"))
         };
-        let total = self
-            .blocks
-            .iter()
-            .filter(|b| finished(b) && Self::id_of(b) != Some(keep))
-            .count();
+        let total =
+            self.blocks.iter().filter(|b| finished(b) && Self::id_of(b) != Some(keep)).count();
         let mut drop = total.saturating_sub(MAX_FINISHED_BLOCKS);
         self.blocks.retain(|b| {
             if drop > 0 && finished(b) && Self::id_of(b) != Some(keep) {
@@ -584,10 +537,7 @@ pub enum MirrorCheck {
 impl MirrorCheck {
     /// True if the local grant must be revoked.
     pub fn is_revocation(&self) -> bool {
-        matches!(
-            self,
-            Self::FieldMissing | Self::BlockMissing | Self::StatusRevoked
-        )
+        matches!(self, Self::FieldMissing | Self::BlockMissing | Self::StatusRevoked)
     }
 }
 
@@ -606,18 +556,12 @@ fn status_check(block: &GrantFieldValue) -> MirrorCheck {
 /// (`agent_<name>_<agent id>`, no format line) is searched for the grant's block. The stored
 /// name may carry an older display name; only the UUID suffix and the content are authoritative.
 pub fn check_mirror(grant: &Grant, agent: &Agent, fields: &[(String, String)]) -> MirrorCheck {
-    let with_suffix = |u: Uuid| {
-        fields
-            .iter()
-            .find(|(n, _)| parse_field_suffix(n).is_some_and(|(_, s)| s == u))
-    };
+    let with_suffix =
+        |u: Uuid| fields.iter().find(|(n, _)| parse_field_suffix(n).is_some_and(|(_, s)| s == u));
     if let Some((n, v)) = with_suffix(grant.id.as_uuid()) {
         return match classify_field(n, v) {
             FieldClass::PerGrant { .. } => match GrantFieldDoc::parse(v) {
-                Ok(doc) => doc
-                    .blocks()
-                    .first()
-                    .map_or(MirrorCheck::Unreadable, status_check),
+                Ok(doc) => doc.blocks().first().map_or(MirrorCheck::Unreadable, status_check),
                 Err(_) => MirrorCheck::Unreadable,
             },
             _ => MirrorCheck::Unreadable,
@@ -681,10 +625,7 @@ pub fn finished_to_prune(
             continue;
         };
         if matches!(b.get("status"), Some("revoked" | "expired" | "consumed")) {
-            let at = b
-                .get("granted")
-                .and_then(|g| g.split(" by ").next())
-                .and_then(parse_time);
+            let at = b.get("granted").and_then(|g| g.split(" by ").next()).and_then(parse_time);
             finished.push((at, n.clone()));
         }
     }
@@ -719,10 +660,7 @@ mod tests {
             ("!!!", "agent"),
             ("a-b", "a-b"),
             (&"x".repeat(40), &"x".repeat(32)),
-            (
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
-                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            ),
+            ("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
         ] {
             assert_eq!(normalize_name(i), o, "{i}");
         }
@@ -803,10 +741,9 @@ mod tests {
         assert!(text.contains("output: masked"));
         assert!(text.contains("auth: bearer"));
         assert!(!text.contains("command:"));
-        assert!(text.contains(&format!(
-            "granted: {} by andre@laptop",
-            format_time(g.granted_at, off)
-        )));
+        assert!(
+            text.contains(&format!("granted: {} by andre@laptop", format_time(g.granted_at, off)))
+        );
         assert!(text.contains("(claude-code, ~/x)"));
         let back = GrantFieldValue::parse(&text).unwrap();
         assert_eq!(back, v);
@@ -889,10 +826,7 @@ mod tests {
         assert_eq!(v.get("confirm"), Some("each_use"));
         let text = v.to_string();
         // canonical position: after `command` / `output`, before `status`
-        let (ci, si) = (
-            text.find("confirm:").unwrap(),
-            text.find("status:").unwrap(),
-        );
+        let (ci, si) = (text.find("confirm:").unwrap(), text.find("status:").unwrap());
         assert!(ci < si);
         assert_eq!(GrantFieldValue::parse(&text).unwrap(), v);
         g.confirm_each_use = false;
@@ -919,10 +853,7 @@ mod tests {
         assert_eq!(mk(&g).view().unwrap().expires, MirrorExpiry::Once);
         g.status = GrantStatus::Revoked;
         assert_eq!(mk(&g).view().unwrap().status, MirrorStatus::Revoked);
-        assert_eq!(
-            MirrorStatus::from(GrantStatus::Consumed),
-            MirrorStatus::Consumed
-        );
+        assert_eq!(MirrorStatus::from(GrantStatus::Consumed), MirrorStatus::Consumed);
     }
 
     #[test]
@@ -1099,21 +1030,12 @@ mod format_tests {
         let g = grant(&a, "A=password");
         let n = grant_field_name(&a.display_name, g.id);
         assert_eq!(n, format!("agent_claude-code_{}", g.id));
-        assert_eq!(
-            parse_field_suffix(&n),
-            Some(("claude-code".into(), g.id.as_uuid()))
-        );
+        assert_eq!(parse_field_suffix(&n), Some(("claude-code".into(), g.id.as_uuid())));
         let v = value(&a, &g).to_string();
         assert!(v.starts_with("format: sesa/1\ngrant: "), "{v}");
         assert!(v.contains(&format!("\nagent: {}\n", a.id)));
         assert!(v.contains("\nagent_name: Claude Code\n"));
-        assert_eq!(
-            classify_field(&n, &v),
-            FieldClass::PerGrant {
-                grant: g.id,
-                agent: Some(a.id)
-            }
-        );
+        assert_eq!(classify_field(&n, &v), FieldClass::PerGrant { grant: g.id, agent: Some(a.id) });
         // roundtrip through parse
         assert_eq!(GrantFieldValue::parse(&v).unwrap().to_string(), v);
     }
@@ -1143,12 +1065,7 @@ mod format_tests {
         let g1 = grant(&a, "A=password");
         let mut g2 = g1.clone();
         g2.id = GrantId::new();
-        let f = |g: &Grant| {
-            (
-                grant_field_name(&a.display_name, g.id),
-                value(&a, g).to_string(),
-            )
-        };
+        let f = |g: &Grant| (grant_field_name(&a.display_name, g.id), value(&a, g).to_string());
         let (f1, f2) = (f(&g1), f(&g2));
         let both = vec![f1.clone(), f2.clone()];
         assert_eq!(check_mirror(&g1, &a, &both), MirrorCheck::Intact);
@@ -1198,10 +1115,7 @@ mod format_tests {
             // the unknown key survives, after the known keys
             assert!(t.ends_with("note: human added"), "{t}");
             let n = grant_field_name(&a.display_name, *id);
-            assert!(matches!(
-                classify_field(&n, &t),
-                FieldClass::PerGrant { .. }
-            ));
+            assert!(matches!(classify_field(&n, &t), FieldClass::PerGrant { .. }));
         }
     }
 
@@ -1246,10 +1160,7 @@ mod format_tests {
         });
         let v = value(&a, &g);
         let line = v.get("container").unwrap().to_owned();
-        assert_eq!(
-            crate::container::ContainerBinding::parse_line(&line),
-            g.bindings.container
-        );
+        assert_eq!(crate::container::ContainerBinding::parse_line(&line), g.bindings.container);
         // the text still parses and the revocation view is unaffected by the new line
         let parsed = GrantFieldValue::parse(&v.to_string()).unwrap();
         assert_eq!(parsed.get("container"), Some(line.as_str()));
@@ -1275,11 +1186,7 @@ mod format_tests {
         g.reason = "x".repeat(20_000);
         let v = value(&a, &g);
         let t = v.to_string();
-        assert!(
-            t.chars().count() <= MAX_VALUE_CHARS,
-            "{}",
-            t.chars().count()
-        );
+        assert!(t.chars().count() <= MAX_VALUE_CHARS, "{}", t.chars().count());
         const { assert!(MAX_VALUE_CHARS < 4_500) };
         assert!(v.get("reason").unwrap().ends_with('…'));
         assert_eq!(g.reason.len(), 20_000, "the grant keeps the full reason");
@@ -1295,33 +1202,18 @@ mod format_tests {
         assert_eq!(text_format("grant: x"), TextFormat::Legacy);
         assert_eq!(text_format(""), TextFormat::Legacy);
         assert_eq!(text_format("format: sesa/1\ngrant: x"), TextFormat::Current);
-        assert_eq!(
-            text_format("format: sesa/1.4\ngrant: x"),
-            TextFormat::Current
-        );
-        assert!(matches!(
-            text_format("format: sesa/2\ngrant: x"),
-            TextFormat::Unsupported(_)
-        ));
-        assert!(matches!(
-            text_format("format: other\n"),
-            TextFormat::Unsupported(_)
-        ));
+        assert_eq!(text_format("format: sesa/1.4\ngrant: x"), TextFormat::Current);
+        assert!(matches!(text_format("format: sesa/2\ngrant: x"), TextFormat::Unsupported(_)));
+        assert!(matches!(text_format("format: other\n"), TextFormat::Unsupported(_)));
         // an unknown major version is never a revocation
         let a = agent(5);
         let g = grant(&a, "A=password");
         let n = grant_field_name(&a.display_name, g.id);
         let newer = value(&a, &g).to_string().replace("sesa/1", "sesa/2");
-        assert_eq!(
-            check_mirror(&g, &a, &[(n.clone(), newer.clone())]),
-            MirrorCheck::Unreadable
-        );
+        assert_eq!(check_mirror(&g, &a, &[(n.clone(), newer.clone())]), MirrorCheck::Unreadable);
         assert_eq!(classify_field(&n, &newer), FieldClass::Unreadable);
         let ln = field_name(&a.display_name, a.id);
-        assert_eq!(
-            check_mirror(&g, &a, &[(ln, newer)]),
-            MirrorCheck::Unreadable
-        );
+        assert_eq!(check_mirror(&g, &a, &[(ln, newer)]), MirrorCheck::Unreadable);
     }
 
     #[test]
@@ -1343,10 +1235,7 @@ mod format_tests {
         }
         let mut active = keep.clone();
         active.id = GrantId::new();
-        fields.push((
-            grant_field_name(&a.display_name, active.id),
-            value(&a, &active).to_string(),
-        ));
+        fields.push((grant_field_name(&a.display_name, active.id), value(&a, &active).to_string()));
         let drop = finished_to_prune(&fields, a.id, keep.id);
         assert_eq!(drop.len(), 2);
         assert!(drop.contains(&oldest.unwrap()));

@@ -85,9 +85,7 @@ async fn attach(c: &mut Client, remote_socket: &Path) -> String {
             remote_socket: Some(remote_socket.display().to_string()),
         })
         .await;
-    let Response::HubAttached { public_key, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::HubAttached { public_key, .. } = r else { panic!("{r:?}") };
     public_key
 }
 
@@ -125,9 +123,7 @@ async fn a_desktop_attaches_a_hub_and_decides_over_the_link() {
     // a pairing request on the hub is decided from the desktop
     let (mut p, _) = Client::connect(
         hub.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "ci".into(),
-        },
+        ClientAuth::Pairing { display_name: "ci".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -167,29 +163,21 @@ async fn a_desktop_attaches_a_hub_and_decides_over_the_link() {
         })
         .await;
     assert_eq!(r, Response::Ok, "{r:?}");
-    assert!(matches!(
-        p.call(Request::PairWait { request_id }).await,
-        Response::Paired { .. }
-    ));
+    assert!(matches!(p.call(Request::PairWait { request_id }).await, Response::Paired { .. }));
 
     // a wrong socket on the hub is explained
     attach(&mut c, &hub.dir.path().join("run/nothing.sock")).await;
-    let t = wait_hub(&mut c, |t| {
-        t.last_error
-            .as_deref()
-            .is_some_and(|e| e.contains("--socket-path"))
-    })
-    .await;
+    let t =
+        wait_hub(&mut c, |t| t.last_error.as_deref().is_some_and(|e| e.contains("--socket-path")))
+            .await;
     assert_eq!(t.state, "ssh_down");
 }
 
 #[tokio::test]
 async fn a_hub_without_link_stdio_asks_for_an_update() {
     let tmp = tempfile::tempdir().unwrap();
-    let ssh = fake_ssh(
-        tmp.path(),
-        "echo \"error: unrecognized subcommand 'link-stdio'\" >&2; exit 2",
-    );
+    let ssh =
+        fake_ssh(tmp.path(), "echo \"error: unrecognized subcommand 'link-stdio'\" >&2; exit 2");
     let desk = daemon(&stdio_config(), Some(&ssh)).await;
     let mut c = desk.approver().await;
     attach(&mut c, Path::new("/run/sesa-approvers/approver.sock")).await;
@@ -240,41 +228,21 @@ async fn a_remote_link_is_a_forwarding_ssh_to_the_daemon() {
     assert_eq!(socket.parent(), Some(fwd.as_path()));
     let meta = std::fs::symlink_metadata(&socket).unwrap();
     assert_eq!(meta.permissions().mode() & 0o777, 0o600);
-    assert_eq!(
-        std::fs::metadata(&fwd).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(std::fs::metadata(&fwd).unwrap().permissions().mode() & 0o777, 0o700);
 
     // Only a relay (or its pairing) gets through, as with a forwarding ssh.
-    let (_, reply) = Client::connect(
-        &socket,
-        ClientAuth::Approver {
-            secret: SecretValue::new(desk.secret()),
-        },
-    )
-    .await;
+    let (_, reply) =
+        Client::connect(&socket, ClientAuth::Approver { secret: SecretValue::new(desk.secret()) })
+            .await;
     assert!(
         matches!(&reply, HelloReply::Rejected { code: ErrorCode::Forbidden, message } if message.contains("relay")),
         "{reply:?}"
     );
-    assert!(
-        desk.daemon
-            .audit_tail(100)
-            .iter()
-            .any(|e| e.kind == AuditKind::RelayBypassRejected)
-    );
-    let (mut p, reply) = Client::connect(
-        &socket,
-        ClientAuth::Pairing {
-            display_name: "relay:build".into(),
-        },
-    )
-    .await;
+    assert!(desk.daemon.audit_tail(100).iter().any(|e| e.kind == AuditKind::RelayBypassRejected));
+    let (mut p, reply) =
+        Client::connect(&socket, ClientAuth::Pairing { display_name: "relay:build".into() }).await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
-    assert!(matches!(
-        p.call(Request::DesktopInfo).await,
-        Response::Desktop { .. }
-    ));
+    assert!(matches!(p.call(Request::DesktopInfo).await, Response::Desktop { .. }));
     // an ordinary agent pairing is not a relay pairing
     assert!(matches!(
         p.call(Request::PairStart {
@@ -286,19 +254,10 @@ async fn a_remote_link_is_a_forwarding_ssh_to_the_daemon() {
             relay: None,
         })
         .await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
 
-    assert_eq!(
-        ap.call(Request::RemoteLinkRemove {
-            name: "build".into()
-        })
-        .await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::RemoteLinkRemove { name: "build".into() }).await, Response::Ok);
     assert!(links(&mut ap).await.is_empty());
     for _ in 0..100 {
         if !socket.exists() {
@@ -333,13 +292,7 @@ async fn listen(socket: &Path) -> (tokio::process::Child, Result<(), mux::MuxErr
 
 async fn stderr_of(mut child: tokio::process::Child) -> String {
     let mut s = String::new();
-    child
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut s)
-        .await
-        .unwrap();
+    child.stderr.take().unwrap().read_to_string(&mut s).await.unwrap();
     s
 }
 
@@ -364,10 +317,8 @@ async fn listen_handles_the_socket_like_a_remote_forward() {
 
     // end of stdin ends the link and removes the socket
     drop(first.stdin.take());
-    let status = tokio::time::timeout(Duration::from_secs(10), first.wait())
-        .await
-        .unwrap()
-        .unwrap();
+    let status =
+        tokio::time::timeout(Duration::from_secs(10), first.wait()).await.unwrap().unwrap();
     assert!(status.success(), "{status}");
     assert!(!socket.exists());
 
@@ -429,16 +380,10 @@ async fn remote_add_pairs_through_the_daemons_link() {
         c
     };
     let fwd = p("fwd");
-    let add = cli(&[
-        "add",
-        "buildhost",
-        "--no-install",
-        "--yes",
-        "--forward-dir",
-        fwd.to_str().unwrap(),
-    ])
-    .spawn()
-    .unwrap();
+    let add =
+        cli(&["add", "buildhost", "--no-install", "--yes", "--forward-dir", fwd.to_str().unwrap()])
+            .spawn()
+            .unwrap();
     let mut out = tokio::spawn(add.wait_with_output());
     let request = loop {
         let Response::Pending { requests } = ap.call(Request::ListPending).await else {
@@ -453,13 +398,8 @@ async fn remote_add_pairs_through_the_daemons_link() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    ap.decide(request, true, GrantDuration::Once, Some(3600))
-        .await;
-    let o = tokio::time::timeout(Duration::from_secs(60), out)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
+    ap.decide(request, true, GrantDuration::Once, Some(3600)).await;
+    let o = tokio::time::timeout(Duration::from_secs(60), out).await.unwrap().unwrap().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["status"], "ok");
@@ -479,10 +419,7 @@ async fn remote_add_pairs_through_the_daemons_link() {
     // a signed relay handshake went through the link
     assert_eq!(v["remotes"][0]["trust"], "shared", "{v}");
 
-    let o = cli(&["remove", "buildhost", "--yes"])
-        .output()
-        .await
-        .unwrap();
+    let o = cli(&["remove", "buildhost", "--yes"]).output().await.unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(links(&mut ap).await.is_empty());
 }
@@ -497,10 +434,7 @@ async fn listing_links_needs_no_presence_session() {
     assert!(links(&mut ap).await.is_empty());
     assert!(matches!(
         ap.call(Request::ListPending).await,
-        Response::Error {
-            code: ErrorCode::PresenceRequired,
-            ..
-        }
+        Response::Error { code: ErrorCode::PresenceRequired, .. }
     ));
 }
 
@@ -521,10 +455,7 @@ async fn a_new_or_changed_link_needs_presence() {
     let desk = daemon(&stdio_config_with_presence(), Some(&ssh)).await;
     let mut ap = desk.approver().await;
     let r = ap.call(set_link(&fwd)).await;
-    assert!(
-        is_error(&r, ErrorCode::PresenceRequired, "sesa remote add"),
-        "{r:?}"
-    );
+    assert!(is_error(&r, ErrorCode::PresenceRequired, "sesa remote add"), "{r:?}");
     assert!(!desk.daemon.state_dir().join("remote-links.json").exists());
     assert!(!tmp.path().join("ssh.log").exists(), "nothing was run");
 }

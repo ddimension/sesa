@@ -40,11 +40,7 @@ impl Probe {
         if let Some(v) = &self.version {
             s.push_str(&format!(" {v}"));
         }
-        s.push_str(if self.alive {
-            ", alive"
-        } else {
-            ", /api/alive failed"
-        });
+        s.push_str(if self.alive { ", alive" } else { ", /api/alive failed" });
         s.push_str(match self.sso {
             Some(true) => ", SSO enabled",
             Some(false) => ", SSO not enabled",
@@ -57,20 +53,13 @@ impl Probe {
 /// Normalizes a user-entered URL: adds `https://`, strips trailing slashes.
 pub fn normalize_url(input: &str) -> String {
     let t = input.trim().trim_end_matches('/');
-    if t.contains("://") {
-        t.to_owned()
-    } else {
-        format!("https://{t}")
-    }
+    if t.contains("://") { t.to_owned() } else { format!("https://{t}") }
 }
 
 /// Tests a server: reachability, version, health and SSO support.
 pub async fn probe(url: &str) -> Probe {
     let url = normalize_url(url);
-    let mut p = Probe {
-        url: url.clone(),
-        ..Probe::default()
-    };
+    let mut p = Probe { url: url.clone(), ..Probe::default() };
     let tls = match sesa_core::tls::http_client_config() {
         Ok(c) => c,
         Err(e) => {
@@ -110,11 +99,8 @@ pub async fn probe(url: &str) -> Probe {
             return p;
         }
     }
-    p.alive = client
-        .get(format!("{url}/api/alive"))
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success());
+    p.alive =
+        client.get(format!("{url}/api/alive")).send().await.is_ok_and(|r| r.status().is_success());
     p.sso = match client
         .get(format!("{url}/identity/sso/prevalidate"))
         .query(&[("domainHint", "x")])
@@ -145,23 +131,8 @@ fn root_cause(e: &reqwest::Error) -> String {
 
 /// Suggests an instance id from a URL (first label, skipping generic ones like `vault`).
 pub fn suggest_id(url: &str) -> String {
-    let host = url
-        .split("://")
-        .last()
-        .unwrap_or(url)
-        .split(['/', ':'])
-        .next()
-        .unwrap_or("");
-    let generic = [
-        "vault",
-        "vaultwarden",
-        "bitwarden",
-        "bw",
-        "vw",
-        "pw",
-        "passwords",
-        "www",
-    ];
+    let host = url.split("://").last().unwrap_or(url).split(['/', ':']).next().unwrap_or("");
+    let generic = ["vault", "vaultwarden", "bitwarden", "bw", "vw", "pw", "passwords", "www"];
     let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
     let pick = labels
         .iter()
@@ -171,13 +142,7 @@ pub fn suggest_id(url: &str) -> String {
         .unwrap_or("vault");
     let id: String = pick
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' })
         .collect();
     if id.is_empty() {
         "vault".into()
@@ -197,10 +162,7 @@ mod tests {
         assert_eq!(suggest_id("https://vault.home.example.org"), "home");
         assert_eq!(suggest_id("http://127.0.0.1:8080"), "local");
         assert_eq!(suggest_id("https://myvw.example"), "myvw");
-        assert_eq!(
-            normalize_url(" vault.example.org/ "),
-            "https://vault.example.org"
-        );
+        assert_eq!(normalize_url(" vault.example.org/ "), "https://vault.example.org");
         assert_eq!(normalize_url("http://x:1//"), "http://x:1");
     }
 }

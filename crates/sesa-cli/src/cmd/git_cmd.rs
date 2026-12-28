@@ -69,17 +69,10 @@ fn git(args: &[&str], env: &[(&str, &str)]) -> Res<GitOut> {
 }
 
 fn git_error(o: &GitOut) -> CliError {
-    let line = o
-        .stderr
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("git failed");
+    let line = o.stderr.lines().find(|l| !l.trim().is_empty()).unwrap_or("git failed");
     CliError::err(format!(
         "git: {}",
-        line.chars()
-            .filter(|c| !c.is_control())
-            .take(300)
-            .collect::<String>()
+        line.chars().filter(|c| !c.is_control()).take(300).collect::<String>()
     ))
 }
 
@@ -88,11 +81,7 @@ fn git_error(o: &GitOut) -> CliError {
 
 /// Values of `git config --get-all` output (one per line, empty lines dropped).
 pub fn parse_values(out: &str) -> Vec<String> {
-    out.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(str::to_owned)
-        .collect()
+    out.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
 /// Entries of `git config --get-regexp` output: `key value` per line (the value may be empty).
@@ -153,14 +142,10 @@ pub fn config_keys(hosts: &[String]) -> Result<Vec<String>, String> {
     let mut keys = Vec::new();
     for h in hosts {
         let h = h.trim();
-        let ok = !h.is_empty()
-            && h.chars()
-                .all(|c| c.is_ascii_alphanumeric() || "-._:*[]".contains(c));
+        let ok =
+            !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || "-._:*[]".contains(c));
         if !ok {
-            return Err(format!(
-                "invalid host `{}`",
-                h.chars().take(80).collect::<String>()
-            ));
+            return Err(format!("invalid host `{}`", h.chars().take(80).collect::<String>()));
         }
         let k = format!("credential.https://{h}.helper");
         if !keys.contains(&k) {
@@ -233,19 +218,11 @@ fn execute_setup(
         }
         plans.push(p);
     }
-    let mut res = SetupResult {
-        changed: false,
-        lines: Vec::new(),
-        warnings: Vec::new(),
-    };
+    let mut res = SetupResult { changed: false, lines: Vec::new(), warnings: Vec::new() };
     for (k, p) in keys.iter().zip(plans) {
         let write = |mode: &str| -> Res<()> {
             let o = git(&["config", scope.flag(), mode, k, HELPER], env)?;
-            if o.code == 0 {
-                Ok(())
-            } else {
-                Err(git_error(&o))
-            }
+            if o.code == 0 { Ok(()) } else { Err(git_error(&o)) }
         };
         match p {
             Plan::Already => res.lines.push(format!("{k}: already configured")),
@@ -260,8 +237,7 @@ fn execute_setup(
             Plan::Add => {
                 write("--add")?;
                 res.changed = true;
-                res.lines
-                    .push(format!("{k}: set to `{HELPER}` ({})", scope.name()));
+                res.lines.push(format!("{k}: set to `{HELPER}` ({})", scope.name()));
             }
             Plan::Replace(o) => {
                 write("--replace-all")?;
@@ -282,15 +258,7 @@ fn execute_setup(
 // status
 
 fn scope_entries(scope: Scope, env: &[(&str, &str)]) -> Res<Vec<(String, String)>> {
-    let o = git(
-        &[
-            "config",
-            scope.flag(),
-            "--get-regexp",
-            r"^credential\..*helper$",
-        ],
-        env,
-    )?;
+    let o = git(&["config", scope.flag(), "--get-regexp", r"^credential\..*helper$"], env)?;
     match o.code {
         0 => Ok(parse_regexp(&o.stdout)),
         1 => Ok(Vec::new()),
@@ -299,9 +267,8 @@ fn scope_entries(scope: Scope, env: &[(&str, &str)]) -> Res<Vec<(String, String)
 }
 
 fn status(ctx: &Ctx, env: &[(&str, &str)]) -> Res<u8> {
-    let in_repo = git(&["rev-parse", "--is-inside-work-tree"], env)
-        .map(|o| o.code == 0)
-        .unwrap_or(false);
+    let in_repo =
+        git(&["rev-parse", "--is-inside-work-tree"], env).map(|o| o.code == 0).unwrap_or(false);
     let mut scopes = vec![(Scope::Global, scope_entries(Scope::Global, env)?)];
     if in_repo {
         scopes.push((Scope::Local, scope_entries(Scope::Local, env)?));
@@ -382,14 +349,8 @@ mod tests {
         assert_eq!(plan(&v(&["sesa"]), false), Plan::Already);
         assert_eq!(plan(&v(&["store"]), false), Plan::Refuse(v(&["store"])));
         assert_eq!(plan(&v(&["store"]), true), Plan::Replace(v(&["store"])));
-        assert_eq!(
-            plan(&v(&["cache", "sesa"]), false),
-            Plan::AlreadyWithOthers(v(&["cache"]))
-        );
-        assert_eq!(
-            plan(&v(&["cache", "sesa"]), true),
-            Plan::Replace(v(&["cache"]))
-        );
+        assert_eq!(plan(&v(&["cache", "sesa"]), false), Plan::AlreadyWithOthers(v(&["cache"])));
+        assert_eq!(plan(&v(&["cache", "sesa"]), true), Plan::Replace(v(&["cache"])));
     }
 
     #[test]
@@ -407,10 +368,7 @@ mod tests {
     }
 
     fn have_git() -> bool {
-        Command::new("git")
-            .arg("--version")
-            .output()
-            .is_ok_and(|o| o.status.success())
+        Command::new("git").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
     #[test]
@@ -428,29 +386,18 @@ mod tests {
 
         let r = execute_setup(Scope::Global, &keys, false, &env).unwrap();
         assert!(r.changed);
-        assert_eq!(
-            get_all(Scope::Global, "credential.helper", &env).unwrap(),
-            v(&["sesa"])
-        );
+        assert_eq!(get_all(Scope::Global, "credential.helper", &env).unwrap(), v(&["sesa"]));
         let r = execute_setup(Scope::Global, &keys, false, &env).unwrap();
         assert!(!r.changed);
 
         // a plaintext store helper is refused without --force
         std::fs::write(&cfg, "[credential]\n\thelper = store\n").unwrap();
-        let e = execute_setup(Scope::Global, &keys, false, &env)
-            .err()
-            .unwrap();
+        let e = execute_setup(Scope::Global, &keys, false, &env).err().unwrap();
         assert!(e.msg.contains("store"), "{}", e.msg);
-        assert_eq!(
-            get_all(Scope::Global, "credential.helper", &env).unwrap(),
-            v(&["store"])
-        );
+        assert_eq!(get_all(Scope::Global, "credential.helper", &env).unwrap(), v(&["store"]));
         let r = execute_setup(Scope::Global, &keys, true, &env).unwrap();
         assert!(r.changed);
-        assert_eq!(
-            get_all(Scope::Global, "credential.helper", &env).unwrap(),
-            v(&["sesa"])
-        );
+        assert_eq!(get_all(Scope::Global, "credential.helper", &env).unwrap(), v(&["sesa"]));
 
         // per-host key
         let hk = config_keys(&v(&["github.com"])).unwrap();

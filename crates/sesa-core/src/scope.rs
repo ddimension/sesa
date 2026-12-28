@@ -30,11 +30,7 @@ pub enum ScopeTarget {
     /// All items of an organization.
     Org { account: AccountId, org: Uuid },
     /// A collection (and, unless `this_level_only`, its sub-collections by name).
-    Collection {
-        account: AccountId,
-        org: Uuid,
-        collection: Uuid,
-    },
+    Collection { account: AccountId, org: Uuid, collection: Uuid },
     /// A personal folder (and, unless `this_level_only`, its sub-folders by name).
     Folder { account: AccountId, folder: Uuid },
     /// A single item.
@@ -60,10 +56,7 @@ pub struct ScopeEntry {
 
 impl ScopeEntry {
     pub fn new(target: ScopeTarget) -> Self {
-        Self {
-            target,
-            this_level_only: false,
-        }
+        Self { target, this_level_only: false }
     }
 }
 
@@ -120,10 +113,7 @@ pub fn name_in_tree(base: &str, candidate: &str, this_level_only: bool) -> bool 
     if candidate == base {
         return true;
     }
-    !this_level_only
-        && candidate
-            .strip_prefix(base)
-            .is_some_and(|rest| rest.starts_with('/'))
+    !this_level_only && candidate.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// A scope evaluated for one account: sets of covered ids.
@@ -192,11 +182,7 @@ impl SearchScope {
                         );
                     }
                 }
-                ScopeTarget::Collection {
-                    account,
-                    org,
-                    collection,
-                } if *account == cat.account => {
+                ScopeTarget::Collection { account, org, collection } if *account == cat.account => {
                     if let Some(base) = cat.collections.iter().find(|c| c.id == *collection) {
                         r.collections.extend(
                             cat.collections
@@ -230,19 +216,9 @@ pub enum ScopeRef {
     Instance(String),
     Account(String),
     Vault(String),
-    Org {
-        account: String,
-        org: String,
-    },
-    Collection {
-        account: String,
-        org: String,
-        path: String,
-    },
-    Folder {
-        account: String,
-        path: String,
-    },
+    Org { account: String, org: String },
+    Collection { account: String, org: String, path: String },
+    Folder { account: String, path: String },
     Item(String),
 }
 
@@ -282,10 +258,7 @@ impl ScopeRef {
             }
             "org" => {
                 let mut p = parts(2)?;
-                Self::Org {
-                    org: p.pop().unwrap_or_default(),
-                    account: p.pop().unwrap_or_default(),
-                }
+                Self::Org { org: p.pop().unwrap_or_default(), account: p.pop().unwrap_or_default() }
             }
             "collection" => {
                 let mut p = parts(3)?;
@@ -337,10 +310,7 @@ mod tests {
             org: u(org),
             name: name.into(),
         };
-        let nm = |id: u128, name: &str| NamedId {
-            id: u(id),
-            name: name.into(),
-        };
+        let nm = |id: u128, name: &str| NamedId { id: u(id), name: name.into() };
         VaultCatalog {
             instance: InstanceId::new("home"),
             account: AccountId::new("alice"),
@@ -362,10 +332,7 @@ mod tests {
     }
     fn scope(t: ScopeTarget, level: bool) -> SearchScope {
         SearchScope {
-            entries: vec![ScopeEntry {
-                target: t,
-                this_level_only: level,
-            }],
+            entries: vec![ScopeEntry { target: t, this_level_only: level }],
             ..Default::default()
         }
     }
@@ -383,13 +350,7 @@ mod tests {
 
     #[test]
     fn folder_recursive_by_prefix() {
-        let s = scope(
-            ScopeTarget::Folder {
-                account: acc(),
-                folder: u(2),
-            },
-            false,
-        );
+        let s = scope(ScopeTarget::Folder { account: acc(), folder: u(2) }, false);
         let r = s.resolve(&cat());
         assert!(r.contains(&item(1000, Some(2), None, &[])));
         assert!(r.contains(&item(1001, Some(3), None, &[])));
@@ -399,13 +360,7 @@ mod tests {
 
     #[test]
     fn folder_prefix_needs_slash_boundary() {
-        let s = scope(
-            ScopeTarget::Folder {
-                account: acc(),
-                folder: u(1),
-            },
-            false,
-        );
+        let s = scope(ScopeTarget::Folder { account: acc(), folder: u(1) }, false);
         let r = s.resolve(&cat());
         assert!(r.contains(&item(1, Some(3), None, &[])));
         // "Infrastructure" starts with "Infra" but is not below it.
@@ -414,13 +369,7 @@ mod tests {
 
     #[test]
     fn this_level_only() {
-        let s = scope(
-            ScopeTarget::Folder {
-                account: acc(),
-                folder: u(2),
-            },
-            true,
-        );
+        let s = scope(ScopeTarget::Folder { account: acc(), folder: u(2) }, true);
         let r = s.resolve(&cat());
         assert!(r.contains(&item(1, Some(2), None, &[])));
         assert!(!r.contains(&item(2, Some(3), None, &[])));
@@ -429,11 +378,7 @@ mod tests {
     #[test]
     fn collection_recursive_same_org_only() {
         let s = scope(
-            ScopeTarget::Collection {
-                account: acc(),
-                org: u(100),
-                collection: u(10),
-            },
+            ScopeTarget::Collection { account: acc(), org: u(100), collection: u(10) },
             false,
         );
         let r = s.resolve(&cat());
@@ -449,21 +394,12 @@ mod tests {
 
     #[test]
     fn rename_follows_id() {
-        let s = scope(
-            ScopeTarget::Folder {
-                account: acc(),
-                folder: u(2),
-            },
-            false,
-        );
+        let s = scope(ScopeTarget::Folder { account: acc(), folder: u(2) }, false);
         let mut c = cat();
         // Rename "Infra/Switches" -> "Net" and "Infra/Switches/Core" -> "Net/Core".
         c.folders[1].name = "Net".into();
         c.folders[2].name = "Net/Core".into();
-        c.folders.push(NamedId {
-            id: u(9),
-            name: "Net/New".into(),
-        });
+        c.folders.push(NamedId { id: u(9), name: "Net/New".into() });
         let r = s.resolve(&c);
         assert!(r.contains(&item(1, Some(2), None, &[])));
         assert!(r.contains(&item(2, Some(3), None, &[])));
@@ -473,26 +409,14 @@ mod tests {
 
     #[test]
     fn deleted_base_covers_nothing() {
-        let s = scope(
-            ScopeTarget::Folder {
-                account: acc(),
-                folder: u(77),
-            },
-            false,
-        );
+        let s = scope(ScopeTarget::Folder { account: acc(), folder: u(77) }, false);
         assert!(s.resolve(&cat()).is_empty());
     }
 
     #[test]
     fn multi_collection_item_matches() {
-        let s = scope(
-            ScopeTarget::Collection {
-                account: acc(),
-                org: u(100),
-                collection: u(11),
-            },
-            true,
-        );
+        let s =
+            scope(ScopeTarget::Collection { account: acc(), org: u(100), collection: u(11) }, true);
         let r = s.resolve(&cat());
         assert!(r.contains(&item(1, None, Some(100), &[13, 11])));
     }
@@ -500,51 +424,22 @@ mod tests {
     #[test]
     fn other_kinds() {
         let c = cat();
-        let all = scope(
-            ScopeTarget::Instance {
-                instance: InstanceId::new("home"),
-            },
-            false,
-        );
+        let all = scope(ScopeTarget::Instance { instance: InstanceId::new("home") }, false);
         assert!(all.resolve(&c).contains(&item(1, None, Some(100), &[])));
-        let other = scope(
-            ScopeTarget::Instance {
-                instance: InstanceId::new("work"),
-            },
-            false,
-        );
+        let other = scope(ScopeTarget::Instance { instance: InstanceId::new("work") }, false);
         assert!(other.resolve(&c).is_empty());
         let acct = scope(ScopeTarget::Account { account: acc() }, false);
         assert!(acct.resolve(&c).contains(&item(1, Some(4), None, &[])));
         let vault = scope(ScopeTarget::Vault { account: acc() }, false).resolve(&c);
         assert!(vault.contains(&item(1, None, None, &[])));
         assert!(!vault.contains(&item(2, None, Some(100), &[10])));
-        let org = scope(
-            ScopeTarget::Org {
-                account: acc(),
-                org: u(100),
-            },
-            false,
-        )
-        .resolve(&c);
+        let org = scope(ScopeTarget::Org { account: acc(), org: u(100) }, false).resolve(&c);
         assert!(org.contains(&item(3, None, Some(100), &[])));
         assert!(!org.contains(&item(4, None, None, &[])));
-        let one = scope(
-            ScopeTarget::Item {
-                account: acc(),
-                item: u(42),
-            },
-            false,
-        )
-        .resolve(&c);
+        let one = scope(ScopeTarget::Item { account: acc(), item: u(42) }, false).resolve(&c);
         assert!(one.contains(&item(42, None, None, &[])));
         assert!(!one.contains(&item(43, None, None, &[])));
-        let wrong_acct = scope(
-            ScopeTarget::Account {
-                account: AccountId::new("bob"),
-            },
-            false,
-        );
+        let wrong_acct = scope(ScopeTarget::Account { account: AccountId::new("bob") }, false);
         assert!(wrong_acct.resolve(&c).is_empty());
     }
 
@@ -562,27 +457,12 @@ mod tests {
             let r = ScopeRef::parse(s).unwrap();
             assert_eq!(r.to_string(), s);
         }
-        assert_eq!(
-            ScopeRef::parse("vault:alice").unwrap(),
-            ScopeRef::Vault("alice".into())
-        );
+        assert_eq!(ScopeRef::parse("vault:alice").unwrap(), ScopeRef::Vault("alice".into()));
         assert_eq!(
             ScopeRef::parse("collection:a/o/x/y").unwrap(),
-            ScopeRef::Collection {
-                account: "a".into(),
-                org: "o".into(),
-                path: "x/y".into()
-            }
+            ScopeRef::Collection { account: "a".into(), org: "o".into(), path: "x/y".into() }
         );
-        for bad in [
-            "",
-            "foo",
-            "org:alice",
-            "collection:a/b",
-            "x:y",
-            "folder:",
-            "vault:a/b",
-        ] {
+        for bad in ["", "foo", "org:alice", "collection:a/b", "x:y", "folder:", "vault:a/b"] {
             assert!(ScopeRef::parse(bad).is_err(), "{bad}");
         }
     }
@@ -590,10 +470,7 @@ mod tests {
     #[test]
     fn serde_forms() {
         let e = ScopeEntry {
-            target: ScopeTarget::Folder {
-                account: acc(),
-                folder: u(1),
-            },
+            target: ScopeTarget::Folder { account: acc(), folder: u(1) },
             this_level_only: true,
         };
         let j = serde_json::to_value(&e).unwrap();

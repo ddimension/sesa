@@ -69,10 +69,8 @@ impl Inner {
         d: &Dest<'_>,
     ) -> Result<Chosen, Response> {
         let (idents, locked) = self.ssh_identities(None, true).await;
-        let key_ids: Vec<(AccountId, Uuid)> = idents
-            .iter()
-            .map(|(i, _)| (i.account.clone(), i.summary.id))
-            .collect();
+        let key_ids: Vec<(AccountId, Uuid)> =
+            idents.iter().map(|(i, _)| (i.account.clone(), i.summary.id)).collect();
         let vault_key = |account: &AccountId, id: Uuid| -> Option<Arc<VaultKey>> {
             idents
                 .iter()
@@ -84,10 +82,7 @@ impl Inner {
         // ---- key
         let mut key: Option<Arc<VaultKey>> = None;
         let mut local = false;
-        if let Some((a, i)) = self
-            .ssh
-            .take_pick(agent_id, d.hostname, d.port, LoginKind::Key)
-        {
+        if let Some((a, i)) = self.ssh.take_pick(agent_id, d.hostname, d.port, LoginKind::Key) {
             key = vault_key(&a, i);
         }
         if key.is_none()
@@ -141,26 +136,19 @@ impl Inner {
         let mut password: Option<Arc<PwLogin>> = None;
         if d.delivery.is_some() {
             if let Some((a, i)) =
-                self.ssh
-                    .take_pick(agent_id, d.hostname, d.port, LoginKind::Password)
+                self.ssh.take_pick(agent_id, d.hostname, d.port, LoginKind::Password)
             {
                 password = self.pw_login(&a, i).await;
             }
             if password.is_none()
-                && let Some(r) = d
-                    .record
-                    .as_ref()
-                    .and_then(|r| r.password.item_ref.as_deref())
+                && let Some(r) = d.record.as_ref().and_then(|r| r.password.item_ref.as_deref())
                 && let Ok(want) = r.parse::<ItemRefInput>()
                 && let Ok((account, _, summary, _)) = self.resolve_item(want).await
                 && summary.kind == ItemKind::Login
             {
                 // a remembered login does not override the user the agent asked for
                 password = self.pw_login(&account, summary.id).await.filter(|p| {
-                    d.announced
-                        .user
-                        .as_deref()
-                        .is_none_or(|u| p.username.as_deref() == Some(u))
+                    d.announced.user.as_deref().is_none_or(|u| p.username.as_deref() == Some(u))
                 });
             }
             if password.is_none() {
@@ -246,12 +234,7 @@ impl Inner {
         } else {
             None
         };
-        Ok(Chosen::Done(Choice {
-            key,
-            password,
-            local_agent: local,
-            hint,
-        }))
+        Ok(Chosen::Done(Choice { key, password, local_agent: local, hint }))
     }
 
     /// A hint when no login matched the resolved destination but a key (`ssh_hosts`) or a login
@@ -261,10 +244,7 @@ impl Inner {
         // a login item of another user than the one asked for (its name is not disclosed)
         if d.delivery.is_some()
             && d.announced.user.is_some()
-            && !self
-                .login_candidates_for(&d.names, d.port, None, None)
-                .await
-                .is_empty()
+            && !self.login_candidates_for(&d.names, d.port, None, None).await.is_empty()
             && self.login_candidates(d).await.is_empty()
         {
             return Some(
@@ -325,9 +305,8 @@ impl Inner {
         let Some(h) = hostname else {
             return Err(crate::bad("the resolved host name is missing"));
         };
-        let hits = self
-            .login_candidates_for(&login::dest_names(h, port), port, Some(su), None)
-            .await;
+        let hits =
+            self.login_candidates_for(&login::dest_names(h, port), port, Some(su), None).await;
         match hits.len() {
             0 => Ok(None),
             1 => Ok(self.pw_login(&hits[0].0, hits[0].1).await),
@@ -348,10 +327,7 @@ impl Inner {
             &d.names,
             d.port,
             d.announced.user.as_deref(),
-            d.announced
-                .su_user
-                .as_deref()
-                .filter(|_| d.announced.user.is_none()),
+            d.announced.su_user.as_deref().filter(|_| d.announced.user.is_none()),
         )
         .await
     }
@@ -368,11 +344,7 @@ impl Inner {
         let mut hits: Vec<(AccountId, Uuid)> = Vec::new();
         for s in self.snapshots(None).await {
             for m in s.items.iter().filter(|m| m.kind == ItemKind::Login) {
-                if !m
-                    .uris
-                    .iter()
-                    .any(|u| login::login_uri_matches(&u.uri, names, port))
-                {
+                if !m.uris.iter().any(|u| login::login_uri_matches(&u.uri, names, port)) {
                     continue;
                 }
                 // The user the agent named must be the login's user.
@@ -410,9 +382,7 @@ impl Inner {
     pub(super) async fn pw_login(&self, account: &AccountId, id: Uuid) -> Option<Arc<PwLogin>> {
         let entry = self.accounts.get(account)?;
         let items = entry.backend.list_items().await.ok()?;
-        let it = items
-            .into_iter()
-            .find(|i| i.id == id && i.kind == ItemKind::Login)?;
+        let it = items.into_iter().find(|i| i.id == id && i.kind == ItemKind::Login)?;
         let username = entry
             .backend
             .read_fields(id, &[FieldSelector::Username])

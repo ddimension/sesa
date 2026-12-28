@@ -61,19 +61,11 @@ fn path_w(p: &Path) -> io::Result<Vec<u16>> {
 }
 
 fn win32(code: u32) -> io::Result<()> {
-    if code == ERROR_SUCCESS {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(code as i32))
-    }
+    if code == ERROR_SUCCESS { Ok(()) } else { Err(io::Error::from_raw_os_error(code as i32)) }
 }
 
 fn check(ok: i32) -> io::Result<()> {
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Textual form (`S-1-...`) of a SID.
@@ -217,10 +209,7 @@ pub unsafe fn set_kernel_object_dacl(handle: HANDLE, sddl: &str) -> io::Result<(
         )
     })?;
     if present == 0 || dacl.is_null() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "no DACL in SDDL",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "no DACL in SDDL"));
     }
     // SAFETY: a valid handle per the caller; the ACL lives as long as `sd`.
     win32(unsafe {
@@ -299,9 +288,7 @@ impl PrivateDescriptor {
     pub fn new(inherit: bool) -> io::Result<Self> {
         let me = current_user_sid()?;
         let f = if inherit { "OICI" } else { "" };
-        Self::from_sddl(&format!(
-            "O:{me}D:P(A;{f};GA;;;{me})(A;{f};GA;;;{SID_SYSTEM})"
-        ))
+        Self::from_sddl(&format!("O:{me}D:P(A;{f};GA;;;{me})(A;{f};GA;;;{SID_SYSTEM})"))
     }
 
     pub(crate) fn raw(&self) -> PSECURITY_DESCRIPTOR {
@@ -537,9 +524,7 @@ pub const LIMITED_THREAD_RIGHTS: u32 = 0x0010_0000 | 0x0800 | 0x2_0000;
 /// implicit `WRITE_DAC` away), only `rights`. SYSTEM keeps full access.
 pub fn limited_dacl(rights: u32) -> io::Result<String> {
     let me = current_user_sid()?;
-    Ok(format!(
-        "D:P(A;;{rights:#x};;;{me})(A;;{rights:#x};;;OW)(A;;GA;;;SY)"
-    ))
+    Ok(format!("D:P(A;;{rights:#x};;;{me})(A;;{rights:#x};;;OW)(A;;GA;;;SY)"))
 }
 
 /// Restricts the access of other processes of the user to this process: no reading or writing
@@ -602,11 +587,7 @@ pub fn check_system_owned(path: &Path) -> Result<(), crate::fs::PrivacyError> {
 /// elevated installer put below `Program Files` (Git for Windows, PowerShell 7). Nobody else may
 /// write them.
 pub fn check_admin_owned(path: &Path) -> Result<(), crate::fs::PrivacyError> {
-    check_owned_by(
-        path,
-        &[SID_SYSTEM, SID_TRUSTED_INSTALLER, SID_ADMINISTRATORS],
-        None,
-    )
+    check_owned_by(path, &[SID_SYSTEM, SID_TRUSTED_INSTALLER, SID_ADMINISTRATORS], None)
 }
 
 /// `owners` may own `path`; SYSTEM, TrustedInstaller, the Administrators and `writer` may
@@ -688,11 +669,7 @@ fn check_owned_by(
 /// program that is trusted because of where it is installed. Not a link.
 pub fn check_not_writable_by_others(path: &Path) -> Result<(), crate::fs::PrivacyError> {
     let me = current_user_sid()?;
-    check_owned_by(
-        path,
-        &[SID_SYSTEM, SID_TRUSTED_INSTALLER, SID_ADMINISTRATORS, &me],
-        Some(&me),
-    )
+    check_owned_by(path, &[SID_SYSTEM, SID_TRUSTED_INSTALLER, SID_ADMINISTRATORS, &me], Some(&me))
 }
 
 /// Identity of a file: (volume serial number, file index), the counterpart of (device, inode).
@@ -788,11 +765,7 @@ pub fn program_files_directories() -> Vec<std::path::PathBuf> {
         SHGetKnownFolderPath,
     };
     let mut out: Vec<std::path::PathBuf> = Vec::new();
-    for id in [
-        &FOLDERID_ProgramFiles,
-        &FOLDERID_ProgramFilesX64,
-        &FOLDERID_ProgramFilesX86,
-    ] {
+    for id in [&FOLDERID_ProgramFiles, &FOLDERID_ProgramFilesX64, &FOLDERID_ProgramFilesX86] {
         let mut path: *mut u16 = null_mut();
         // SAFETY: a known folder id, no token, a valid out pointer.
         let hr = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut path) };

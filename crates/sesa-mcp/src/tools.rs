@@ -36,10 +36,7 @@ use crate::McpOptions;
 use sesa_client::valuefile::Trim;
 
 /// Built-in `[mcp]` exec timeouts, used until (or unless) the daemon reports the configured ones.
-const BUILTIN_LIMITS: ExecLimits = ExecLimits {
-    default_secs: 120,
-    max_secs: 900,
-};
+const BUILTIN_LIMITS: ExecLimits = ExecLimits { default_secs: 120, max_secs: 900 };
 const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. Tell the USER to run \
 `sesa pair --name <agent>` (and approve the pairing), then start the MCP server again with \
 `--agent <agent>` (or `--key-file <file>`, `--token-file <file>`, SESA_AGENT, SESA_TOKEN_FILE). Do not look for credentials yourself.";
@@ -71,19 +68,11 @@ pub struct ToolOut {
 
 impl ToolOut {
     fn ok(text: impl Into<String>, data: Value) -> Self {
-        Self {
-            text: text.into(),
-            data,
-            is_error: false,
-        }
+        Self { text: text.into(), data, is_error: false }
     }
     fn err(text: impl Into<String>) -> Self {
         let text = text.into();
-        Self {
-            data: json!({"status": "error", "message": text}),
-            text,
-            is_error: true,
-        }
+        Self { data: json!({"status": "error", "message": text}), text, is_error: true }
     }
     fn into_json(self) -> Value {
         json!({
@@ -730,10 +719,7 @@ struct CaptureArg {
 fn build_target(a: &SecretSpecArgs) -> Result<SecretTarget, String> {
     if let Some(e) = &a.existing {
         secret::parse_target_selector(&e.field).map_err(|e| e.to_string())?;
-        return Ok(SecretTarget::Existing {
-            item: e.item.clone(),
-            field: e.field.clone(),
-        });
+        return Ok(SecretTarget::Existing { item: e.item.clone(), field: e.field.clone() });
     }
     let name = a
         .name
@@ -755,20 +741,13 @@ fn build_target(a: &SecretSpecArgs) -> Result<SecretTarget, String> {
         uris: a
             .uris
             .iter()
-            .map(|u| UriSpec {
-                uri: u.uri.clone(),
-                match_type: u.match_type,
-            })
+            .map(|u| UriSpec { uri: u.uri.clone(), match_type: u.match_type })
             .collect(),
         notes: a.notes.clone(),
         fields: a
             .fields
             .iter()
-            .map(|f| CustomFieldSpec {
-                name: f.name.clone(),
-                value: f.value.clone(),
-                kind: f.kind,
-            })
+            .map(|f| CustomFieldSpec { name: f.name.clone(), value: f.value.clone(), kind: f.kind })
             .collect(),
         hints: PlacementHints {
             account: p.account,
@@ -872,21 +851,14 @@ impl State {
     /// Effective exec timeouts: the daemon's `[mcp]` values of the current connection, else the
     /// built-in ones.
     fn limits(&self) -> ExecLimits {
-        self.limits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unwrap_or(BUILTIN_LIMITS)
+        self.limits.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(BUILTIN_LIMITS)
     }
 
     /// The tool list for `tools/list`. The schema shows the exec timeouts of this machine; when
     /// no daemon connection exists yet one is tried (bounded, failures are ignored) so that the
     /// daemon's values are known, otherwise the built-in ones are shown.
     pub async fn tool_list(&self) -> Value {
-        let known = self
-            .limits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
+        let known = self.limits.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if !known {
             let _ = tokio::time::timeout(Duration::from_secs(3), self.client()).await;
         }
@@ -931,18 +903,14 @@ impl State {
 
     fn config_dir(&self) -> Result<PathBuf, ToolOut> {
         let p = self.paths()?;
-        Ok(p.config_file
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from))
+        Ok(p.config_file.parent().map_or_else(|| PathBuf::from("."), PathBuf::from))
     }
 
     /// Detects project, type and pairing; switches the working directory and drops the daemon
     /// connection when the project or the key changed.
     async fn identity(&self) -> Result<Identity, ToolOut> {
         self.wait_roots().await;
-        let anchor = self
-            .anchor
-            .get_or_init(|| project::anchor_of(std::process::id()));
+        let anchor = self.anchor.get_or_init(|| project::anchor_of(std::process::id()));
         let inputs = RootInputs {
             explicit: self
                 .opts
@@ -1032,10 +1000,7 @@ impl State {
                     Some(n) => format!("{UNPAIRED} {n}"),
                     None => UNPAIRED.to_owned(),
                 };
-                ToolOut::ok(
-                    text,
-                    json!({"status": "unpaired", "project": root, "hint": UNPAIRED}),
-                )
+                ToolOut::ok(text, json!({"status": "unpaired", "project": root, "hint": UNPAIRED}))
             }
             Identity::Paired { .. } => unreachable!(),
         }
@@ -1054,12 +1019,7 @@ impl State {
             Err(e) => return e,
         };
         let (root, agent_type, name, note) = match ident {
-            Identity::Paired {
-                root,
-                agent_type,
-                name,
-                ..
-            } => {
+            Identity::Paired { root, agent_type, name, .. } => {
                 return ToolOut::ok(
                     format!(
                         "This project is already paired with sesa as {name} (project {}). {DOC_HINT}",
@@ -1069,12 +1029,7 @@ impl State {
                 );
             }
             i @ Identity::NoProject(_) => return self.guidance(&i),
-            Identity::Unpaired {
-                root,
-                agent_type,
-                name,
-                note,
-            } => (root, agent_type, name, note),
+            Identity::Unpaired { root, agent_type, name, note } => (root, agent_type, name, note),
         };
         let paths = match self.paths() {
             Ok(p) => p,
@@ -1120,14 +1075,9 @@ impl State {
             }
             Err(e) => return client_err(e),
         };
-        let saved = key
-            .with_agent_id(agent_id)
-            .with_project(root.clone())
-            .save(&key_file);
+        let saved = key.with_agent_id(agent_id).with_project(root.clone()).save(&key_file);
         if let Err(e) = saved {
-            return ToolOut::err(format!(
-                "paired, but the key file could not be written: {e}"
-            ));
+            return ToolOut::err(format!("paired, but the key file could not be written: {e}"));
         }
         let pf = ProjectFile {
             name: name.clone(),
@@ -1175,11 +1125,7 @@ impl State {
         let Some(mut pf) = ProjectFile::load(&root) else {
             return;
         };
-        let item = if h.item_name.is_empty() {
-            &h.item
-        } else {
-            &h.item_name
-        };
+        let item = if h.item_name.is_empty() { &h.item } else { &h.item_name };
         pf.record_grant(
             grant_id,
             item,
@@ -1188,10 +1134,7 @@ impl State {
             chrono::Utc::now(),
         );
         if let Err(e) = pf.save(&root) {
-            tracing::warn!(
-                "cannot update {}: {e}",
-                ProjectFile::path(Path::new(&root)).display()
-            );
+            tracing::warn!("cannot update {}: {e}", ProjectFile::path(Path::new(&root)).display());
         }
     }
 
@@ -1227,10 +1170,7 @@ impl State {
         let rejected = matches!(
             &e,
             ClientError::Rejected { .. }
-                | ClientError::Server {
-                    code: ErrorCode::Unauthorized,
-                    ..
-                }
+                | ClientError::Server { code: ErrorCode::Unauthorized, .. }
         );
         if self.auto && rejected {
             let name = match self.auto().connected_as.clone() {
@@ -1274,8 +1214,7 @@ impl State {
         }
         let out = match name {
             "pair_project" => {
-                self.pair_project(serde_json::from_value(args).unwrap_or_default())
-                    .await
+                self.pair_project(serde_json::from_value(args).unwrap_or_default()).await
             }
             "list_access" => self.list_access().await,
             "list_items" => match serde_json::from_value::<ListItemsArgs>(args) {
@@ -1335,10 +1274,7 @@ impl State {
     pub(crate) fn shell(&self) -> Result<Shell, String> {
         let client = self.client.try_lock().ok();
         shell::accepted_shell(
-            client
-                .as_ref()
-                .and_then(|g| g.as_ref())
-                .and_then(Client::exec_shell_at_connect),
+            client.as_ref().and_then(|g| g.as_ref()).and_then(Client::exec_shell_at_connect),
         )
     }
 
@@ -1356,9 +1292,7 @@ impl State {
     /// Project root and working directory (same detection as the pairing).
     async fn file_scope(&self) -> Result<project::Detected, ToolOut> {
         self.wait_roots().await;
-        let anchor = self
-            .anchor
-            .get_or_init(|| project::anchor_of(std::process::id()));
+        let anchor = self.anchor.get_or_init(|| project::anchor_of(std::process::id()));
         let inputs = RootInputs {
             explicit: self
                 .opts
@@ -1389,10 +1323,7 @@ impl State {
         }
         let paths = self.paths()?;
         let src = if auto_key.is_some() {
-            sesa_client::CredSources {
-                key_file: auto_key,
-                ..Default::default()
-            }
+            sesa_client::CredSources { key_file: auto_key, ..Default::default() }
         } else {
             sesa_client::CredSources {
                 agent: self.opts.agent.clone(),
@@ -1419,10 +1350,8 @@ impl State {
 
     fn resolve_profile(&self, name: &str) -> Result<sesa_client::profile::Profile, ToolOut> {
         let paths = self.paths()?;
-        let dir: PathBuf = paths
-            .config_file
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+        let dir: PathBuf =
+            paths.config_file.parent().map_or_else(|| PathBuf::from("."), PathBuf::from);
         sesa_client::profile::load(&dir, name).map_err(|e| ToolOut::err(e.to_string()))
     }
 
@@ -1454,10 +1383,7 @@ impl State {
                 })
             })
             .collect();
-        let active = grants
-            .iter()
-            .filter(|g| g.status == GrantStatus::Active)
-            .count();
+        let active = grants.iter().filter(|g| g.status == GrantStatus::Active).count();
         ToolOut::ok(
             format!(
                 "{} grant(s), {active} active, {} recorded for this project. Use grant_id with run_with_secrets {{ grant, command }}. No values are shown.",
@@ -1683,9 +1609,7 @@ impl State {
         let mut binary = false;
         if let Some(f) = &att_file {
             value = Some(f.to_wire_value());
-            source = Some(SecretSource::File {
-                path: f.display_path.clone(),
-            });
+            source = Some(SecretSource::File { path: f.display_path.clone() });
             binary = true;
             from_file = Some(sesa_client::valuefile::FileValue {
                 value: sesa_client::SecretValue::new(String::new()),
@@ -1702,9 +1626,7 @@ impl State {
             match sesa_client::valuefile::read_project_file(&root, rel, trim) {
                 Ok(f) => {
                     value = Some(f.value.clone());
-                    source = Some(SecretSource::File {
-                        path: f.display_path.clone(),
-                    });
+                    source = Some(SecretSource::File { path: f.display_path.clone() });
                     from_file = Some(f);
                 }
                 Err(e) => return ToolOut::err(format!("value_file: {e}")),
@@ -1785,10 +1707,7 @@ impl State {
                 "give `grant`, `profile`, `item` + `mapping`, or `targets` (environment variable names) and a `hint` so that the user can pick the item",
             ));
         }
-        Ok(Target::Pick {
-            targets: wanted,
-            hint,
-        })
+        Ok(Target::Pick { targets: wanted, hint })
     }
 
     async fn request_access(&self, a: RequestArgs) -> ToolOut {
@@ -1829,11 +1748,7 @@ impl State {
             parts: Vec::new(),
             renders: Vec::new(),
         };
-        let r = if wait {
-            c.access_blocking(params).await
-        } else {
-            c.access(params).await
-        };
+        let r = if wait { c.access_blocking(params).await } else { c.access(params).await };
         match r {
             // The values in `Granted` are dropped here without ever being looked at.
             Ok(AccessOutcome::Granted {
@@ -1863,14 +1778,8 @@ impl State {
                 ToolOut::ok(
                     format!(
                         "Access granted (grant_id {grant_id}{}, output mode {output_mode}). Use run_with_secrets {{ grant: \"{grant_id}\", command }} to use it. {HANDLE_HINT}{}{}",
-                        item_name
-                            .as_deref()
-                            .map(|n| format!(", item \"{n}\""))
-                            .unwrap_or_default(),
-                        remember
-                            .as_deref()
-                            .map(|r| format!(" {r}"))
-                            .unwrap_or_default(),
+                        item_name.as_deref().map(|n| format!(", item \"{n}\"")).unwrap_or_default(),
+                        remember.as_deref().map(|r| format!(" {r}")).unwrap_or_default(),
                         stale.map(|n| format!(" {n}")).unwrap_or_default(),
                     ),
                     data,
@@ -1987,18 +1896,9 @@ impl State {
             reason: a.reason.clone(),
             wait,
         };
-        let r = if wait {
-            c.verify_blocking(params).await
-        } else {
-            c.verify(params).await
-        };
+        let r = if wait { c.verify_blocking(params).await } else { c.verify(params).await };
         match r {
-            Ok(VerifyOutcome::Verified {
-                result,
-                grant_id,
-                item_name,
-                secret_id,
-            }) => {
+            Ok(VerifyOutcome::Verified { result, grant_id, item_name, secret_id }) => {
                 let remember = remember_line(secret_id.as_deref(), grant_id, &a.reason);
                 ToolOut::ok(
                     format!(
@@ -2008,10 +1908,7 @@ impl State {
                             .as_deref()
                             .map(|n| format!(" (item \"{n}\")"))
                             .unwrap_or_default(),
-                        remember
-                            .as_deref()
-                            .map(|r| format!(" {r}"))
-                            .unwrap_or_default(),
+                        remember.as_deref().map(|r| format!(" {r}")).unwrap_or_default(),
                     ),
                     json!({
                         "status": "verified",
@@ -2120,9 +2017,7 @@ impl State {
             file_mapping: None,
             file_mode: None,
         };
-        let mut out = self
-            .run_inner(run, Some((target, Some(su_user.clone()))))
-            .await;
+        let mut out = self.run_inner(run, Some((target, Some(su_user.clone())))).await;
         if !out.is_error && out.data.is_object() {
             out.data["host"] = json!(a.host);
             out.data["su_user"] = json!(su_user);
@@ -2153,10 +2048,7 @@ impl State {
         spec.capture = true;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
-        let scope = LocalScope {
-            root: det.root,
-            workdir: det.workdir,
-        };
+        let scope = LocalScope { root: det.root, workdir: det.workdir };
         let req = CopyRequest {
             target: sesa_client::ssh_exec::SshTarget {
                 host: a.host.clone(),
@@ -2176,11 +2068,8 @@ impl State {
             Ok(out) => match out.result {
                 ExecResult::Ran(o) => {
                     let mut r = ran_result(&o);
-                    let verb = if direction == Direction::Upload {
-                        "uploaded"
-                    } else {
-                        "downloaded"
-                    };
+                    let verb =
+                        if direction == Direction::Upload { "uploaded" } else { "downloaded" };
                     r.data["direction"] = json!(a.direction.trim());
                     r.data["host"] = json!(a.host);
                     r.data["remote_path"] = json!(a.remote_path);
@@ -2288,10 +2177,7 @@ impl State {
             let Some(item) = secret_item(i.secret.as_deref(), i.item) else {
                 return ToolOut::err("each entry of `items` needs `item` or `secret`");
             };
-            targets.push(Target::Item {
-                item,
-                mapping: i.mapping,
-            });
+            targets.push(Target::Item { item, mapping: i.mapping });
         }
         let mut captures = Vec::new();
         for (n, c) in a.capture.iter().enumerate() {
@@ -2333,20 +2219,15 @@ impl State {
             let parts = targets
                 .into_iter()
                 .map(|t| match t {
-                    Target::Grant(g) => sesa_client::AccessPart {
-                        grant: Some(g),
-                        ..Default::default()
-                    },
-                    Target::Item { item, mapping } => sesa_client::AccessPart {
-                        item: Some(item),
-                        mapping,
-                        ..Default::default()
-                    },
-                    Target::Pick { targets, hint } => sesa_client::AccessPart {
-                        mapping: targets,
-                        hint,
-                        ..Default::default()
-                    },
+                    Target::Grant(g) => {
+                        sesa_client::AccessPart { grant: Some(g), ..Default::default() }
+                    }
+                    Target::Item { item, mapping } => {
+                        sesa_client::AccessPart { item: Some(item), mapping, ..Default::default() }
+                    }
+                    Target::Pick { targets, hint } => {
+                        sesa_client::AccessPart { mapping: targets, hint, ..Default::default() }
+                    }
                 })
                 .collect();
             ExecSpec::multi(parts, a.reason, command)
@@ -2396,9 +2277,8 @@ impl State {
         spec.capture_secrets = captures;
         spec.timeout = Some(Duration::from_secs(timeout_secs));
         spec.max_output = DEFAULT_MAX_OUTPUT;
-        let user_named = ssh
-            .as_ref()
-            .is_some_and(|(t, _)| t.user.is_some() || t.host.contains('@'));
+        let user_named =
+            ssh.as_ref().is_some_and(|(t, _)| t.user.is_some() || t.host.contains('@'));
         let res = match ssh {
             Some((t, None)) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
             Some((t, Some(su_user))) => {
@@ -2474,10 +2354,7 @@ fn resolve_timeout(
     if n > limits.max_secs {
         Ok((
             limits.max_secs,
-            Some(format!(
-                "timeout clamped to {} s by [mcp] max_exec_timeout",
-                limits.max_secs
-            )),
+            Some(format!("timeout clamped to {} s by [mcp] max_exec_timeout", limits.max_secs)),
         ))
     } else {
         Ok((n, None))
@@ -2491,16 +2368,10 @@ fn remember_line(
     reason: &str,
 ) -> Option<String> {
     let id = secret_id.filter(|s| !s.is_empty())?;
-    let why: String = reason
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(100)
-        .collect();
+    let why: String = reason.chars().filter(|c| !c.is_control()).take(100).collect();
     Some(format!(
         "remember: secret_id {id}{} for {}; pass the secret_id as `item` next time instead of searching again.",
-        grant_id
-            .map(|g| format!(" (grant_id {g})"))
-            .unwrap_or_default(),
+        grant_id.map(|g| format!(" (grant_id {g})")).unwrap_or_default(),
         why.trim()
     ))
 }
@@ -2511,9 +2382,7 @@ fn id_part(item: &str) -> Option<String> {
     let t = item.trim();
     let t = t.strip_prefix(secret::SECRET_REF_PREFIX).unwrap_or(t);
     let last = t.rsplit('/').next().unwrap_or(t);
-    last.parse::<sesa_core::ids::SecretId>()
-        .ok()
-        .map(|u| u.to_string())
+    last.parse::<sesa_core::ids::SecretId>().ok().map(|u| u.to_string())
 }
 
 /// The item reference a request names, if it is an id form.
@@ -2532,11 +2401,7 @@ fn stale_note(requested: Option<&str>, got: Option<&str>) -> Option<&'static str
 }
 
 fn join_mapping(a: &str, b: &str) -> String {
-    if a.trim().is_empty() {
-        b.to_owned()
-    } else {
-        format!("{a},{b}")
-    }
+    if a.trim().is_empty() { b.to_owned() } else { format!("{a},{b}") }
 }
 
 /// Mapping for a `secret` reference: the given variable name or `SECRET`.
@@ -2555,16 +2420,11 @@ fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
 }
 
 fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str) -> ToolOut {
-    let hint = if r.grant_id.is_some() {
-        SECRET_HINT
-    } else {
-        NO_GRANT_HINT
-    };
+    let hint = if r.grant_id.is_some() { SECRET_HINT } else { NO_GRANT_HINT };
     let mut text = format!(
         "Secret created: secret_id {}, grant_id {}, field {} of \"{}\", status {}, origin {}.",
         r.secret_id,
-        r.grant_id
-            .map_or_else(|| "none".to_owned(), |g| g.to_string()),
+        r.grant_id.map_or_else(|| "none".to_owned(), |g| g.to_string()),
         r.selector,
         r.item_name,
         status_name(r.status),
@@ -2601,22 +2461,13 @@ fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str)
 /// What a tool call names as the source of the secrets.
 enum Target {
     Grant(GrantId),
-    Item {
-        item: String,
-        mapping: String,
-    },
-    Pick {
-        targets: String,
-        hint: Option<String>,
-    },
+    Item { item: String, mapping: String },
+    Pick { targets: String, hint: Option<String> },
 }
 
 fn grant_rejected(code: GrantRejection, reason: &str) -> ToolOut {
     ToolOut {
-        text: format!(
-            "Grant rejected ({}): {reason}. {REJECT_HINT}",
-            code.as_str()
-        ),
+        text: format!("Grant rejected ({}): {reason}. {REJECT_HINT}", code.as_str()),
         data: json!({
             "status": "grant_rejected",
             "code": code.as_str(),
@@ -2653,12 +2504,8 @@ fn share_params(a: ShareArgs) -> Result<ShareParams, String> {
     if a.recipient_hint.trim().is_empty() {
         return Err("`recipient_hint` must not be empty (who gets the link?)".into());
     }
-    let fields: Vec<String> = a
-        .fields
-        .into_iter()
-        .map(|f| f.trim().to_owned())
-        .filter(|f| !f.is_empty())
-        .collect();
+    let fields: Vec<String> =
+        a.fields.into_iter().map(|f| f.trim().to_owned()).filter(|f| !f.is_empty()).collect();
     let attachment = a.attachment.filter(|n| !n.trim().is_empty());
     match (fields.is_empty(), attachment.is_some()) {
         (true, false) => return Err("give `fields` or `attachment`".into()),
@@ -2847,8 +2694,7 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             text.push_str(&format!(
                 "captured secret: secret_id {}, grant_id {}, status {}\n",
                 c.secret_id,
-                c.grant_id
-                    .map_or_else(|| "none".to_owned(), |g| g.to_string()),
+                c.grant_id.map_or_else(|| "none".to_owned(), |g| g.to_string()),
                 status_name(c.status)
             ));
         }
@@ -2866,22 +2712,14 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     if o.grants.len() > 1 {
         text.push_str(&format!(
             "grant_ids: {}. {HANDLE_HINT}",
-            o.grants
-                .iter()
-                .map(|g| g.grant_id.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
+            o.grants.iter().map(|g| g.grant_id.to_string()).collect::<Vec<_>>().join(", ")
         ));
     } else if injected {
         text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
     } else {
         text.push_str("No secret was injected (capture-only run).");
     }
-    ToolOut {
-        text,
-        data,
-        is_error: o.timed_out || o.capture_error.is_some(),
-    }
+    ToolOut { text, data, is_error: o.timed_out || o.capture_error.is_some() }
 }
 
 fn client_err(e: ClientError) -> ToolOut {
@@ -2890,23 +2728,15 @@ fn client_err(e: ClientError) -> ToolOut {
             "Cannot reach the sesa daemon (sesad). Tell the user to start it; do not look for other sources of the secret.",
         ),
         ClientError::Rejected { .. }
-        | ClientError::Server {
-            code: ErrorCode::Unauthorized,
-            ..
-        } => ToolOut::err(format!(
+        | ClientError::Server { code: ErrorCode::Unauthorized, .. } => ToolOut::err(format!(
             "sesa rejected the token ({e}). Tell the USER to run `sesa pair --name <agent>`."
         )),
-        ClientError::Server {
-            code: ErrorCode::Locked,
-            message,
-        } if message.contains(sesa_client::SESSION_EXPIRED_MARK) => ToolOut::err(format!(
-            "{}. Tell the user and wait.",
-            message.trim_end_matches('.')
-        )),
-        ClientError::Server {
-            code: ErrorCode::Locked,
-            ..
-        } => ToolOut::err(
+        ClientError::Server { code: ErrorCode::Locked, message }
+            if message.contains(sesa_client::SESSION_EXPIRED_MARK) =>
+        {
+            ToolOut::err(format!("{}. Tell the user and wait.", message.trim_end_matches('.')))
+        }
+        ClientError::Server { code: ErrorCode::Locked, .. } => ToolOut::err(
             "The vault is locked. Tell the user to unlock it (`sesa login <account>`) and wait.",
         ),
         _ => ToolOut::err(e.to_string()),
@@ -2946,10 +2776,7 @@ mod tests {
     fn expired_session_is_not_reported_as_locked() {
         let out = client_err(ClientError::Server {
             code: ErrorCode::Locked,
-            message: format!(
-                "the session of account a {}",
-                sesa_client::SESSION_EXPIRED_MARK
-            ),
+            message: format!("the session of account a {}", sesa_client::SESSION_EXPIRED_MARK),
         });
         assert!(out.is_error && out.text.contains(sesa_client::SESSION_EXPIRED_MARK));
         assert!(!out.text.contains("vault is locked"));
@@ -2958,40 +2785,22 @@ mod tests {
     #[test]
     fn share_schema_requires_the_essentials() {
         let defs = tool_definitions();
-        let t = defs
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "share_via_send")
-            .unwrap();
+        let t = defs.as_array().unwrap().iter().find(|t| t["name"] == "share_via_send").unwrap();
         let req = t["inputSchema"]["required"].as_array().unwrap();
         for k in ["item", "recipient_hint", "reason"] {
             assert!(req.iter().any(|r| r == k), "{k}");
         }
         let d = t["description"].as_str().unwrap();
-        for w in [
-            "THIRD PARTY",
-            "ANYONE with the URL",
-            "human approval",
-            "public channels",
-        ] {
+        for w in ["THIRD PARTY", "ANYONE with the URL", "human approval", "public channels"] {
             assert!(d.contains(w), "{w}");
         }
-        assert_eq!(
-            t["inputSchema"]["properties"]["deliver"]["enum"],
-            json!(["agent", "approver"])
-        );
+        assert_eq!(t["inputSchema"]["properties"]["deliver"]["enum"], json!(["agent", "approver"]));
     }
 
     #[test]
     fn list_hosts_is_a_read_only_tool_without_secrets() {
         let defs = tool_definitions();
-        let t = defs
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "list_hosts")
-            .unwrap();
+        let t = defs.as_array().unwrap().iter().find(|t| t["name"] == "list_hosts").unwrap();
         assert_eq!(t["annotations"]["readOnlyHint"], json!(true));
         assert!(t["inputSchema"]["properties"]["query"].is_object());
         assert!(t["inputSchema"]["required"].is_null());
@@ -3004,21 +2813,9 @@ mod tests {
     #[test]
     fn ssh_copy_is_a_tool_with_local_and_remote_paths_and_no_ssh_options() {
         let defs = tool_definitions();
-        let t = defs
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "ssh_copy")
-            .unwrap();
+        let t = defs.as_array().unwrap().iter().find(|t| t["name"] == "ssh_copy").unwrap();
         let props = t["inputSchema"]["properties"].as_object().unwrap();
-        for k in [
-            "host",
-            "direction",
-            "local_path",
-            "remote_path",
-            "recursive",
-            "reason",
-        ] {
+        for k in ["host", "direction", "local_path", "remote_path", "recursive", "reason"] {
             assert!(props.contains_key(k), "{k}");
         }
         assert!(!props.contains_key("options") && !props.contains_key("command"));
@@ -3040,33 +2837,19 @@ mod tests {
             .is_err()
         );
         // ssh_exec accepts `files`
-        let e = defs
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "ssh_exec")
-            .unwrap();
+        let e = defs.as_array().unwrap().iter().find(|t| t["name"] == "ssh_exec").unwrap();
         assert!(e["inputSchema"]["properties"]["files"].is_object());
     }
 
-    const L: ExecLimits = ExecLimits {
-        default_secs: 120,
-        max_secs: 900,
-    };
+    const L: ExecLimits = ExecLimits { default_secs: 120, max_secs: 900 };
 
     #[test]
     fn timeout_default_when_absent() {
         assert_eq!(resolve_timeout(None, L), Ok((120, None)));
-        let l = ExecLimits {
-            default_secs: 30,
-            max_secs: 60,
-        };
+        let l = ExecLimits { default_secs: 30, max_secs: 60 };
         assert_eq!(resolve_timeout(None, l), Ok((30, None)));
         // a default above the maximum can never be used
-        let l = ExecLimits {
-            default_secs: 600,
-            max_secs: 60,
-        };
+        let l = ExecLimits { default_secs: 600, max_secs: 60 };
         assert_eq!(resolve_timeout(None, l), Ok((60, None)));
     }
 
@@ -3076,14 +2859,8 @@ mod tests {
         assert_eq!(resolve_timeout(Some(900), L), Ok((900, None)));
         let (n, note) = resolve_timeout(Some(100_000), L).unwrap();
         assert_eq!(n, 900);
-        assert_eq!(
-            note.as_deref(),
-            Some("timeout clamped to 900 s by [mcp] max_exec_timeout")
-        );
-        let l = ExecLimits {
-            default_secs: 120,
-            max_secs: 3600,
-        };
+        assert_eq!(note.as_deref(), Some("timeout clamped to 900 s by [mcp] max_exec_timeout"));
+        let l = ExecLimits { default_secs: 120, max_secs: 3600 };
         assert_eq!(resolve_timeout(Some(3600), l), Ok((3600, None)));
         assert_eq!(resolve_timeout(Some(3601), l).unwrap().0, 3600);
     }
@@ -3109,10 +2886,7 @@ mod tests {
         let t = timeout(tool_definitions());
         assert_eq!(t["maximum"], 900);
         assert!(t["description"].as_str().unwrap().contains("max 900"));
-        let t = timeout(tool_definitions_with(ExecLimits {
-            default_secs: 300,
-            max_secs: 7200,
-        }));
+        let t = timeout(tool_definitions_with(ExecLimits { default_secs: 300, max_secs: 7200 }));
         assert_eq!(t["maximum"], 7200);
         assert_eq!(t["minimum"], 1);
         let d = t["description"].as_str().unwrap();
@@ -3150,11 +2924,7 @@ mod tests {
             expires_at: chrono::Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap(),
             max_access_count: 1,
             password_protected: pw,
-            deliver: if url.is_some() {
-                SendDeliver::Agent
-            } else {
-                SendDeliver::Approver
-            },
+            deliver: if url.is_some() { SendDeliver::Agent } else { SendDeliver::Approver },
         })
     }
 
@@ -3163,10 +2933,7 @@ mod tests {
         let o = shared(None, true);
         assert!(!o.is_error);
         assert!(o.text.contains("send-1"));
-        assert!(
-            o.text
-                .contains("password: protected (the approver has the password)")
-        );
+        assert!(o.text.contains("password: protected (the approver has the password)"));
         assert!(o.text.contains("approver received the link"));
         assert!(!o.text.contains("URL:"));
         assert!(o.data.get("url").is_none());
@@ -3178,9 +2945,7 @@ mod tests {
         assert!(o.text.contains("https://vault.example/#/send/abc/key"));
         assert!(o.text.contains("deliverable for the recipient"));
         assert!(o.text.contains("password: none"));
-        let d = share_result(ShareOutcome::Denied {
-            reason: "disabled".into(),
-        });
+        let d = share_result(ShareOutcome::Denied { reason: "disabled".into() });
         assert!(d.is_error);
         assert!(d.text.contains("disabled"));
     }
@@ -3194,20 +2959,14 @@ mod windows_note_tests {
     fn the_windows_notes_name_the_shell_and_disable_no_tool() {
         let shell = sesa_client::shell::default_shell();
         let note = windows_shell_note(&shell);
-        assert!(
-            note.starts_with("command strings of run_with_secrets "),
-            "{note}"
-        );
+        assert!(note.starts_with("command strings of run_with_secrets "), "{note}");
         let mut tools = json!([
             {"name": "run_with_secrets", "description": "Run `sh -c <command>`."},
             {"name": "ssh_exec", "description": "ssh."},
         ]);
         adjust_for_windows(&mut tools, &shell);
         let d = tools[0]["description"].as_str().unwrap();
-        assert!(
-            d.starts_with("WINDOWS: ") && d.ends_with("Run the command."),
-            "{d}"
-        );
+        assert!(d.starts_with("WINDOWS: ") && d.ends_with("Run the command."), "{d}");
         assert_eq!(tools[1]["description"], "ssh.");
     }
 }

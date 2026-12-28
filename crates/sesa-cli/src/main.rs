@@ -19,17 +19,11 @@ fn main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     // `sesa-askpass` is `sesa` under another file name: OpenSSH runs it as `$SSH_ASKPASS` for
     // the password logins of `ssh_exec` (ADR 0038, X3).
-    if args
-        .first()
-        .is_some_and(|a| sesa_client::askpass::is_helper_name(a))
-    {
+    if args.first().is_some_and(|a| sesa_client::askpass::is_helper_name(a)) {
         if let Some(code) = sesa_client::askpass::env_wrapper(&args[1..]) {
             return ExitCode::from(u8::try_from(code).unwrap_or(1));
         }
-        let prompt = args
-            .get(1)
-            .map(|a| a.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let prompt = args.get(1).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
         return ExitCode::from(u8::try_from(sesa_client::askpass::run(&prompt)).unwrap_or(1));
     }
     if let Some(kind) = args.first().and_then(|a| cmd::credhelper::argv0_kind(a)) {
@@ -37,10 +31,7 @@ fn main() -> ExitCode {
     }
     let cli = cli::Cli::parse_ordered();
     let json = cli.json;
-    let rt = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("sesa: cannot start runtime: {e}");
@@ -55,10 +46,7 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
             if json {
-                eprintln!(
-                    "{}",
-                    serde_json::json!({"error": e.msg, "exit_code": e.code})
-                );
+                eprintln!("{}", serde_json::json!({"error": e.msg, "exit_code": e.code}));
             } else {
                 eprintln!("sesa: {}", e.msg);
                 if let Some(h) = &e.hint {

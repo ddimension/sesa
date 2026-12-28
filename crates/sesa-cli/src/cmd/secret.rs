@@ -36,15 +36,9 @@ pub fn parse_uri(s: &str) -> Res<UriSpec> {
     if let Some((u, m)) = s.rsplit_once('=')
         && let Some(mt) = parse_match(m)
     {
-        return Ok(UriSpec {
-            uri: u.to_owned(),
-            match_type: Some(mt),
-        });
+        return Ok(UriSpec { uri: u.to_owned(), match_type: Some(mt) });
     }
-    Ok(UriSpec {
-        uri: s.to_owned(),
-        match_type: None,
-    })
+    Ok(UriSpec { uri: s.to_owned(), match_type: None })
 }
 
 fn parse_match(m: &str) -> Option<UriMatch> {
@@ -114,12 +108,8 @@ pub fn gen_spec(a: &SecretNewArgs) -> Res<GenSpec> {
             capitalize: a.capitalize,
             include_number: a.include_number,
         },
-        GenKind::Hex => GenSpec::Hex {
-            bytes: a.bytes.unwrap_or(32),
-        },
-        GenKind::Base64 => GenSpec::Base64 {
-            bytes: a.bytes.unwrap_or(32),
-        },
+        GenKind::Hex => GenSpec::Hex { bytes: a.bytes.unwrap_or(32) },
+        GenKind::Base64 => GenSpec::Base64 { bytes: a.bytes.unwrap_or(32) },
         GenKind::Uuid => GenSpec::Uuid,
     };
     g.validate().map_err(|e| CliError::err(e.to_string()))?;
@@ -139,34 +129,20 @@ pub fn target(a: &SecretNewArgs) -> Res<SecretTarget> {
                 "--existing needs --target-field (password, totp, field:NAME, ...)",
             ));
         }
-        return Ok(SecretTarget::Existing {
-            item: item.clone(),
-            field: target_field,
-        });
+        return Ok(SecretTarget::Existing { item: item.clone(), field: target_field });
     }
-    let name = a
-        .name
-        .clone()
-        .ok_or_else(|| CliError::err("--name or --existing is required"))?;
+    let name = a.name.clone().ok_or_else(|| CliError::err("--name or --existing is required"))?;
     let mut fields = Vec::new();
     for f in &a.field {
         let (name, value) = parse_kv(f, "--field")?;
-        fields.push(CustomFieldSpec {
-            name,
-            value,
-            kind: CustomFieldKind::Text,
-        });
+        fields.push(CustomFieldSpec { name, value, kind: CustomFieldKind::Text });
     }
     for f in &a.bool_field {
         let (name, value) = parse_kv(f, "--bool")?;
         if !matches!(value.as_str(), "true" | "false") {
             return Err(CliError::err("--bool needs NAME=true or NAME=false"));
         }
-        fields.push(CustomFieldSpec {
-            name,
-            value,
-            kind: CustomFieldKind::Boolean,
-        });
+        fields.push(CustomFieldSpec { name, value, kind: CustomFieldKind::Boolean });
     }
     let item = NewItemSpec {
         name,
@@ -186,10 +162,7 @@ pub fn target(a: &SecretNewArgs) -> Res<SecretTarget> {
         },
     };
     item.validate().map_err(|e| CliError::err(e.to_string()))?;
-    Ok(SecretTarget::New {
-        item,
-        field: target_field,
-    })
+    Ok(SecretTarget::New { item, field: target_field })
 }
 
 /// `--attach NAME=PATH` as `(file name, path)`.
@@ -202,10 +175,7 @@ pub fn attach_spec(a: &SecretNewArgs) -> Res<Option<(String, std::path::PathBuf)
         .filter(|(n, p)| !n.trim().is_empty() && !p.trim().is_empty())
         .ok_or_else(|| CliError::err("--attach needs NAME=PATH"))?;
     secret::validate_attachment_name(name.trim()).map_err(|e| CliError::err(e.to_string()))?;
-    Ok(Some((
-        name.trim().to_owned(),
-        std::path::PathBuf::from(path.trim()),
-    )))
+    Ok(Some((name.trim().to_owned(), std::path::PathBuf::from(path.trim()))))
 }
 
 /// Whether the process arguments contain `flag` (clap gives no "was given" for defaults).
@@ -224,9 +194,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     let (generate, value) = if let Some((_, path)) = &attach {
         let f = valuefile::read_any_bytes(path, sesa_core::config::MAX_ATTACHMENT_BYTES_CAP)
             .map_err(|e| CliError::err(format!("--attach {}: {e}", path.display())))?;
-        source = Some(SecretSource::File {
-            path: f.display_path.clone(),
-        });
+        source = Some(SecretSource::File { path: f.display_path.clone() });
         binary = true;
         let v = f.to_wire_value();
         from_file = Some(valuefile::FileValue {
@@ -253,9 +221,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     } else if let Some(path) = &a.value_file {
         let f = valuefile::read_any_file(path, trim)
             .map_err(|e| CliError::err(format!("--value-file {}: {e}", path.display())))?;
-        source = Some(SecretSource::File {
-            path: f.display_path.clone(),
-        });
+        source = Some(SecretSource::File { path: f.display_path.clone() });
         let v = f.value.clone();
         from_file = Some(f);
         (None, Some(v))
@@ -308,11 +274,7 @@ async fn new(ctx: &Ctx, a: SecretNewArgs) -> Res<u8> {
     eprintln!(
         "use it with: sesa run --secret {} --map ENV_NAME -- COMMAND   (the value is never printed{})",
         r.secret_id,
-        if r.grant_id.is_none() {
-            "; it needs an approval"
-        } else {
-            ""
-        }
+        if r.grant_id.is_none() { "; it needs an approval" } else { "" }
     );
     Ok(EXIT_OK)
 }
@@ -368,14 +330,8 @@ mod tests {
     fn uri_match_suffix() {
         assert_eq!(parse_uri("https://a/b?x=1").unwrap().match_type, None);
         let u = parse_uri("https://a/b=host").unwrap();
-        assert_eq!(
-            (u.uri.as_str(), u.match_type),
-            ("https://a/b", Some(UriMatch::Host))
-        );
-        assert_eq!(
-            parse_uri("x=starts-with").unwrap().match_type,
-            Some(UriMatch::StartsWith)
-        );
+        assert_eq!((u.uri.as_str(), u.match_type), ("https://a/b", Some(UriMatch::Host)));
+        assert_eq!(parse_uri("x=starts-with").unwrap().match_type, Some(UriMatch::StartsWith));
     }
 
     #[test]
@@ -398,9 +354,7 @@ mod tests {
             "--purpose",
             "switch admin",
         ]);
-        let SecretTarget::New { item, field } = target(&a).unwrap() else {
-            panic!()
-        };
+        let SecretTarget::New { item, field } = target(&a).unwrap() else { panic!() };
         assert_eq!(field, "password");
         assert_eq!(item.fields.len(), 2);
         assert_eq!(item.hints.org.as_deref(), Some("Ops"));
@@ -451,24 +405,14 @@ mod tests {
         ]);
         assert!(matches!(
             gen_spec(&a).unwrap(),
-            GenSpec::Passphrase {
-                words: 6,
-                capitalize: true,
-                include_number: true,
-                ..
-            }
+            GenSpec::Passphrase { words: 6, capitalize: true, include_number: true, .. }
         ));
         let a = parse(&["--name", "x", "--gen", "hex", "--bytes", "16"]);
         assert_eq!(gen_spec(&a).unwrap(), GenSpec::Hex { bytes: 16 });
         let a = parse(&["--name", "x", "--length", "7"]);
         assert!(gen_spec(&a).is_err());
         let a = parse(&["--name", "x", "--gen", "password:alnum", "--length", "12"]);
-        let GenSpec::Password {
-            symbols, length, ..
-        } = gen_spec(&a).unwrap()
-        else {
-            panic!()
-        };
+        let GenSpec::Password { symbols, length, .. } = gen_spec(&a).unwrap() else { panic!() };
         assert_eq!((symbols, length), (SymbolSet::None, 12));
         let a = parse(&["--name", "x", "--symbols", "custom:#~"]);
         assert!(matches!(

@@ -42,10 +42,7 @@ fn one() -> u32 {
 
 impl Default for Store {
     fn default() -> Self {
-        Self {
-            version: 1,
-            remotes: Vec::new(),
-        }
+        Self { version: 1, remotes: Vec::new() }
     }
 }
 
@@ -126,10 +123,7 @@ mod tests {
         assert!(l.remove("a").is_some());
         assert!(l.remove("a").is_none());
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(path(d.path()))
-            .unwrap()
-            .permissions()
-            .mode();
+        let mode = std::fs::metadata(path(d.path())).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0);
     }
 

@@ -48,9 +48,7 @@ impl std::fmt::Debug for FileValue {
 
 fn read_limited(path: &Path, trim: Trim) -> Result<SecretValue, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
-    let meta = f
-        .metadata()
-        .map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
+    let meta = f.metadata().map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
     if !meta.is_file() {
         return Err("not a regular file".into());
     }
@@ -67,9 +65,7 @@ fn read_limited(path: &Path, trim: Trim) -> Result<SecretValue, String> {
         }
     }
     if text.len() > MAX_SECRET_VALUE_BYTES {
-        return Err(format!(
-            "the file is too large (limit {MAX_SECRET_VALUE_BYTES} bytes)"
-        ));
+        return Err(format!("the file is too large (limit {MAX_SECRET_VALUE_BYTES} bytes)"));
     }
     if text.is_empty() {
         return Err("the file is empty".into());
@@ -90,9 +86,7 @@ fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String
         return Err("`value_file` is empty".into());
     }
     if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+        || rel_path.components().any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
     {
         return Err("`value_file` must be a path relative to the project root without `..`".into());
     }
@@ -120,24 +114,15 @@ fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String
 pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue, String> {
     let (lexical, canon, canon_root) = confine(root, rel)?;
     let value = read_limited(&canon, trim)?;
-    let display_path = lexical
-        .strip_prefix(&canon_root)
-        .map_or_else(|_| rel.to_owned(), relative_display);
-    Ok(FileValue {
-        value,
-        display_path,
-        source: lexical,
-    })
+    let display_path =
+        lexical.strip_prefix(&canon_root).map_or_else(|_| rel.to_owned(), relative_display);
+    Ok(FileValue { value, display_path, source: lexical })
 }
 
 /// A path inside the project as it is shown (forward slashes on every platform).
 fn relative_display(p: &std::path::Path) -> String {
     let s = p.display().to_string();
-    if cfg!(windows) {
-        s.replace('\\', "/")
-    } else {
-        s
-    }
+    if cfg!(windows) { s.replace('\\', "/") } else { s }
 }
 
 /// A binary file read for an attachment.
@@ -166,9 +151,7 @@ impl FileBytes {
 
 fn read_bytes_limited(path: &Path, max: u64) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
-    let meta = f
-        .metadata()
-        .map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
+    let meta = f.metadata().map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
     if !meta.is_file() {
         return Err("not a regular file".into());
     }
@@ -194,34 +177,21 @@ fn read_bytes_limited(path: &Path, max: u64) -> Result<zeroize::Zeroizing<Vec<u8
 pub fn read_project_bytes(root: &Path, rel: &str, max: u64) -> Result<FileBytes, String> {
     let (lexical, canon, canon_root) = confine(root, rel)?;
     let bytes = read_bytes_limited(&canon, max)?;
-    let display_path = lexical
-        .strip_prefix(&canon_root)
-        .map_or_else(|_| rel.to_owned(), relative_display);
-    Ok(FileBytes {
-        bytes,
-        display_path,
-        source: lexical,
-    })
+    let display_path =
+        lexical.strip_prefix(&canon_root).map_or_else(|_| rel.to_owned(), relative_display);
+    Ok(FileBytes { bytes, display_path, source: lexical })
 }
 
 /// Reads any file the user can read as an attachment (CLI).
 pub fn read_any_bytes(path: &Path, max: u64) -> Result<FileBytes, String> {
     let bytes = read_bytes_limited(path, max)?;
-    Ok(FileBytes {
-        bytes,
-        display_path: path.display().to_string(),
-        source: path.to_owned(),
-    })
+    Ok(FileBytes { bytes, display_path: path.display().to_string(), source: path.to_owned() })
 }
 
 /// Reads any file the user can read (CLI).
 pub fn read_any_file(path: &Path, trim: Trim) -> Result<FileValue, String> {
     let value = read_limited(path, trim)?;
-    Ok(FileValue {
-        value,
-        display_path: path.display().to_string(),
-        source: path.to_owned(),
-    })
+    Ok(FileValue { value, display_path: path.display().to_string(), source: path.to_owned() })
 }
 
 #[cfg(test)]
@@ -263,10 +233,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, d.join("p/dirlink")).unwrap();
         let root = d.join("p");
         for bad in ["../x", "/etc/passwd", "link", "dirlink/x", "", "a/../../x"] {
-            assert!(
-                read_project_file(&root, bad, Trim::Newline).is_err(),
-                "{bad}"
-            );
+            assert!(read_project_file(&root, bad, Trim::Newline).is_err(), "{bad}");
         }
         std::fs::create_dir_all(root.join("sub")).unwrap();
         assert!(read_project_file(&root, "sub", Trim::Newline).is_err());

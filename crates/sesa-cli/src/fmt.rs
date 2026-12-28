@@ -16,13 +16,11 @@ pub fn table(rows: &[Vec<String>]) -> String {
         let line: Vec<String> = r
             .iter()
             .enumerate()
-            .map(|(i, c)| {
-                if i + 1 == r.len() {
-                    c.clone()
-                } else {
-                    format!("{c:<w$}", w = widths[i])
-                }
-            })
+            .map(
+                |(i, c)| {
+                    if i + 1 == r.len() { c.clone() } else { format!("{c:<w$}", w = widths[i]) }
+                },
+            )
             .collect();
         out.push_str(line.join("  ").trim_end());
         out.push('\n');
@@ -49,10 +47,7 @@ pub fn ts_opt(t: Option<DateTime<Utc>>) -> String {
 
 /// POSIX single-quote quoting.
 pub fn sh_quote(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c))
-    {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c)) {
         return s.to_owned();
     }
     format!("'{}'", s.replace('\'', "'\\''"))
@@ -91,9 +86,7 @@ pub fn secs_label(secs: u64) -> String {
 /// Replaces control characters (terminal escape injection through daemon- or agent-supplied
 /// strings). Same behavior as the helpers in `approve.rs` and `hosts.rs`.
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 #[cfg(test)]

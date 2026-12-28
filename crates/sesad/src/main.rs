@@ -85,18 +85,11 @@ fn init_logging(log_file: Option<std::fs::File>) {
         .ok()
         .and_then(|s| s.parse::<tracing::Level>().ok())
         .unwrap_or(tracing::Level::INFO);
-    let builder = tracing_subscriber::fmt()
-        .with_max_level(level)
-        .with_target(false);
+    let builder = tracing_subscriber::fmt().with_max_level(level).with_target(false);
     match log_file {
-        Some(f) => builder
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(f))
-            .init(),
+        Some(f) => builder.with_ansi(false).with_writer(std::sync::Mutex::new(f)).init(),
         // The log usually goes to `sesad.log` (autostart): no escape codes there.
-        None => builder
-            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
-            .init(),
+        None => builder.with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout())).init(),
     }
 }
 
@@ -112,20 +105,13 @@ fn leave_console(cli: &Cli) -> Option<std::fs::File> {
     unsafe {
         windows_sys::Win32::System::Console::FreeConsole()
     };
-    let dir = cli
-        .state_dir
-        .clone()
-        .or_else(|| Dirs::from_env().ok().map(|d| d.state_dir))?;
+    let dir = cli.state_dir.clone().or_else(|| Dirs::from_env().ok().map(|d| d.state_dir))?;
     sesa_platform::fs::create_private_dir_all(&dir).ok()?;
     let log = dir.join("sesad.log");
     if std::fs::metadata(&log).is_ok_and(|m| m.len() > 10 * 1024 * 1024) {
         let _ = std::fs::rename(&log, dir.join("sesad.log.1"));
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)
-        .ok()
+    std::fs::OpenOptions::new().create(true).append(true).open(log).ok()
 }
 
 #[cfg(not(windows))]
@@ -202,10 +188,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         );
     }
     let dirs = Dirs::from_env().map_err(|e| e.to_string())?;
-    let config_file = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| dirs.config_file.clone());
+    let config_file = cli.config.clone().unwrap_or_else(|| dirs.config_file.clone());
     let config = if config_file.exists() {
         Config::load(&config_file).map_err(|e| e.to_string())?
     } else if cli.mock {
@@ -223,16 +206,13 @@ async fn run(cli: Cli) -> Result<(), String> {
     };
     if cli.relay && (cli.hub || config.is_hub()) {
         return Err(
-            "a host is either a relay or a hub, not both (--relay with --hub / [hub])".into(),
+            "a host is either a relay or a hub, not both (--relay with --hub / [hub])".into()
         );
     }
     if cli.relay {
         return run_relay(&cli, &config, &dirs, &config_file).await;
     }
-    let state_dir = cli
-        .state_dir
-        .clone()
-        .unwrap_or_else(|| config.state_dir(&dirs));
+    let state_dir = cli.state_dir.clone().unwrap_or_else(|| config.state_dir(&dirs));
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(&dirs));
     let factory = factory(cli.mock, &config)?;
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory);
@@ -331,14 +311,9 @@ async fn run_relay(
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(dirs));
     let upstream_explicit =
         cli.upstream.is_some() || config.relay.as_ref().is_some_and(|r| r.upstream.is_some());
-    let upstream = cli
-        .upstream
-        .clone()
-        .unwrap_or_else(|| config.relay_upstream(&socket));
-    let config_dir = config_file
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .to_path_buf();
+    let upstream = cli.upstream.clone().unwrap_or_else(|| config.relay_upstream(&socket));
+    let config_dir =
+        config_file.parent().unwrap_or_else(|| std::path::Path::new(".")).to_path_buf();
     let host_override = config.relay.as_ref().and_then(|r| r.host.as_deref());
     let (host, user, machine_id) = sesa_ipc::proto::relay::local_identity(host_override);
     let mut opts = sesad::relay::RelayOptions::new(
@@ -368,9 +343,7 @@ async fn run_relay(
             opts.config_dir = dir.to_path_buf();
         }
     }
-    let relay = sesad::relay::Relay::start(opts)
-        .await
-        .map_err(|e| e.to_string())?;
+    let relay = sesad::relay::Relay::start(opts).await.map_err(|e| e.to_string())?;
     tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), ssh_agent = ?relay.ssh_socket_path(), vault_api = ?relay.vault_socket_path(), jobs = ?relay.jobs_socket_paths(), "sesad relay started");
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
