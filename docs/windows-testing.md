@@ -217,7 +217,7 @@ Covered by the items above, check each explicitly after a fresh logon: hub and r
 ### P3.1 MSI
 
 1. Download through a browser and run: SmartScreen "Windows protected your PC" (More info, Run anyway), UAC with unknown publisher; `Get-FileHash` matches `SHA256SUMS`.
-2. After install: programs in `%ProgramFiles%\sesa` including `remote\linux-x86_64-musl`; `sesa --version` in a new terminal (PATH); Start menu (and desktop) shortcut starts the GUI; the task `\sesa\sesad-<SID>` belongs to the **installing user** (also check when installing from a standard account with administrator credentials in UAC: note whose task it is); `sesad` starts at the next logon, hidden.
+2. After install: programs in `%ProgramFiles%\sesa` including `remote\linux-x86_64-musl`; `sesa --version` in a new terminal (PATH); Start menu (and desktop) shortcut starts the GUI; the task `\sesa\sesad-<SID>` belongs to the **installing user** (also check when installing from a standard account with administrator credentials in UAC: note whose task it is); `sesad` starts at the next logon, hidden. Then as a second standard user: no task before; start the GUI once, the task `\sesa\sesad-<that SID>` exists and `%LOCALAPPDATA%\sesa\logon-task` is written; `sesad` starts at that user's next logon; after `sesa daemon uninstall` another GUI start does not recreate it.
 3. Upgrade with a newer MSI while GUI, daemon and an MCP server run; try the older one afterwards.
 4. Uninstall with everything running.
 

@@ -138,14 +138,28 @@ fn leave_console(cli: &Cli) -> Option<std::fs::File> {
 #[cfg(windows)]
 fn autostart(cli: &Cli) -> Result<(), String> {
     if cli.remove_autostart {
+        // first: a removal that was asked for is never undone by the GUI
+        record_logon_task();
         sesad::autostart::remove().map_err(|e| e.to_string())?;
         println!("the logon task of sesad is removed");
         return Ok(());
     }
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let name = sesad::autostart::install(&exe).map_err(|e| e.to_string())?;
+    record_logon_task();
     println!("sesad starts at logon (scheduled task {name})");
     Ok(())
+}
+
+/// Marks that this user's logon task was handled, so the GUI does not set it up (again).
+#[cfg(windows)]
+fn record_logon_task() {
+    let res = sesa_platform::dirs::standard_dirs()
+        .ok_or_else(|| std::io::Error::other("no home directory"))
+        .and_then(|d| sesa_platform::user::record_logon_task(&d.state_dir));
+    if let Err(e) = res {
+        eprintln!("sesad: cannot record the logon task choice: {e}");
+    }
 }
 
 #[cfg(not(windows))]

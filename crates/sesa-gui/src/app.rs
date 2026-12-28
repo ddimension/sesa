@@ -475,6 +475,19 @@ pub fn run(background: bool) {
                 if let Err(e) = sesa_client::daemon::ensure_running(&starter.paths).await {
                     log(&format!("cannot start sesad automatically: {e}"));
                 }
+                // Windows: a user other than the installing one has no logon task yet. Not
+                // awaited: the task scheduler must not delay the connection.
+                #[cfg(windows)]
+                {
+                    let autostart = starter.paths.autostart;
+                    tauri::async_runtime::spawn_blocking(move || {
+                        match sesa_client::logon_task::set_up_once(autostart) {
+                            Ok(true) => log("sesad now starts at logon (scheduled task set up)"),
+                            Ok(false) => {}
+                            Err(e) => log(&format!("cannot set up the logon task of sesad: {e}")),
+                        }
+                    });
+                }
                 core.run().await;
             });
             if !background {

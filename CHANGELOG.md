@@ -9,6 +9,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Docs: step-by-step installation guides from zero including Claude Code for [Linux](docs/install-linux.md) and [Windows 11](docs/install-windows.md), linked from the README.
 
 ### Fixed
+- Windows: users other than the one who installed the MSI had no logon task, so `sesad` did not run after logon until they opened the GUI. The GUI now sets the task up once for such a user (only with `autostart_daemon`); a task removed with `sesa daemon uninstall` stays removed.
 - Model review: an `ssh_copy` upload could be described as a download. The prompt now says which way `scp-up` and `scp-down` copy, and the context sesa gives the model names the direction of the announced transfer.
 - GUI: the request summary of an `ssh_exec` / `ssh_copy` command approval said "no vault item" although the login is a vault key or password; it now names it (the daemon sends the names in the new `vault_login` field).
 

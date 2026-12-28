@@ -33,7 +33,7 @@ Why: agents (Claude Code) write POSIX shell syntax; sesa runs their command stri
 
 3. Run the MSI. It is **not signed** yet: SmartScreen shows "Windows protected your PC" (More info, Run anyway) and UAC names an unknown publisher. Silent install from an administrator shell: `msiexec /i sesa_X.Y.Z_x64.msi /qn /l*v install.log`.
 
-The MSI installs into `C:\Program Files\sesa` (`sesa-gui.exe`, `sesad.exe`, `sesa.exe` and helpers), puts that folder on the system `PATH`, adds a Start menu entry and a logon task for the installing user. Other users get `sesad` started by the GUI on first use (or run `sesa daemon install` for their own logon task).
+The MSI installs into `C:\Program Files\sesa` (`sesa-gui.exe`, `sesad.exe`, `sesa.exe` and helpers), puts that folder on the system `PATH`, adds a Start menu entry and a logon task for the installing user. Every other user starts the sesa GUI once (Start menu): it starts `sesad` and sets up that user's own logon task (no administrator rights needed), so from the next logon on `sesad` runs without the GUI, as for the installing user. Until then the CLI and the MCP server start `sesad` when they need it. The GUI does this only once per user and only while `autostart_daemon` is on (default): after `sesa daemon uninstall` the task stays removed (`sesa daemon install` brings it back).
 
 Open a **new** terminal afterwards so that `PATH` includes sesa:
 
@@ -93,7 +93,7 @@ What happens:
 ## 6. Upgrade and remove
 
 - **Upgrade:** install the newer MSI over the old one. It ends all running sesa programs of all users (accounts lock; the MCP servers of running agents stop too), replaces the files and keeps your configuration, pairings and grants. Then start sesa again and unlock, and reconnect the MCP server in Claude Code (`/mcp`, sesa, Reconnect) or restart Claude Code. Downgrades are refused.
-- **Remove:** other users first run `sesa daemon uninstall` (removes their logon task), then Settings, Apps, sesa, Uninstall. Your configuration (`%APPDATA%\sesa`) and state (`%LOCALAPPDATA%\sesa`) stay; delete them by hand for a clean slate.
+- **Remove:** other users first run `sesa daemon uninstall` (removes their logon task; their GUI does not set it up again), then Settings, Apps, sesa, Uninstall. Your configuration (`%APPDATA%\sesa`) and state (`%LOCALAPPDATA%\sesa`) stay; delete them by hand for a clean slate.
 
 Details: [operations](operations.md#install-upgrade-and-remove-on-windows).
 

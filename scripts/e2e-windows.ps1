@@ -87,12 +87,18 @@ try {
     $sesad = Join-Path $BinDir 'sesad.exe'
 
     # ---- logon task ----
+    # tells the GUI not to set the task up (again)
+    $marker = Join-Path $env:LOCALAPPDATA 'sesa\logon-task'
     if ($Msi) { Check ($null -ne (Get-LogonTask)) 'logon task exists after the MSI install' }
+    if (Test-Path $marker) { Remove-Item $marker }
     & $sesad --remove-autostart
     Check ($LASTEXITCODE -eq 0 -and $null -eq (Get-LogonTask)) 'sesad --remove-autostart removes the logon task'
+    Check (Test-Path $marker) 'sesad --remove-autostart records the removal'
+    Remove-Item $marker -ErrorAction SilentlyContinue
     & $sesad --install-autostart
     $task = Get-LogonTask
     Check ($LASTEXITCODE -eq 0 -and $null -ne $task) 'sesad --install-autostart registers the logon task'
+    Check (Test-Path $marker) 'sesad --install-autostart records the logon task'
     if ($task) {
         $action = $task.Actions[0]
         Check ($action.Execute.Trim('"') -ieq $sesad -and "$($action.Arguments)" -match '--no-console') 'the task starts the installed sesad.exe --no-console' $action

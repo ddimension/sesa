@@ -18,6 +18,7 @@ pub mod error;
 pub mod exec;
 pub mod fsutil;
 pub mod hub_attach;
+pub mod logon_task;
 pub mod masker;
 pub mod paths;
 pub mod profile;

@@ -159,6 +159,19 @@ pub fn logon_task_name(user_sid: &str) -> String {
     format!(r"\sesa\sesad-{user_sid}")
 }
 
+/// Windows: file in the default state directory (`%LOCALAPPDATA%\sesa`) saying that the logon
+/// task of `sesad` was set up or removed for this user, so the GUI never sets it up again.
+pub const LOGON_TASK_MARKER: &str = "logon-task";
+
+/// Creates [`LOGON_TASK_MARKER`] in `state_dir`; keeps an existing one.
+pub fn record_logon_task(state_dir: &std::path::Path) -> io::Result<()> {
+    crate::fs::create_private_dir_all(state_dir)?;
+    match crate::fs::create_private_file(&state_dir.join(LOGON_TASK_MARKER)) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,6 +188,15 @@ mod tests {
         std::fs::write(dir.join("pipe-secret"), "short").unwrap();
         assert_eq!(secret_in(&dir).unwrap().len(), 32);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_logon_task_marker_is_written_once() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("sesa");
+        record_logon_task(&dir).unwrap();
+        record_logon_task(&dir).unwrap();
+        assert!(dir.join(LOGON_TASK_MARKER).is_file());
     }
 
     #[test]

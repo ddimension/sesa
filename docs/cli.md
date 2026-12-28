@@ -32,7 +32,7 @@
 | `remote` | works (with the CLI approver off a new link is confirmed with Windows Hello, `list`/`status` show no pairing state and `remove` cannot revoke the relay: remove it on the Agents page of the GUI); `sesad` holds the link to the host over `sesa link-stdio` instead of a `RemoteForward` ([remote-ssh](integration/remote-ssh.md#windows-desktops-and-link--stdio)) |
 | `link-stdio` | error: it runs on the Linux host |
 | `ssh`, `scp` | work with the OpenSSH Client of Windows ([requirements](integration/ssh-agent.md#the-ssh-tools-on-windows)) |
-| `daemon install` / `uninstall` | register or remove the task that starts `sesad` at logon (`sesad --install-autostart` / `--remove-autostart`); Windows only |
+| `daemon install` / `uninstall` | register or remove the task that starts `sesad` at logon (`sesad --install-autostart` / `--remove-autostart`); Windows only. The GUI sets the task up once for a user without one; after `uninstall` it does not |
 | `run --vault` | always bridges `127.0.0.1` to the daemon (tools cannot open the pipe), as `--vault-tcp` does |
 | `ssh-agent env` | prints `$env:SSH_AUTH_SOCK = '\\.\pipe\...'` for PowerShell |
 | `integrate claude-code` | files below `%USERPROFILE%\.claude`; the hook is written as `command` + `args` and matches `Bash` and `PowerShell` |
