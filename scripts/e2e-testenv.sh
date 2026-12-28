@@ -32,7 +32,7 @@ e2e_containers_host() {
   cchk() { local n="$1"; shift; if "$@"; then cpass "$n"; else cfail "$n"; fi; }
   if [ "${SESA_E2E_CONTAINERS:-1}" = 0 ]; then cskip "disabled (SESA_E2E_CONTAINERS=0)"; cdone; return; fi
   if ! docker info >/dev/null 2>&1 || ! docker image inspect debian:trixie-slim >/dev/null 2>&1; then
-    cskip "docker or the debian:trixie-slim image is not available"; cdone; return
+    cskip "docker or podman, or the debian:trixie-slim image, is not available"; cdone; return
   fi
   local BIN="$CARGO_TARGET_DIR/$PROFILE" W P
   [ -x "$BIN/sesa" ] && [ -x "$BIN/sesad" ] || { cskip "binaries missing in $BIN"; cdone; return; }
@@ -42,6 +42,17 @@ e2e_containers_host() {
   mkdir -p "$W/config/sesa" "$W/state" "$W/run" "$W/home" "$W/proj"; chmod 700 "$W/run"
   P="$(cd "$W/proj" && pwd -P)"
   local PIDS="" SESA="$BIN/sesa" SESAD="$BIN/sesad"
+  # podman finds its images and containers through HOME and XDG_*, which are redirected below.
+  if [ "${SESA_CONTAINER_ENGINE:-}" = podman ]; then
+    local podman v; podman="$(command -v podman)"
+    mkdir -p "$W/bin"
+    { echo '#!/bin/bash'
+      for v in HOME XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME; do
+        if [ -n "${!v:-}" ]; then printf 'export %s=%q\n' "$v" "${!v}"; else echo "unset $v"; fi
+      done
+      printf 'exec %q "$@"\n' "$podman"; } >"$W/bin/podman"
+    chmod 755 "$W/bin/podman"; export PATH="$W/bin:$PATH"
+  fi
   # the test daemon's environment (this phase runs at the very end of the script, nothing else follows)
   export XDG_CONFIG_HOME="$W/config" XDG_STATE_HOME="$W/state" XDG_RUNTIME_DIR="$W/run" HOME="$W/home" \
     SESA_SOCKET="$W/run/sesad.sock" SESA_STATE_DIR="$W/state/sesa" SESA_NO_AUTOSTART=1 SESA_KEYRING=off
@@ -119,7 +130,7 @@ TOML
   if id="$(ct_pending)"; then
     local cid; cid="$(docker inspect -f '{{.Id}}' sesa-e2e-ct-a 2>/dev/null | cut -c1-12)"
     cchk "pending request names the container id" grep -q "\"id\":\"$cid\"" "$W/pending.json"
-    cchk "pending request names the image" grep -q '"image":"debian:trixie-slim"' "$W/pending.json"
+    cchk "pending request names the image" grep -Eq '"image":"(docker\.io/library/)?debian:trixie-slim"' "$W/pending.json"
     cchk "pending request names the compose project and service" bash -c "grep -q '\"compose_project\":\"shop\"' '$W/pending.json' && grep -q '\"compose_service\":\"web\"' '$W/pending.json'"
     cat "$W/pending.json" >"$W/pending-a.json"
     cchk "container cwd /work is translated to the host directory" bash -c "grep -q '\"cwd\":\"$P\"' '$W/pending.json' && grep -q '\"cwd_inside\":\"/work\"' '$W/pending.json'"
@@ -177,7 +188,8 @@ TOML
   fi
   wait "$dp" 2>/dev/null
   # 6. uid rule: a root container (rootful docker) is refused and audited
-  ct_run root -- pair --name e2e-root-pair >"$W/r.out" 2>"$W/r.err"
+  # Explicit uid 0: rootless podman would map a default root to our own uid.
+  ct_run root --user 0:0 -- pair --name e2e-root-pair >"$W/r.out" 2>"$W/r.err"
   local rrc=$?
   cchk "container with another uid is refused (client fails)" bash -c "[ $rrc -ne 0 ]"
   sleep 0.5
@@ -200,6 +212,7 @@ TOML
 if [ -z "${SESA_E2E_INSIDE:-}" ]; then
   ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
   source "$ROOT/scripts/env.sh"
+  source "$ROOT/scripts/container.sh"
   PROFILE="${SESA_PROFILE:-debug}"
   PFLAG=(); [ "$PROFILE" = release ] && PFLAG=(--release)
   cd "$ROOT"

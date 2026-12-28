@@ -6,7 +6,9 @@
 set -euo pipefail
 
 [ $# -ge 1 ] && [ $# -le 2 ] || { sed -n '2,5p' "${BASH_SOURCE[0]}" >&2; exit 2; }
-command -v docker >/dev/null || { echo "Error: docker is required" >&2; exit 1; }
+# shellcheck source=scripts/container.sh
+source "$(dirname "${BASH_SOURCE[0]}")/container.sh"
+command -v docker >/dev/null || { echo "Error: docker or podman is required" >&2; exit 1; }
 IMAGE="${SESA_RPM_IMAGE:-almalinux:10}"
 DIR="$(mktemp -d)"
 trap 'rm -rf "$DIR"' EXIT

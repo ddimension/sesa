@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# `docker` backed by rootless podman (put on PATH by scripts/container.sh when podman is selected).
+# A program instead of a shell function, because `timeout docker` and `exec docker` need one.
+set -euo pipefail
+if [ "${1:-}" = run ]; then
+  shift
+  # Without keep-id, `-u <own uid>` becomes a sub-uid that cannot write to the bind mounts.
+  for a in "$@"; do
+    case "$a" in -u | --user | --user=*) set -- --userns=keep-id "$@"; break ;; esac
+  done
+  set -- run "$@"
+fi
+exec podman "$@"

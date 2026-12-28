@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Tauri GUI (crates/sesa-gui) in the Docker build container (contrib/build/Dockerfile.gui).
+# Builds the Tauri GUI (crates/sesa-gui) in the build container (contrib/build/Dockerfile.gui).
 # Usage: scripts/build-gui.sh [--release|--debug] [--ci] [--smoke]
 #   --debug    also runs fmt, clippy -D warnings, cargo tests and the frontend checks/tests
 #   --smoke    after the build, starts the GUI headless (Xvfb) against a mock sesad (needs sesa, sesad)
@@ -28,7 +28,9 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
-command -v docker >/dev/null || fail "docker is required for the GUI build"
+# shellcheck source=scripts/container.sh
+source "$SCRIPT_DIR/container.sh"
+command -v docker >/dev/null || fail "docker or podman is required for the GUI build"
 cd "$PROJECT_DIR"
 
 IMAGE="sesa-build-gui:trixie"

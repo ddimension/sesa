@@ -29,7 +29,9 @@ fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
-command -v docker >/dev/null || fail "docker is required (rpmbuild runs in an almalinux container)"
+# shellcheck source=scripts/container.sh
+source "$SCRIPT_DIR/container.sh"
+command -v docker >/dev/null || fail "docker or podman is required (rpmbuild runs in an almalinux container)"
 command -v file >/dev/null || fail "file is required"
 cd "$PROJECT_DIR"
 
@@ -146,7 +148,8 @@ info "rpmbuild in $IMAGE"
 docker run --rm -v "$STAGE:/stage" "$IMAGE" bash -euo pipefail -c '
   dnf install -y --setopt=install_weak_deps=False rpm-build >/dev/null
   rpmbuild -bb --define "_topdir /tmp/rpmbuild" --define "_rpmdir /stage/out" /stage/sesa.spec
-  chown -R '"$(id -u):$(id -g)"' /stage
+  # The owner of /stage is the host user: its uid with docker, root with rootless podman.
+  chown -R --reference=/stage /stage
 ' >&2
 
 RPM_FILE="$(find "$STAGE/out" -name '*.rpm' -type f)"

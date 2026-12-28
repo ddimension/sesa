@@ -284,7 +284,7 @@ Options: `sesa-gui [--background] [--version] [--help]`; environment as for `ses
 
 ## Build
 
-GUI builds run in a Docker container, see [ADR 0006](adr/0006-gui-build-container.md) and [operations.md](operations.md#gui-build-scriptsbuild-guish):
+GUI builds run in a docker or podman container, see [ADR 0006](adr/0006-gui-build-container.md) and [operations.md](operations.md#gui-build-scriptsbuild-guish):
 
 ```bash
 scripts/build-gui.sh --debug     # fmt, clippy -D warnings, cargo test, npm check/test/build
