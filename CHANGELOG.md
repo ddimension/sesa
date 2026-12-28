@@ -4,6 +4,10 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-28
+
+v0.4.1, v0.4.2 and v0.4.3 were tagged but never published; their changes are part of this release: see [0.4.3](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#043---2026-12-28) (new updater signing key, podman, Svelte, rustfmt, markdown and lint rules, release fixes), [0.4.2](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#042---2026-12-28) (Rust 1.101 and all dependencies, 10-digit TOTP, host dialog and approval dialog fixes) and [0.4.1](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
+
 ### Fixed
 
 - The debug output of a command for `sesa run --pty` no longer contains its arguments and environment, which can hold secrets. Nothing printed it so far.
@@ -11,7 +15,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [0.4.3] - 2026-12-28
 
-v0.4.1 and v0.4.2 were tagged but never published (first the MSI signing, then the publish step failed); their changes are part of this release: see [0.4.2](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#042---2026-12-28) (Rust 1.101 and all dependencies, 10-digit TOTP, host dialog and approval dialog fixes) and [0.4.1](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
+v0.4.1 and v0.4.2 were tagged but never published (first the MSI signing, then the publish step failed); their changes are part of this release (v0.4.3 was tagged but not published either; see 0.4.4): see [0.4.2](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#042---2026-12-28) (Rust 1.101 and all dependencies, 10-digit TOTP, host dialog and approval dialog fixes) and [0.4.1](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
 
 ### Added
 
