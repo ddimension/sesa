@@ -72,7 +72,15 @@ pub fn set_env_value(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// `reqwest` is built without a provider and panics when none is installed.
+#[expect(deprecated, reason = "the main workspace uses the ring provider as well")]
+fn install_tls_provider() {
+    // Fails only when a provider is already installed, which is just as good.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 pub fn http(cookies: bool) -> Result<reqwest::Client> {
+    install_tls_provider();
     let mut h = reqwest::header::HeaderMap::new();
     h.insert("Bitwarden-Client-Name", "cli".parse()?);
     h.insert("Bitwarden-Client-Version", CLIENT_VERSION.parse()?);
@@ -129,10 +137,10 @@ pub fn device_fields(id: &str) -> Vec<(&'static str, String)> {
 }
 
 pub fn pkce() -> (String, String) {
-    use rand::RngCore;
+    use rand::Rng;
     use sha2::{Digest, Sha256};
     let mut b = [0u8; 48];
-    rand::thread_rng().fill_bytes(&mut b);
+    rand::rng().fill_bytes(&mut b);
     let verifier = URL_SAFE_NO_PAD.encode(b);
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     (verifier, challenge)

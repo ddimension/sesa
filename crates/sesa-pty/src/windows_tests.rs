@@ -118,11 +118,13 @@ fn conpty_output_environment_and_exit_code() {
 
 /// `examples/pty_runner` with the given environment, running `line` in `cmd.exe`.
 fn runner(line: &str, env: &[(&str, &str)]) -> PtyCommand {
-    let mut exe = std::env::current_exe().unwrap();
-    exe.pop(); // deps
-    exe.pop();
-    exe.push(r"examples\pty_runner.exe");
-    assert!(exe.is_file(), "example not built: {}", exe.display());
+    // Searched upwards: the depth of the test binary depends on the Cargo version.
+    let me = std::env::current_exe().unwrap();
+    let exe = me
+        .ancestors()
+        .map(|d| d.join(r"examples\pty_runner.exe"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| panic!("example not built (searched above {})", me.display()));
     let mut cmd = command(&[exe.to_str().unwrap(), "cmd", "/c", line]);
     cmd.env = std::iter::once(&("PTY_RUNNER_CONSOLE", "1"))
         .chain(env)

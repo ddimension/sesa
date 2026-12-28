@@ -127,7 +127,7 @@ fn gen_password() -> Result<SecretString, String> {
         return Ok(SecretString::from(p));
     }
     // Without the SDK generator: random alphanumeric characters.
-    use rand::Rng;
+    use rand::RngExt;
     const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = rand::rng();
     let p: String = (0..24)

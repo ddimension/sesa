@@ -216,6 +216,7 @@ async fn drive_keycloak(
     password: &str,
 ) -> std::result::Result<(), String> {
     let h = reqwest::Client::builder()
+        .tls_backend_preconfigured(sesa_core::tls::http_client_config().unwrap())
         .cookie_store(true)
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -1894,7 +1895,10 @@ async fn probe_send_fetch() {
     let key = URL_SAFE_NO_PAD.decode(key_b64).expect("key base64");
     assert_eq!(key.len(), 16);
     let expect_fail = std::env::var("SESA_PROBE_SEND_EXPECT").is_ok_and(|v| v == "fail");
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder()
+        .tls_backend_preconfigured(sesa_core::tls::http_client_config().unwrap())
+        .build()
+        .unwrap();
     // Vaultwarden 1.37: a `send_access` token (identity endpoint), then `POST /api/sends/access`
     // with the bearer token (the old anonymous `/api/sends/access/<id>` is gone).
     let mut form = vec![

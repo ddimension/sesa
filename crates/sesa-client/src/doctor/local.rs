@@ -80,7 +80,12 @@ pub(crate) fn parse_version_output(out: &str) -> Option<String> {
 
 fn fingerprint(p: &Path) -> Option<String> {
     let bytes = std::fs::read(p).ok()?;
-    Some(format!("{:x}", Sha256::digest(bytes)))
+    Some(
+        Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {

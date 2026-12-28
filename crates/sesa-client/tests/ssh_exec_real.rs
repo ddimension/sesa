@@ -173,7 +173,11 @@ async fn approve_next(
 async fn real_openssh_with_a_vault_key_and_a_secret() {
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
@@ -352,7 +356,11 @@ async fn real_openssh_transfers_and_files() {
     use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope};
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
     let fp = key
         .public_key()
@@ -965,7 +973,11 @@ async fn real_openssh_stage_connection_removes_the_directory_when_the_client_die
     use std::io::{BufRead, Write};
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let key_path = tmp.path().join("id");
@@ -1099,7 +1111,11 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     let user = std::env::var("SESA_REAL_PW_USER").expect("SESA_REAL_PW_USER");
     let password = std::env::var("SESA_REAL_PW").expect("SESA_REAL_PW");
     let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let pubkey = key.public_key().to_openssh().unwrap() + "\n";
     std::fs::write(&auth_b, &pubkey).unwrap();
     std::fs::write(&auth_t, &pubkey).unwrap();
@@ -1349,7 +1365,11 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     let target_host = std::env::var("SESA_REAL_JUMP_TARGET").expect("SESA_REAL_JUMP_TARGET");
     let auth_b = std::env::var("SESA_REAL_JUMP_AUTH_BASTION").expect("auth bastion");
     let auth_t = std::env::var("SESA_REAL_JUMP_AUTH_TARGET").expect("auth target");
-    let key = PrivateKey::random(&mut ssh_key::rand_core::OsRng, Algorithm::Ed25519).unwrap();
+    let key = PrivateKey::random(
+        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
     let pubkey = key.public_key().to_openssh().unwrap();
     std::fs::write(&auth_b, format!("{pubkey}\n")).unwrap();
     std::fs::write(&auth_t, format!("{pubkey}\n")).unwrap();

@@ -46,19 +46,23 @@ macro_rules! uuid_id {
 
 uuid_id!(
     /// Identifier of a registered agent (random UUID v4).
-    AgentId, new_v4
+    AgentId,
+    new_v4
 );
 uuid_id!(
     /// Identifier of a grant (time-ordered UUID v7).
-    GrantId, now_v7
+    GrantId,
+    now_v7
 );
 uuid_id!(
     /// Identifier of an agent-created secret (time-ordered UUID v7), see `docs/adr/0009-*`.
-    SecretId, now_v7
+    SecretId,
+    now_v7
 );
 uuid_id!(
     /// Identifier of an access request (time-ordered UUID v7).
-    RequestId, now_v7
+    RequestId,
+    now_v7
 );
 
 macro_rules! string_id {

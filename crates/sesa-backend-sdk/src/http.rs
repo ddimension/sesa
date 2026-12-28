@@ -56,7 +56,10 @@ impl Http {
             HeaderValue::from_static(CLIENT_VERSION),
         );
         h.insert("Device-Type", HeaderValue::from_static(DEVICE_TYPE));
+        let tls = sesa_core::tls::http_client_config()
+            .map_err(|e| BackendError::Internal(format!("tls configuration: {e}")))?;
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
             .default_headers(h)
             .cookie_store(cookies)
             .redirect(reqwest::redirect::Policy::none())

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rand::RngCore;
+use rand::Rng;
 use secrecy::SecretString;
 use sesa_backend::{BackendError, LoginInteractor, Result};
 use sha2::{Digest, Sha256};

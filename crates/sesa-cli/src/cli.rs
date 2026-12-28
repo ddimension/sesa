@@ -2127,6 +2127,278 @@ pub struct GetArgs {
     pub no_wait: bool,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum DockerCmd {
+    /// Register sesa as credential helper in docker's config.json (per registry or for all)
+    Setup(DockerSetupArgs),
+    /// Show helper configuration, PATH check and the number of plaintext auths (no values)
+    Status {
+        /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+        #[arg(long, value_name = "DIR")]
+        config_dir: Option<PathBuf>,
+    },
+    /// Move plaintext `auths` entries of config.json into the sesa inbox
+    Import(DockerImportArgs),
+}
+
+#[derive(Args, Debug)]
+#[command(group(ArgGroup::new("target").required(true).multiple(false).args(["registry", "all"])))]
+pub struct DockerSetupArgs {
+    /// Registry host to use sesa for (`credHelpers`); repeatable (Docker Hub: docker.io)
+    #[arg(long, value_name = "HOST")]
+    pub registry: Vec<String>,
+    /// Use sesa for every registry (`credsStore`)
+    #[arg(long)]
+    pub all: bool,
+    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+    #[arg(long, value_name = "DIR", conflicts_with = "podman")]
+    pub config_dir: Option<PathBuf>,
+    /// Configure podman (`${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`) instead
+    #[cfg_attr(
+        windows,
+        arg(
+            help = r"Configure podman (%XDG_CONFIG_HOME%, else %USERPROFILE%\.config, then containers\auth.json) instead"
+        )
+    )]
+    #[arg(long)]
+    pub podman: bool,
+    /// Replace a different existing helper
+    #[arg(long)]
+    pub force: bool,
+    /// Show what would change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct DockerImportArgs {
+    /// List what would be imported, do not contact the daemon or change the file
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
+    #[arg(long, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VaultCmd {
+    /// Print a short-lived token of the Vault API (for piping; it is not shown on a terminal
+    /// without a warning). Prefer `sesa run --vault -- CMD`
+    Token {
+        /// Lifetime (e.g. 30m; capped by [vault_api] token_ttl, default 1h)
+        #[arg(long, value_name = "DURATION")]
+        ttl: Option<String>,
+        #[command(flatten)]
+        token: TokenArg,
+    },
+    /// Show whether the Vault API is enabled and where its socket is
+    Status,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum OidcCmd {
+    /// List the configured issuers (`[[oidc.issuer]]`), their audiences and workload agents
+    Issuers,
+    /// Validate a token (signature, issuer, audience, time, claims) and print what it means; creates
+    /// nothing and prints no secret
+    Test {
+        /// Issuer name (default: the one the token's `iss` names)
+        #[arg(long, value_name = "NAME")]
+        issuer: Option<String>,
+        /// File that holds the token (`-` = standard input)
+        #[arg(long, value_name = "FILE", conflicts_with = "token_env")]
+        token_file: Option<PathBuf>,
+        /// Environment variable that holds the token
+        #[arg(long, value_name = "VAR")]
+        token_env: Option<String>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum HookCmd {
+    /// Claude Code PreToolUse hook: reads the hook JSON on stdin and denies `ssh`, `scp`, `sftp`,
+    /// `sshpass` and rsync over ssh in the Bash tool (no daemon, no network). Install it with
+    /// `sesa integrate claude-code --hook`
+    #[command(name = "claude-code-pretooluse")]
+    ClaudeCodePretooluse,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum IntegrateCmd {
+    /// Claude Code: the PreToolUse hook that denies ssh/scp/sftp/rsync in the Bash tool
+    /// (`.claude/settings.json`) and the managed sesa snippet in CLAUDE.md. Without `--hook` and
+    /// `--instructions` both are done
+    #[command(name = "claude-code")]
+    ClaudeCode(ClaudeCodeArgs),
+    /// The managed sesa snippet (use ssh_exec / ssh_copy / list_hosts) in AGENTS.md
+    #[command(name = "agents-md")]
+    AgentsMd(AgentsMdArgs),
+    /// Write the Terraform `vault` provider snippet (`sesa_vault.tf`) into a directory
+    Terraform(TerraformArgs),
+    /// Same as `sesa docker setup`
+    Docker(DockerSetupArgs),
+    /// Same as `sesa git setup`
+    Git(GitSetupArgs),
+    /// Prepare a GitLab runner host (docker executor): mount the jobs socket and the static
+    /// sesa binary into the job containers, print the `.gitlab-ci.yml` snippets
+    #[command(name = "gitlab-runner")]
+    GitlabRunner(GitlabRunnerArgs),
+    /// Print the `devcontainer.json` snippet that gives a devcontainer access to this desktop's
+    /// sesad (socket, static sesa binary, `SESA_SOCKET`, `updateRemoteUserUID`); never writes
+    /// (the file is JSONC with comments)
+    Devcontainer(DevcontainerArgs),
+    /// Print a docker compose override for a service: socket, static sesa binary, `SESA_SOCKET`,
+    /// `user: "${UID}:${GID}"`; never writes
+    Compose(ComposeArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct DevcontainerArgs {
+    /// Project directory (used to point at an existing devcontainer.json)
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub dir: PathBuf,
+    /// Only print (the default and the only mode: the command never writes files)
+    #[arg(long)]
+    pub print: bool,
+    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// Mount the whole sesa runtime directory instead of the single socket (survives a restart
+    /// of sesad, but also exposes the ssh-agent and Vault API sockets when enabled)
+    #[arg(long)]
+    pub mount_dir: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ComposeArgs {
+    /// Service name in the snippet (default `app`)
+    #[arg(long, value_name = "NAME")]
+    pub service: Option<String>,
+    /// Only print (the default and the only mode: the command never writes files)
+    #[arg(long)]
+    pub print: bool,
+    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// Mount the whole sesa runtime directory instead of the single socket
+    #[arg(long)]
+    pub mount_dir: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct GitlabRunnerArgs {
+    /// Runner configuration
+    #[arg(
+        long,
+        value_name = "FILE",
+        default_value = "/etc/gitlab-runner/config.toml"
+    )]
+    pub config: PathBuf,
+    /// Only this runner (`name` in `[[runners]]`); default: every docker-executor runner
+    #[arg(long, value_name = "NAME")]
+    pub runner: Option<String>,
+    /// Only print the job snippets, change nothing
+    #[arg(long)]
+    pub print: bool,
+    /// Apply without asking
+    #[arg(long)]
+    pub yes: bool,
+    /// Directory with the jobs sockets (default: the directory of `[relay] jobs_socket`)
+    #[arg(long, value_name = "DIR")]
+    pub jobs_dir: Option<PathBuf>,
+    /// File name of the jobs agent socket in that directory (default: from the relay configuration, else agent.sock)
+    #[arg(long, value_name = "NAME")]
+    pub jobs_socket_name: Option<String>,
+    /// File name of the jobs Vault API socket (default: from the relay configuration; none = pattern B is not offered)
+    #[arg(long, value_name = "NAME")]
+    pub jobs_vault_socket_name: Option<String>,
+    /// Group of the jobs sockets, name or numeric id (default: `[relay] jobs_socket_group`); the job containers get it with `group_add`
+    #[arg(long, value_name = "GROUP")]
+    pub jobs_group: Option<String>,
+    /// Static sesa binary on this host, mounted read-only into the job containers
+    #[arg(long, value_name = "FILE")]
+    pub sesa_bin: Option<PathBuf>,
+    /// `aud:` of the id_token in the job snippets (must be one of the issuer's audiences)
+    #[arg(long, value_name = "AUD", default_value = "sesa")]
+    pub audience: String,
+    /// Name of the `[[oidc.issuer]]` on the hub (the Vault role of pattern B)
+    #[arg(long, value_name = "NAME", default_value = "gitlab")]
+    pub issuer: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ClaudeCodeArgs {
+    /// Project directory (default: the current directory): `<DIR>/.claude/settings.json` and
+    /// `<DIR>/CLAUDE.md`
+    #[arg(long, value_name = "DIR", conflicts_with = "user")]
+    pub project: Option<PathBuf>,
+    /// User level instead: `~/.claude/settings.json` and `~/.claude/CLAUDE.md`
+    #[arg(long)]
+    pub user: bool,
+    /// Only the PreToolUse hook
+    #[arg(long)]
+    pub hook: bool,
+    /// Only the instruction snippet in CLAUDE.md
+    #[arg(long)]
+    pub instructions: bool,
+    /// Show the change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove exactly what this command added
+    #[arg(long)]
+    pub remove: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct AgentsMdArgs {
+    /// Project directory (default: the current directory)
+    #[arg(long, value_name = "DIR")]
+    pub project: Option<PathBuf>,
+    /// Show the change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove the snippet
+    #[arg(long)]
+    pub remove: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct TerraformArgs {
+    /// Terraform directory
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub dir: PathBuf,
+    /// Only print the snippet, change nothing
+    #[arg(long)]
+    pub print: bool,
+    /// Apply without asking
+    #[arg(long)]
+    pub yes: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum GitCmd {
+    /// Set `credential.helper sesa` (or `credential.https://HOST.helper`) through `git config`
+    Setup(GitSetupArgs),
+    /// Show the configured git credential helpers and the PATH check
+    Status,
+}
+
+#[derive(Args, Debug)]
+pub struct GitSetupArgs {
+    /// Only for this host (`credential.https://HOST.helper`); repeatable
+    #[arg(long, value_name = "HOST")]
+    pub host: Vec<String>,
+    /// Write to the global configuration (default)
+    #[arg(long, conflicts_with = "local")]
+    pub global: bool,
+    /// Write to the configuration of the current repository
+    #[arg(long)]
+    pub local: bool,
+    /// Replace other configured helpers (e.g. `store`)
+    #[arg(long)]
+    pub force: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2413,276 +2685,4 @@ mod tests {
             Cli::try_parse_from(["sesa", "approve", "r", "--password", "--no-password"]).is_err()
         );
     }
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DockerCmd {
-    /// Register sesa as credential helper in docker's config.json (per registry or for all)
-    Setup(DockerSetupArgs),
-    /// Show helper configuration, PATH check and the number of plaintext auths (no values)
-    Status {
-        /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
-        #[arg(long, value_name = "DIR")]
-        config_dir: Option<PathBuf>,
-    },
-    /// Move plaintext `auths` entries of config.json into the sesa inbox
-    Import(DockerImportArgs),
-}
-
-#[derive(Args, Debug)]
-#[command(group(ArgGroup::new("target").required(true).multiple(false).args(["registry", "all"])))]
-pub struct DockerSetupArgs {
-    /// Registry host to use sesa for (`credHelpers`); repeatable (Docker Hub: docker.io)
-    #[arg(long, value_name = "HOST")]
-    pub registry: Vec<String>,
-    /// Use sesa for every registry (`credsStore`)
-    #[arg(long)]
-    pub all: bool,
-    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
-    #[arg(long, value_name = "DIR", conflicts_with = "podman")]
-    pub config_dir: Option<PathBuf>,
-    /// Configure podman (`${XDG_CONFIG_HOME:-~/.config}/containers/auth.json`) instead
-    #[cfg_attr(
-        windows,
-        arg(
-            help = r"Configure podman (%XDG_CONFIG_HOME%, else %USERPROFILE%\.config, then containers\auth.json) instead"
-        )
-    )]
-    #[arg(long)]
-    pub podman: bool,
-    /// Replace a different existing helper
-    #[arg(long)]
-    pub force: bool,
-    /// Show what would change, write nothing
-    #[arg(long)]
-    pub dry_run: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct DockerImportArgs {
-    /// List what would be imported, do not contact the daemon or change the file
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Docker config directory (default: $DOCKER_CONFIG, else ~/.docker)
-    #[arg(long, value_name = "DIR")]
-    pub config_dir: Option<PathBuf>,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum VaultCmd {
-    /// Print a short-lived token of the Vault API (for piping; it is not shown on a terminal
-    /// without a warning). Prefer `sesa run --vault -- CMD`
-    Token {
-        /// Lifetime (e.g. 30m; capped by [vault_api] token_ttl, default 1h)
-        #[arg(long, value_name = "DURATION")]
-        ttl: Option<String>,
-        #[command(flatten)]
-        token: TokenArg,
-    },
-    /// Show whether the Vault API is enabled and where its socket is
-    Status,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum OidcCmd {
-    /// List the configured issuers (`[[oidc.issuer]]`), their audiences and workload agents
-    Issuers,
-    /// Validate a token (signature, issuer, audience, time, claims) and print what it means; creates
-    /// nothing and prints no secret
-    Test {
-        /// Issuer name (default: the one the token's `iss` names)
-        #[arg(long, value_name = "NAME")]
-        issuer: Option<String>,
-        /// File that holds the token (`-` = standard input)
-        #[arg(long, value_name = "FILE", conflicts_with = "token_env")]
-        token_file: Option<PathBuf>,
-        /// Environment variable that holds the token
-        #[arg(long, value_name = "VAR")]
-        token_env: Option<String>,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum HookCmd {
-    /// Claude Code PreToolUse hook: reads the hook JSON on stdin and denies `ssh`, `scp`, `sftp`,
-    /// `sshpass` and rsync over ssh in the Bash tool (no daemon, no network). Install it with
-    /// `sesa integrate claude-code --hook`
-    #[command(name = "claude-code-pretooluse")]
-    ClaudeCodePretooluse,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum IntegrateCmd {
-    /// Claude Code: the PreToolUse hook that denies ssh/scp/sftp/rsync in the Bash tool
-    /// (`.claude/settings.json`) and the managed sesa snippet in CLAUDE.md. Without `--hook` and
-    /// `--instructions` both are done
-    #[command(name = "claude-code")]
-    ClaudeCode(ClaudeCodeArgs),
-    /// The managed sesa snippet (use ssh_exec / ssh_copy / list_hosts) in AGENTS.md
-    #[command(name = "agents-md")]
-    AgentsMd(AgentsMdArgs),
-    /// Write the Terraform `vault` provider snippet (`sesa_vault.tf`) into a directory
-    Terraform(TerraformArgs),
-    /// Same as `sesa docker setup`
-    Docker(DockerSetupArgs),
-    /// Same as `sesa git setup`
-    Git(GitSetupArgs),
-    /// Prepare a GitLab runner host (docker executor): mount the jobs socket and the static
-    /// sesa binary into the job containers, print the `.gitlab-ci.yml` snippets
-    #[command(name = "gitlab-runner")]
-    GitlabRunner(GitlabRunnerArgs),
-    /// Print the `devcontainer.json` snippet that gives a devcontainer access to this desktop's
-    /// sesad (socket, static sesa binary, `SESA_SOCKET`, `updateRemoteUserUID`); never writes
-    /// (the file is JSONC with comments)
-    Devcontainer(DevcontainerArgs),
-    /// Print a docker compose override for a service: socket, static sesa binary, `SESA_SOCKET`,
-    /// `user: "${UID}:${GID}"`; never writes
-    Compose(ComposeArgs),
-}
-
-#[derive(Args, Debug)]
-pub struct DevcontainerArgs {
-    /// Project directory (used to point at an existing devcontainer.json)
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    pub dir: PathBuf,
-    /// Only print (the default and the only mode: the command never writes files)
-    #[arg(long)]
-    pub print: bool,
-    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
-    #[arg(long, value_name = "FILE")]
-    pub sesa_bin: Option<PathBuf>,
-    /// Mount the whole sesa runtime directory instead of the single socket (survives a restart
-    /// of sesad, but also exposes the ssh-agent and Vault API sockets when enabled)
-    #[arg(long)]
-    pub mount_dir: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct ComposeArgs {
-    /// Service name in the snippet (default `app`)
-    #[arg(long, value_name = "NAME")]
-    pub service: Option<String>,
-    /// Only print (the default and the only mode: the command never writes files)
-    #[arg(long)]
-    pub print: bool,
-    /// Static sesa binary on this host (default: the installed linux-x86_64-musl build)
-    #[arg(long, value_name = "FILE")]
-    pub sesa_bin: Option<PathBuf>,
-    /// Mount the whole sesa runtime directory instead of the single socket
-    #[arg(long)]
-    pub mount_dir: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct GitlabRunnerArgs {
-    /// Runner configuration
-    #[arg(
-        long,
-        value_name = "FILE",
-        default_value = "/etc/gitlab-runner/config.toml"
-    )]
-    pub config: PathBuf,
-    /// Only this runner (`name` in `[[runners]]`); default: every docker-executor runner
-    #[arg(long, value_name = "NAME")]
-    pub runner: Option<String>,
-    /// Only print the job snippets, change nothing
-    #[arg(long)]
-    pub print: bool,
-    /// Apply without asking
-    #[arg(long)]
-    pub yes: bool,
-    /// Directory with the jobs sockets (default: the directory of `[relay] jobs_socket`)
-    #[arg(long, value_name = "DIR")]
-    pub jobs_dir: Option<PathBuf>,
-    /// File name of the jobs agent socket in that directory (default: from the relay configuration, else agent.sock)
-    #[arg(long, value_name = "NAME")]
-    pub jobs_socket_name: Option<String>,
-    /// File name of the jobs Vault API socket (default: from the relay configuration; none = pattern B is not offered)
-    #[arg(long, value_name = "NAME")]
-    pub jobs_vault_socket_name: Option<String>,
-    /// Group of the jobs sockets, name or numeric id (default: `[relay] jobs_socket_group`); the job containers get it with `group_add`
-    #[arg(long, value_name = "GROUP")]
-    pub jobs_group: Option<String>,
-    /// Static sesa binary on this host, mounted read-only into the job containers
-    #[arg(long, value_name = "FILE")]
-    pub sesa_bin: Option<PathBuf>,
-    /// `aud:` of the id_token in the job snippets (must be one of the issuer's audiences)
-    #[arg(long, value_name = "AUD", default_value = "sesa")]
-    pub audience: String,
-    /// Name of the `[[oidc.issuer]]` on the hub (the Vault role of pattern B)
-    #[arg(long, value_name = "NAME", default_value = "gitlab")]
-    pub issuer: String,
-}
-
-#[derive(Args, Debug)]
-pub struct ClaudeCodeArgs {
-    /// Project directory (default: the current directory): `<DIR>/.claude/settings.json` and
-    /// `<DIR>/CLAUDE.md`
-    #[arg(long, value_name = "DIR", conflicts_with = "user")]
-    pub project: Option<PathBuf>,
-    /// User level instead: `~/.claude/settings.json` and `~/.claude/CLAUDE.md`
-    #[arg(long)]
-    pub user: bool,
-    /// Only the PreToolUse hook
-    #[arg(long)]
-    pub hook: bool,
-    /// Only the instruction snippet in CLAUDE.md
-    #[arg(long)]
-    pub instructions: bool,
-    /// Show the change, write nothing
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Remove exactly what this command added
-    #[arg(long)]
-    pub remove: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct AgentsMdArgs {
-    /// Project directory (default: the current directory)
-    #[arg(long, value_name = "DIR")]
-    pub project: Option<PathBuf>,
-    /// Show the change, write nothing
-    #[arg(long)]
-    pub dry_run: bool,
-    /// Remove the snippet
-    #[arg(long)]
-    pub remove: bool,
-}
-
-#[derive(Args, Debug)]
-pub struct TerraformArgs {
-    /// Terraform directory
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    pub dir: PathBuf,
-    /// Only print the snippet, change nothing
-    #[arg(long)]
-    pub print: bool,
-    /// Apply without asking
-    #[arg(long)]
-    pub yes: bool,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum GitCmd {
-    /// Set `credential.helper sesa` (or `credential.https://HOST.helper`) through `git config`
-    Setup(GitSetupArgs),
-    /// Show the configured git credential helpers and the PATH check
-    Status,
-}
-
-#[derive(Args, Debug)]
-pub struct GitSetupArgs {
-    /// Only for this host (`credential.https://HOST.helper`); repeatable
-    #[arg(long, value_name = "HOST")]
-    pub host: Vec<String>,
-    /// Write to the global configuration (default)
-    #[arg(long, conflicts_with = "local")]
-    pub global: bool,
-    /// Write to the configuration of the current repository
-    #[arg(long)]
-    pub local: bool,
-    /// Replace other configured helpers (e.g. `store`)
-    #[arg(long)]
-    pub force: bool,
 }

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sesa_backend::{BackendError, ItemSummary, VaultBackend};
 use sesa_core::ids::{AccountId, AgentId, GrantId};
 use sesa_core::mapping::{EnvName, Mapping, MappingEntry};
@@ -131,7 +131,7 @@ impl VerifyLog {
 fn mac_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
-        use rand::RngCore;
+        use rand::Rng;
         let mut k = [0u8; 32];
         rand::rng().fill_bytes(&mut k);
         k
@@ -139,7 +139,11 @@ fn mac_key() -> &'static [u8; 32] {
 }
 
 fn tag(bytes: &[u8]) -> [u8; 32] {
-    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(mac_key()).unwrap_or_else(|_| unreachable!());
+    tag_with(mac_key(), bytes)
+}
+
+fn tag_with(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
+    let mut m = Hmac::<Sha256>::new_from_slice(key).unwrap_or_else(|_| unreachable!());
     m.update(bytes);
     m.finalize().into_bytes().into()
 }
@@ -492,5 +496,20 @@ mod tests {
         log.record("k".into(), t0);
         log.clear("k");
         assert_eq!(log.count("k", t0), 0);
+    }
+
+    /// Known answer computed with Python `hmac`.
+    #[test]
+    fn tag_known_answer() {
+        let hex = tag_with(&[9; 32], b"sesa verify")
+            .iter()
+            .fold(String::new(), |mut s, b| {
+                let _ = std::fmt::Write::write_fmt(&mut s, format_args!("{b:02x}"));
+                s
+            });
+        assert_eq!(
+            hex,
+            "4948a7a134ff6eaacae98e05fcdc513b7f636bb4205710dbb2b9df64f210dd2b"
+        );
     }
 }

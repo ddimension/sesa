@@ -8,14 +8,14 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Searched upwards: the depth of the test binary below the profile directory depends on the
+/// Cargo version (new layout in 1.101).
 fn runner_path() -> std::path::PathBuf {
-    let mut p = std::env::current_exe().unwrap();
-    p.pop(); // deps
-    p.pop();
-    p.push("examples");
-    p.push("pty_runner");
-    assert!(p.exists(), "build the example first: {}", p.display());
-    p
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .map(|d| d.join("examples/pty_runner"))
+        .find(|p| p.exists())
+        .unwrap_or_else(|| panic!("build the example first (searched above {})", exe.display()))
 }
 
 struct Session {

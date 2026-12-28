@@ -7,7 +7,7 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use rand::RngCore;
+use rand::Rng;
 use sesa_core::ids::AgentId;
 use sesa_core::model::CallerContext;
 use sesa_core::model::{AgentAuthKind, AuditKind};

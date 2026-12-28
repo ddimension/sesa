@@ -5,7 +5,7 @@ use bitwarden_api_api::models::CipherRequestModel;
 use bitwarden_crypto::{KeyEncryptable, SymmetricCryptoKey, UserKey};
 use bitwarden_encoding::B64;
 use bitwarden_vault::{CipherView, VaultClientExt};
-use rand::RngCore;
+use rand::Rng;
 use reqwest::Method;
 use serde_json::{Value, json};
 use spike_a_sdk::*;
@@ -209,8 +209,8 @@ async fn seed_sso(env: &Env) -> Result<()> {
     // SSH-key item (cipher type 5) for the ssh-agent e2e test (P2.10). The key pair is generated here
     // (throwaway, dummy); its public half goes to .testenv/ssh/authorized_keys of the sshd test server.
     if !have.iter().any(|n| n == SSH_KEY_ITEM) {
-        use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, rand_core::OsRng};
-        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519)?;
+        use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
+        let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
         let private = key.to_openssh(LineEnding::LF)?.to_string();
         let public = key.public_key().to_openssh()?;
         let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
@@ -289,7 +289,7 @@ async fn seed_sso(env: &Env) -> Result<()> {
         .find(|o| o["name"] == "sesa-test-org").map(|o| o["id"].as_str().unwrap().to_string());
     if org_id.is_none() {
         let mut raw = [0u8; 64];
-        rand::thread_rng().fill_bytes(&mut raw);
+        rand::rng().fill_bytes(&mut raw);
         let org_key = SymmetricCryptoKey::try_from(B64::from(raw.to_vec()))?;
         let kp = UserKey::new(org_key.clone()).make_key_pair()?;
         let keys = api_ok(&h, &tok, Method::GET, "/accounts/keys", None).await?;

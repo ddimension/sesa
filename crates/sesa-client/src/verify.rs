@@ -74,7 +74,7 @@ impl Extract {
             }
             Self::Yaml(path) => {
                 let doc: serde_json::Value =
-                    serde_yaml::from_str(text).map_err(|_| "the input is not valid YAML")?;
+                    serde_yaml_ng::from_str(text).map_err(|_| "the input is not valid YAML")?;
                 let mut cur = Some(&doc);
                 for seg in path.split('.') {
                     cur = cur.and_then(|c| match c {

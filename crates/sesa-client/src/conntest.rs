@@ -71,7 +71,15 @@ pub async fn probe(url: &str) -> Probe {
         url: url.clone(),
         ..Probe::default()
     };
+    let tls = match sesa_core::tls::http_client_config() {
+        Ok(c) => c,
+        Err(e) => {
+            p.error = Some(e.to_string());
+            return p;
+        }
+    };
     let client = match reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(10))
         .user_agent(concat!("sesa-client/", env!("CARGO_PKG_VERSION")))
         .build()

@@ -3,9 +3,9 @@
 # Build: scripts/build-static.sh (tag sesa-build-musl:alpine). See docs/operations.md.
 # Official Docker library image through the AWS ECR public mirror (no Docker Hub pull limits or
 # anonymous-auth outages on CI runners).
-FROM public.ecr.aws/docker/library/alpine:3.22
+FROM public.ecr.aws/docker/library/alpine:3.25
 
-ARG RUST_TOOLCHAIN=1.98.1
+ARG RUST_TOOLCHAIN=1.101.0
 ENV RUSTUP_HOME=/opt/rustup \
     PATH=/opt/cargo/bin:$PATH
 

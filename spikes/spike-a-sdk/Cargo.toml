@@ -10,24 +10,23 @@ license = "GPL-3.0-only"
 
 [dependencies]
 anyhow = "1"
-base64 = "0.22"
-bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1", features = ["internal"] }
-bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-encoding = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1" }
-chrono = "0.4"
+base64 = "0.23"
+bitwarden-api-api = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-collections = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-core = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b", features = ["internal"] }
+bitwarden-crypto = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-encoding = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
+bitwarden-vault = { git = "https://github.com/bitwarden/sdk-internal", rev = "1de9a6a8fa3a2839601cf5b0789cde2611406f2b" }
 futures-util = "0.3"
-rand = "0.8"
+rand = "0.10"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "cookies", "json", "http2"] }
-serde = { version = "1", features = ["derive"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "cookies", "json", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 # throwaway SSH test key generated at seed time (item testenv-ssh-key)
-ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "rand_core", "getrandom"] }
+ssh-key = { version = "0.7", default-features = false, features = ["std", "ed25519", "rand_core", "getrandom"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
-tokio-tungstenite = "0.26"
+tokio-tungstenite = "0.30"
 url = "2"
 uuid = { version = "1", features = ["v4"] }

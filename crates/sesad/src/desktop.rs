@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use rand::RngCore;
+use rand::Rng;
 use sesa_ipc::forward::valid_desktop_id;
 
 use crate::error::Result;

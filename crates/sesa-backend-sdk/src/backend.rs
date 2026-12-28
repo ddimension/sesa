@@ -846,13 +846,7 @@ impl Inner {
                 protected_key,
             } => (
                 placeholder_kdf(),
-                serde_json::from_value(serde_json::json!({
-                    "authRequest": {
-                        "request_private_key": private_key.expose_secret(),
-                        "method": { "userKey": { "protected_user_key": protected_key.expose_secret() } }
-                    }
-                }))
-                .map_err(internal)?,
+                auth_request_method(&private_key, &protected_key)?,
                 "device login answer could not be decrypted",
             ),
             UnlockKey::UserKey(k) => (
@@ -1820,8 +1814,15 @@ impl Inner {
     async fn watch_once(self: &Arc<Self>, connected: &mut bool) -> WatchResult {
         let token = self.access_token().await?;
         let url = self.http.ws_url(token.expose_secret())?;
+        let tls = sesa_core::tls::websocket_client_config()
+            .map_err(|e| BackendError::Internal(format!("tls configuration: {e}")))?;
         // Without a limit a handshake that is never answered would end the retries.
-        let connect = tokio_tungstenite::connect_async(url.as_str());
+        let connect = tokio_tungstenite::connect_async_tls_with_config(
+            url.as_str(),
+            None,
+            false,
+            Some(tokio_tungstenite::Connector::Rustls(Arc::new(tls))),
+        );
         let (mut ws, _) = tokio::time::timeout(WS_CONNECT_TIMEOUT, connect)
             .await
             .map_err(|_| BackendError::Network("websocket: handshake timed out".into()))?
@@ -1934,6 +1935,17 @@ fn org_keys_of(sync: &Value) -> serde_json::Map<String, Value> {
         }
     }
     keys
+}
+
+/// The SDK unlock method for an approved auth request (device login).
+fn auth_request_method(
+    private_key: &SecretString,
+    protected_key: &SecretString,
+) -> Result<InitUserCryptoMethod> {
+    Ok(InitUserCryptoMethod::AuthRequest {
+        request_private_key: private_key.expose_secret().parse().map_err(internal)?,
+        protected_user_key: protected_key.expose_secret().parse().map_err(internal)?,
+    })
 }
 
 /// Fills fields the SDK requires but Vaultwarden does not always send (`type` is missing in
@@ -3038,6 +3050,17 @@ mod tests {
         assert_eq!(k["org-a"], "4.AAAA");
         assert!(!k.contains_key("org-b"));
         assert!(org_keys_of(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn auth_request_method_takes_the_stored_texts() {
+        let key = SecretString::from("MIIB".to_owned());
+        let shared = SecretString::from("4.AAAA".to_owned());
+        assert!(matches!(
+            auth_request_method(&key, &shared),
+            Ok(InitUserCryptoMethod::AuthRequest { .. })
+        ));
+        assert!(auth_request_method(&key, &SecretString::from("x".to_owned())).is_err());
     }
 
     #[test]

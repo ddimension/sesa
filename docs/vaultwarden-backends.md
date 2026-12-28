@@ -21,7 +21,7 @@ All variants implement the trait `VaultBackend` (see [Architecture](architecture
 
 ## backend-sdk (`crates/sesa-backend-sdk`, P1.2)
 
-`SdkBackend::new(&InstanceConfig, &AccountConfig, state_dir)` implements `VaultBackend` on top of the Bitwarden SDK (rev `e78c632cb4daefaa10b7ec8fd485fd11cf7f1cc1`, crates `bitwarden-core` (feature `internal`), `-crypto`, `-vault`, `-api-api`, `-collections`). The SDK does crypto only (unlock, decrypt/encrypt, TOTP); HTTP, login flows, sync and the websocket are our own code (the SDK login needs a `TokenHandler`).
+`SdkBackend::new(&InstanceConfig, &AccountConfig, state_dir)` implements `VaultBackend` on top of the Bitwarden SDK (rev `1de9a6a8fa3a2839601cf5b0789cde2611406f2b`, crates `bitwarden-core` (feature `internal`), `-crypto`, `-vault`, `-api-api`, `-collections`). The SDK does crypto only (unlock, decrypt/encrypt, TOTP); HTTP, login flows, sync and the websocket are our own code (the SDK login needs a `TokenHandler`).
 
 | Feature | Status |
 |---|---|
@@ -57,9 +57,9 @@ Behaviour notes:
 - **Runtime:** the SDK HTTP client loads the system CA certificates and panics without a CA bundle (see [Spike A](spikes/spike-a-sdk-vaultwarden.md)).
 - **Tests:** unit tests in the crate; integration tests `tests/testenv.rs` (ignored by default) against the [test environment](test-environment.md): `scripts/hostnet-test.sh` (sandbox shells) or `cargo test -p sesa-backend-sdk --test testenv -- --ignored --test-threads=1`. The test environment raises the login rate limit (`LOGIN_RATELIMIT_*` and `UNAUTHENTICATED_RATELIMIT_*` in `testenv/compose.yaml`), so no waiting between runs is needed.
 
-### Lockfile and the yanked `p521`
+### SDK revision and lockfile
 
-The SDK pins `p521 = "=0.14.0"`, which is yanked on crates.io, so a fresh resolution fails. Cargo keeps a yanked version that is already in `Cargo.lock`. Therefore the `[[package]] name = "p521" version = "0.14.0"` entry (with its checksum) was copied from `spikes/spike-a-sdk/Cargo.lock` into the root `Cargo.lock` before the first resolution; cargo then resolved the rest. Rules: always commit `Cargo.lock`; never run `cargo update` blindly (it can drop the entry and break resolution); when bumping the SDK rev, copy the new `p521` entry from the SDK's `Cargo.lock` (same rev) first, and re-check this section. All SDK crates are declared once in the root `Cargo.toml` (`[workspace.dependencies]`) with the same rev.
+The SDK pins some crypto crates exactly (`argon2`, `p256`, `p384`, `p521`, `xaes-256-gcm`). If one of these versions is yanked on crates.io, a fresh resolution fails ("version ... is yanked") until the rev moves to a commit with a newer pin; Cargo keeps a yanked version only while it is in `Cargo.lock`. This happened with `p521` 0.14.0 at rev `e78c632`; the current rev uses 0.14.1, so `cargo update` works. Always commit `Cargo.lock`. The SDK also needs `rusqlite` below 0.44, and only one crate may link SQLite, so `sesad` follows that bound. All SDK crates are declared once in the root `Cargo.toml` (`[workspace.dependencies]`) with the same rev.
 
 ### Agent-created secrets (P2.7a)
 
@@ -97,7 +97,7 @@ Placement of agent-created attachments: the attachment is uploaded to the inbox 
 
 - `export_user_key` / `unlock_with_user_key`: the SDK backend re-initialises crypto with `InitUserCryptoMethod::DecryptedKey`, re-syncs and rebuilds the cache. Tokens are kept across `lock()`; a token request happens only if the access token has expired.
 - Login with device: see [spike C](spikes/spike-c-login-with-device.md); implemented in `sesa-backend-sdk/src/device_login.rs` (`InitUserCryptoMethod::AuthRequest`).
-- Remember token store: `keyring` crate v3 (Secret Service via libdbus, vendored; MIT/Apache-2.0), file fallback, `SESA_KEYRING=off`.
+- Remember token store: the store crates of `keyring-core` (Secret Service over `zbus`, Windows Credential Manager; MIT/Apache-2.0; [ADR 0043](adr/0043-tls-and-keyring-access.md)), file fallback, `SESA_KEYRING=off`.
 
 ## Sends (P2.12)
 

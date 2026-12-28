@@ -42,10 +42,11 @@ fn alice() -> AccountId {
 
 // --------------------------------------------------------------------------- keys and tokens
 
-fn rsa_key() -> &'static rsa::RsaPrivateKey {
-    static K: OnceLock<rsa::RsaPrivateKey> = OnceLock::new();
+fn rsa_key() -> &'static rsa::PrivateKey {
+    static K: OnceLock<rsa::PrivateKey> = OnceLock::new();
     K.get_or_init(|| {
-        rsa::RsaPrivateKey::new(&mut ssh_key::rand_core::OsRng, 2048).expect("rsa key")
+        rsa::PrivateKey::new(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), 2048)
+            .expect("rsa key")
     })
 }
 
@@ -60,11 +61,11 @@ fn ec_key() -> &'static p256::ecdsa::SigningKey {
 fn rsa_jwk(kid: &str) -> Value {
     let k = rsa_key();
     json!({"kty":"RSA","kid":kid,"use":"sig","alg":"RS256",
-        "n": B64U.encode(k.n().to_bytes_be()), "e": B64U.encode(k.e().to_bytes_be())})
+        "n": B64U.encode(k.n_bytes()), "e": B64U.encode(k.e_bytes())})
 }
 
 fn ec_jwk(kid: &str) -> Value {
-    let p = ec_key().verifying_key().to_encoded_point(false);
+    let p = ec_key().verifying_key().to_sec1_point(false);
     json!({"kty":"EC","crv":"P-256","kid":kid,"use":"sig","alg":"ES256",
         "x": B64U.encode(p.x().unwrap()), "y": B64U.encode(p.y().unwrap())})
 }

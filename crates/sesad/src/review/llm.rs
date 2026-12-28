@@ -506,7 +506,9 @@ async fn complete(
     // no redirects (a token must not follow one), no environment proxies (metadata goes to the
     // configured endpoint only, directly or through the configured SOCKS5 proxy)
     let proxy = cfg.proxy_url().map_err(|_| "bad proxy".to_owned())?;
+    let tls = sesa_core::tls::http_client_config().map_err(|_| "http client".to_owned())?;
     let mut builder = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .timeout(Duration::from_secs(call.timeout_secs))
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();

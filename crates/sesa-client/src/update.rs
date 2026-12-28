@@ -81,7 +81,9 @@ pub fn parse_latest(body: &[u8]) -> Result<Release, String> {
 /// One GET of [`LATEST_URL`], without any identification beyond the program name.
 pub async fn fetch_latest() -> Result<Release, String> {
     let err = |e: reqwest::Error| e.to_string();
+    let tls = sesa_core::tls::http_client_config().map_err(|e| e.to_string())?;
     let client = reqwest::Client::builder()
+        .tls_backend_preconfigured(tls)
         .https_only(true)
         .timeout(Duration::from_secs(30))
         .user_agent("sesa")

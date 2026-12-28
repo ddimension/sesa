@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use common::*;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sesa_backend::mock::MockItem;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::AccountId;
@@ -15,7 +17,6 @@ use sesa_ipc::proto::*;
 use sesa_ipc::transport::LocalStream;
 use sesad::accounts::MockFactory;
 use sesad::sshagent::wire::{self, put_string, put_u32};
-use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 
 const CFG_LIST: &str = r#"
@@ -33,10 +34,10 @@ struct TestKey {
 impl TestKey {
     fn new(alg: Algorithm) -> Self {
         let private = match alg {
-            Algorithm::Rsa { .. } => {
-                PrivateKey::from(ssh_key::private::RsaKeypair::random(&mut OsRng, 2048).unwrap())
-            }
-            alg => PrivateKey::random(&mut OsRng, alg).unwrap(),
+            Algorithm::Rsa { .. } => PrivateKey::from(
+                ssh_key::private::RsaKeypair::random(&mut UnwrapErr(SysRng), 2048).unwrap(),
+            ),
+            alg => PrivateKey::random(&mut UnwrapErr(SysRng), alg).unwrap(),
         };
         let text = private.to_openssh(LineEnding::LF).unwrap().to_string();
         Self { private, text }
@@ -136,8 +137,8 @@ fn userauth_data(session_id: &[u8], user: &str) -> Vec<u8> {
 }
 
 fn verify(key: &TestKey, data: &[u8], blob: &[u8]) -> bool {
-    use ssh_encoding::Decode;
-    let mut r = blob;
+    use ssh_encoding::{Decode, Decoder};
+    let mut r = Decoder::new(blob).unwrap();
     let sig = ssh_key::Signature::decode(&mut r).unwrap();
     signature::Verifier::verify(key.private.public_key().key_data(), data, &sig).is_ok()
 }

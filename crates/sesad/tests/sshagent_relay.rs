@@ -15,6 +15,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use common::{BASE_CONFIG, Client, H};
 use ed25519_dalek::{Signer, SigningKey};
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use sesa_backend::mock::MockItem;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, RequestId};
@@ -24,7 +26,6 @@ use sesa_ipc::proto::*;
 use sesad::accounts::MockFactory;
 use sesad::relay::{Relay, RelayOptions};
 use sesad::sshagent::wire::{self, put_string, put_u32};
-use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{UnixListener, UnixStream};
@@ -39,7 +40,7 @@ struct TestKey {
 
 impl TestKey {
     fn new() -> Self {
-        let private = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let private = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
         let text = private.to_openssh(LineEnding::LF).unwrap().to_string();
         Self { private, text }
     }

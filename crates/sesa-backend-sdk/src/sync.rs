@@ -490,7 +490,7 @@ mod tests {
             }
             if self
                 .fail_refresh
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
                 .is_ok()
             {
                 return Err(BackendError::Network("server error 503".into()));
