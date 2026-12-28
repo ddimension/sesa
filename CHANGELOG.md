@@ -21,6 +21,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 - Build containers: the Docker library base images come from `mirror.gcr.io`, with public.ecr.aws and Docker Hub as fallbacks (`scripts/docker-image.sh`); a rate-limited mirror (`429 Data limit exceeded` on shared CI runners) no longer fails the static build or the release.
 - Windows tests under wine: the PowerShell wrapper tests skip where Windows PowerShell cannot run (never in CI).
+- Release workflow: the publish job no longer fails on the `assets/` folder of the checkout (it collects the files in `release-assets/`).
 
 ## [0.4.2] - 2026-12-28
 

@@ -415,13 +415,14 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
         run: |
-          mkdir -p assets
-          find artifacts -type f -exec cp {} assets/ \;
-          sig="assets/sesa_${VERSION}_x64.msi.sig"
+          # not assets/: the checkout has a folder of that name (assets/polkit)
+          mkdir -p release-assets
+          find artifacts -type f -exec cp {} release-assets/ \;
+          sig="release-assets/sesa_${VERSION}_x64.msi.sig"
           if [ -f "$sig" ]; then
-            scripts/latest-json.sh "$VERSION" "$sig" release-notes/notes.md > assets/latest.json
+            scripts/latest-json.sh "$VERSION" "$sig" release-notes/notes.md > release-assets/latest.json
           fi
-          cd assets
+          cd release-assets
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS
@@ -439,9 +440,9 @@ jobs:
           esac
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" "${edit[@]}" --title "sesa $VERSION" --notes-file release-notes/notes.md
-            gh release upload "$TAG" assets/* --clobber
+            gh release upload "$TAG" release-assets/* --clobber
           else
-            gh release create "$TAG" assets/* --verify-tag "${kind[@]}" --title "sesa $VERSION" \
+            gh release create "$TAG" release-assets/* --verify-tag "${kind[@]}" --title "sesa $VERSION" \
               --notes-file release-notes/notes.md
           fi
       # Publish the .deb files in the APT repository (ddimension/debian_repository,
