@@ -1,5 +1,12 @@
 //! The thread callback alone (without the restricted default DACL), Windows. A test binary of
 //! its own: the change is process-wide.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
 

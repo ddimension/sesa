@@ -24,6 +24,9 @@ use windows_sys::Win32::System::Threading::{
 use crate::windows::wide;
 
 /// The native image path of the running process `pid`.
+///
+/// # Errors
+/// If the process cannot be opened or queried.
 pub fn process_image_nt(pid: u32) -> io::Result<String> {
     // SAFETY: plain call; a null handle is an error.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -33,6 +36,10 @@ pub fn process_image_nt(pid: u32) -> io::Result<String> {
     // SAFETY: a fresh handle that we own.
     let h = unsafe { OwnedHandle::from_raw_handle(h) };
     let mut buf = vec![0u16; 32768];
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the length of a fixed buffer of 32768 units"
+    )]
     let mut len = buf.len() as u32;
     // SAFETY: the buffer has `len` elements.
     if unsafe {
@@ -40,7 +47,7 @@ pub fn process_image_nt(pid: u32) -> io::Result<String> {
             h.as_raw_handle(),
             PROCESS_NAME_NATIVE,
             buf.as_mut_ptr(),
-            &mut len,
+            &raw mut len,
         )
     } == 0
     {
@@ -59,6 +66,9 @@ pub const SERVER_PROGRAMS: [&str; 3] = ["sesad.exe", "sesa.exe", "sesa-gui.exe"]
 ///
 /// Debug builds also take any program in the own directory, below it or next to it (test
 /// binaries live in `target\debug\deps`).
+///
+/// # Errors
+/// If an image path cannot be read.
 pub fn is_sesa_server(pid: u32) -> io::Result<bool> {
     // SAFETY: plain call.
     let me = unsafe { GetCurrentProcessId() };
@@ -87,6 +97,9 @@ fn trusted_server(server: &str, own: &str, debug: bool) -> bool {
 
 /// The native path that the DOS path `path` (`C:\...`, also with `\\?\`) names in the global
 /// namespace. No link is followed; network paths are refused.
+///
+/// # Errors
+/// If `path` is not an absolute path on a local drive, or the drive cannot be queried.
 pub fn global_nt_path(path: &Path) -> io::Result<String> {
     let invalid = || {
         io::Error::new(
@@ -105,6 +118,10 @@ pub fn global_nt_path(path: &Path) -> io::Result<String> {
     let name = wide(format!(r"Global\{drive}:"));
     let mut buf = [0u16; 1024];
     // SAFETY: NUL-terminated name; the buffer has `len` elements.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the length of a fixed buffer of 1024 units"
+    )]
     let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) };
     if n == 0 {
         return Err(io::Error::last_os_error());
@@ -126,16 +143,19 @@ pub fn global_nt_path(path: &Path) -> io::Result<String> {
 }
 
 /// Whether two native paths name the same file (Windows ignores case).
+#[must_use]
 pub fn same_nt_path(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
 /// The directory of a native path.
+#[must_use]
 pub fn nt_parent(path: &str) -> &str {
     path.rsplit_once('\\').map_or("", |(dir, _)| dir)
 }
 
 /// The file name of a native path.
+#[must_use]
 pub fn nt_file_name(path: &str) -> &str {
     path.rsplit_once('\\').map_or(path, |(_, name)| name)
 }
@@ -143,6 +163,9 @@ pub fn nt_file_name(path: &str) -> &str {
 /// Refuses a trusted program path that goes through a junction, symbolic link or other reparse
 /// point, or (unless `allow_hard_links`; cargo hard-links its build results) whose file has a
 /// second name.
+///
+/// # Errors
+/// If a component cannot be inspected, is a reparse point or (unless allowed) a hard link.
 pub fn check_plain_path(path: &Path, allow_hard_links: bool) -> io::Result<()> {
     let refuse = |what: &str, p: &Path| {
         Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{what}: {}", p.display())))
@@ -155,7 +178,7 @@ pub fn check_plain_path(path: &Path, allow_hard_links: bool) -> io::Result<()> {
         // SAFETY: zero is valid for this plain struct.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: valid handle and out pointer.
-        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &mut info) } == 0 {
+        if unsafe { GetFileInformationByHandle(f.as_raw_handle(), &raw mut info) } == 0 {
             return Err(io::Error::last_os_error());
         }
         if info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {

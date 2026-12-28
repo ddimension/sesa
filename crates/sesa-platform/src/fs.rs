@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 /// Why [`check_private`] refused a path. Contains no file content.
 #[derive(Debug)]
 pub enum PrivacyError {
+    /// The path could not be inspected.
     Io(io::Error),
     /// A symlink (or, on Windows, any reparse point such as a junction).
     Link,
@@ -43,6 +44,9 @@ impl From<io::Error> for PrivacyError {
 /// `std::fs::canonicalize` without the verbatim prefix that Windows adds to drive paths
 /// (`\\?\C:\x` -> `C:\x`): canonical paths are compared with the working directories of other
 /// processes, matched by policies and shown to people, none of which use that form.
+///
+/// # Errors
+/// If `path` cannot be resolved.
 pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let p = std::fs::canonicalize(path)?;
     #[cfg(windows)]
@@ -61,6 +65,7 @@ pub fn canonicalize(path: impl AsRef<Path>) -> io::Result<PathBuf> {
 /// True if `path` is `prefix` or lies below it, compared component by component. Windows file
 /// names are matched without regard to case (and `/` equals `\\`); elsewhere this is
 /// [`Path::starts_with`].
+#[must_use]
 pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -74,10 +79,12 @@ pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
 }
 
 /// True if both name the same path (Windows: without regard to case).
+#[must_use]
 pub fn path_eq(a: &Path, b: &Path) -> bool {
     path_starts_with(a, b) && path_starts_with(b, a)
 }
 
+/// Compares two path components without regard to case.
 #[cfg(windows)]
 fn same_component(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
     a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase()
@@ -85,6 +92,7 @@ fn same_component(a: std::path::Component<'_>, b: std::path::Component<'_>) -> b
 
 /// True for a symlink; on Windows also for any other reparse point (junctions, mount points).
 /// `meta` must come from `symlink_metadata`.
+#[must_use]
 pub fn is_link(meta: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -99,6 +107,9 @@ pub fn is_link(meta: &Metadata) -> bool {
 
 /// Creates `dir` and its missing parents as private directories. Existing directories are left
 /// as they are.
+///
+/// # Errors
+/// If a directory cannot be created.
 pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -123,6 +134,9 @@ pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
 }
 
 /// Creates one private directory; fails if it exists.
+///
+/// # Errors
+/// If the path exists or the directory cannot be created.
 pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -136,6 +150,9 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
 }
 
 /// Creates a new private file for writing; fails if the path exists (symlinks are not followed).
+///
+/// # Errors
+/// If the path exists or the file cannot be created.
 pub fn create_private_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
@@ -155,6 +172,9 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
 
 /// Like [`create_private_file`] for short-lived content: on Windows the file is marked
 /// `TEMPORARY` (the cache manager avoids writing it to disk when it can) and not content-indexed.
+///
+/// # Errors
+/// If the path exists or the file cannot be created.
 pub fn create_private_temp_file(path: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
@@ -167,6 +187,9 @@ pub fn create_private_temp_file(path: &Path) -> io::Result<File> {
 }
 
 /// Restricts an existing file or directory to the current user.
+///
+/// # Errors
+/// If the path cannot be inspected or its permissions cannot be changed.
 pub fn set_private(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -182,6 +205,9 @@ pub fn set_private(path: &Path) -> io::Result<()> {
 
 /// Verifies that `path` is not a link, belongs to the current user and grants nobody else access
 /// (Windows: besides SYSTEM and Administrators).
+///
+/// # Errors
+/// If the path cannot be inspected, is a link, or is owned by or accessible to others.
 pub fn check_private(path: &Path) -> Result<(), PrivacyError> {
     let m = std::fs::symlink_metadata(path)?;
     if is_link(&m) {
