@@ -8,6 +8,9 @@ use std::io;
 ///
 /// The buffer must not be reallocated or freed while locked; call [`unlock`] with the same slice
 /// before that. Locks do not nest and work on whole pages.
+///
+/// # Errors
+/// If the system refuses to lock the pages, for example because of the limit.
 #[allow(unsafe_code)]
 pub fn lock(buf: &[u8]) -> io::Result<()> {
     if buf.is_empty() {

@@ -13,12 +13,16 @@ impl UserId {
         Self(s.into())
     }
 
+    /// The textual form: uid in decimal or a `S-1-...` SID.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
     /// The 32-bit number used where the wire and process structures carry a `uid`: the uid
     /// itself on Unix, a hash of the SID on Windows (compare [`UserId`]s where it matters).
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation, reason = "the hash is folded to 32 bits on purpose")]
     pub fn numeric(&self) -> u32 {
         self.0.parse().unwrap_or_else(|_| {
             let h = fnv1a(self.0.as_bytes());
@@ -34,12 +38,18 @@ impl fmt::Display for UserId {
 }
 
 /// The user this process runs as (effective uid / token user).
+///
+/// # Errors
+/// Never on Unix.
 #[cfg(unix)]
 pub fn current_user_id() -> io::Result<UserId> {
     Ok(UserId(current_uid().to_string()))
 }
 
 /// The user this process runs as (effective uid / token user).
+///
+/// # Errors
+/// If the token of the process cannot be read.
 #[cfg(windows)]
 pub fn current_user_id() -> io::Result<UserId> {
     crate::windows::current_user_sid().map(UserId)
@@ -47,6 +57,7 @@ pub fn current_user_id() -> io::Result<UserId> {
 
 /// [`UserId::numeric`] of the current user (`geteuid` on Unix).
 #[cfg(unix)]
+#[must_use]
 pub fn current_uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
     #[allow(unsafe_code)]
@@ -57,12 +68,16 @@ pub fn current_uid() -> u32 {
 
 /// [`UserId::numeric`] of the current user; `u32::MAX` if the token cannot be read.
 #[cfg(windows)]
+#[must_use]
 pub fn current_uid() -> u32 {
     current_user_id().map_or(u32::MAX, |u| u.numeric())
 }
 
 /// Short, stable hash of the current user (16 hex characters), for per-user object names.
 /// Not a secret and not an authentication: access control is done by the object's permissions.
+///
+/// # Errors
+/// If the current user cannot be determined.
 pub fn user_hash() -> io::Result<String> {
     Ok(short_hash(current_user_id()?.as_str()))
 }
@@ -72,6 +87,9 @@ pub fn user_hash() -> io::Result<String> {
 /// on first use in `<profile>\AppData\Local\sesa\pipe-secret`, private to the user. The
 /// profile comes from the system (`GetUserProfileDirectory`), not from the environment, so
 /// that clients and daemon agree whatever their environment says.
+///
+/// # Errors
+/// If the profile directory cannot be found or the secret cannot be read or created.
 #[cfg(windows)]
 pub fn pipe_secret() -> io::Result<String> {
     static SECRET: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -99,6 +117,7 @@ fn secret_in(dir: &std::path::Path) -> io::Result<String> {
         }
         crate::fs::create_private_dir_all(dir)?;
         let random = crate::windows::random_16()?;
+        #[expect(clippy::format_collect, reason = "16 bytes, formatted once per profile")]
         let text: String = random.iter().map(|b| format!("{b:02x}")).collect();
         let tmp = dir.join(format!("pipe-secret.{}.{}", std::process::id(), &text[..8]));
         crate::windows::create_file(&tmp, false)?.write_all(text.as_bytes())?;
@@ -115,15 +134,18 @@ fn secret_in(dir: &std::path::Path) -> io::Result<String> {
 }
 
 /// FNV-1a 64 of `s` as 16 hex characters. Stable across processes and releases.
+#[must_use]
 pub fn short_hash(s: &str) -> String {
     format!("{:016x}", fnv1a(s.as_bytes()))
 }
 
+/// FNV-1a, 64 bit.
 fn fnv1a(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ u64::from(*c)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Stable id of this machine: `/etc/machine-id` on Unix, `MachineGuid` on Windows.
+#[must_use]
 pub fn machine_id() -> Option<String> {
     #[cfg(unix)]
     let v = std::fs::read_to_string("/etc/machine-id").ok();
@@ -133,6 +155,7 @@ pub fn machine_id() -> Option<String> {
 }
 
 /// Host name: the kernel's on Linux, `%COMPUTERNAME%` on Windows.
+#[must_use]
 pub fn host_name() -> Option<String> {
     #[cfg(unix)]
     let v = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
@@ -142,6 +165,7 @@ pub fn host_name() -> Option<String> {
 }
 
 /// Login name from the environment (`USER` / `USERNAME`).
+#[must_use]
 pub fn user_name() -> Option<String> {
     let k = if cfg!(windows) { "USERNAME" } else { "USER" };
     std::env::var(k).ok().filter(|u| !u.is_empty())
@@ -150,6 +174,7 @@ pub fn user_name() -> Option<String> {
 /// Windows: name of the logon task of `sesad` in the Task Scheduler library; one per user (the SID
 /// keeps the tasks of several users apart). Shared by `sesad`, which registers it, and
 /// `sesa doctor`, which checks it.
+#[must_use]
 pub fn logon_task_name(user_sid: &str) -> String {
     format!(r"\sesa\sesad-{user_sid}")
 }
@@ -159,6 +184,9 @@ pub fn logon_task_name(user_sid: &str) -> String {
 pub const LOGON_TASK_MARKER: &str = "logon-task";
 
 /// Creates [`LOGON_TASK_MARKER`] in `state_dir`; keeps an existing one.
+///
+/// # Errors
+/// If the directory or the marker cannot be created.
 pub fn record_logon_task(state_dir: &std::path::Path) -> io::Result<()> {
     crate::fs::create_private_dir_all(state_dir)?;
     match crate::fs::create_private_file(&state_dir.join(LOGON_TASK_MARKER)) {

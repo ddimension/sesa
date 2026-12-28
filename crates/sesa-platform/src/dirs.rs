@@ -13,9 +13,13 @@ use std::path::{Path, PathBuf};
 /// The resolved directories (not created).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandardDirs {
+    /// Settings of the user.
     pub config_dir: PathBuf,
+    /// Data that persists across sessions.
     pub state_dir: PathBuf,
+    /// Sockets and other data of the running session.
     pub runtime_dir: PathBuf,
+    /// Short-lived files.
     pub temp_dir: PathBuf,
 }
 
@@ -57,6 +61,7 @@ pub fn standard_dirs_from(get: impl Fn(&str) -> Option<String>) -> Option<Standa
 }
 
 /// [`standard_dirs_from`] with the process environment.
+#[must_use]
 pub fn standard_dirs() -> Option<StandardDirs> {
     standard_dirs_from(|k| std::env::var(k).ok())
 }

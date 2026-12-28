@@ -1,5 +1,12 @@
 //! Thread and token hardening (Windows). A test binary of its own: the changes are
 //! process-wide and cannot be undone.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
 

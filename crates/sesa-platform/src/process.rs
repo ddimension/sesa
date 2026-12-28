@@ -25,6 +25,9 @@ pub const SELF_GONE: &str = "sesa was updated or removed while this agent sessio
 /// Linux reports `/usr/bin/sesa (deleted)` once a package update has replaced the file under a
 /// long-running process (`sesa mcp`); such a path cannot be executed. The file now installed
 /// under the old name is then used (same installation, newer version), else an error.
+///
+/// # Errors
+/// If the executable path cannot be determined or the file is gone.
 pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
     let exe = std::env::current_exe()?;
     #[cfg(target_os = "linux")]
@@ -32,6 +35,7 @@ pub fn self_exe() -> std::io::Result<std::path::PathBuf> {
     Ok(exe)
 }
 
+/// Maps a `(deleted)` executable path to the file now installed under that name.
 #[cfg(target_os = "linux")]
 fn replaced_exe(exe: std::path::PathBuf) -> std::io::Result<std::path::PathBuf> {
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
