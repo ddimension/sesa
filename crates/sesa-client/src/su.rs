@@ -649,6 +649,7 @@ mod tests {
     /// A chain through a real `sh` with a fake `su` that records its target user and
     /// evaluates its `-c` argument: every layer of quoting survives, the step markers come in
     /// chain order and the command runs last.
+    #[cfg(unix)]
     #[test]
     fn a_chain_nests_the_su_calls_and_quotes_every_layer() {
         let dir = std::env::temp_dir().join(format!("sesa-su-chain-{}", uuid::Uuid::new_v4()));
