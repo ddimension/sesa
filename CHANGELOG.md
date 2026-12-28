@@ -17,8 +17,6 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Docs: placeholders like `<host>` outside of code were invisible on GitHub, and table rows with a pipe inside code lost their last cells. All Markdown files follow the rules in `.markdownlint-cli2.jsonc` now.
-
-### Fixed
 - Build containers: the Docker library base images come from `mirror.gcr.io`, with public.ecr.aws and Docker Hub as fallbacks (`scripts/docker-image.sh`); a rate-limited mirror (`429 Data limit exceeded` on shared CI runners) no longer fails the static build or the release.
 - Windows tests under wine: the PowerShell wrapper tests skip where Windows PowerShell cannot run (never in CI).
 - Release workflow: the publish job no longer fails on the `assets/` folder of the checkout (it collects the files in `release-assets/`).
