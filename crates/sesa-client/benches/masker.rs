@@ -3,10 +3,18 @@
 //! masker on pseudo-random text with four dummy secrets. Set `BENCH_MIB` to change the size
 //! (default 256 for the new masker, the naive one runs on a 1/16 sample and is extrapolated).
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "benchmark: a panic is the failure report"
+)]
+
 use std::time::Instant;
 
 use sesa_client::masker::{Masker, encodings};
 
+/// Dummy values to mask.
 const SECRETS: [&str; 4] = [
     "dummy-secret-one-0123",
     "another/dummy+value==",
@@ -14,6 +22,7 @@ const SECRETS: [&str; 4] = [
     "token_ABCDEFGH_ijklmnop",
 ];
 
+/// Deterministic printable filler with line breaks.
 fn text(len: usize) -> Vec<u8> {
     let mut seed = 0x9e37_79b9_u32;
     (0..len)
@@ -52,7 +61,8 @@ fn main() {
     let sample = &data[..data.len() / 16];
     let t = Instant::now();
     let found = naive(&patterns, sample);
-    let old = sample.len() as f64 / (1 << 20) as f64 / t.elapsed().as_secs_f64();
+    #[expect(clippy::cast_precision_loss, reason = "throughput figure for humans")]
+    let old = sample.len() as f64 / f64::from(1 << 20) / t.elapsed().as_secs_f64();
     println!("old (naive, {found} matches): {old:.1} MiB/s");
 
     for chunk in [64 * 1024, 8 * 1024] {
@@ -68,7 +78,8 @@ fn main() {
         out.clear();
         m.finish_into(&mut out);
         written += out.len();
-        let new = data.len() as f64 / (1 << 20) as f64 / t.elapsed().as_secs_f64();
+        #[expect(clippy::cast_precision_loss, reason = "throughput figure for humans")]
+        let new = data.len() as f64 / f64::from(1 << 20) / t.elapsed().as_secs_f64();
         println!(
             "new (aho-corasick, {} KiB chunks, {} MiB): {new:.1} MiB/s ({:.0}x), out {written} B",
             chunk / 1024,

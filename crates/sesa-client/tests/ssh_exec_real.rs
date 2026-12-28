@@ -2,7 +2,7 @@
 //! vault key offered through the daemon's one-shot agent socket (`IdentitiesOnly`,
 //! `IdentityAgent`, `IdentityFile=<public key>`), secrets delivered over stdin, and the host
 //! inventory: the first contact (real `ssh-keyscan`, approval with the daemon's host line), the
-//! sesa-managed known_hosts with the session-bind host-key check against the inventory, the
+//! sesa-managed `known_hosts` with the session-bind host-key check against the inventory, the
 //! recorded key and the facts collected from the real system. Ignored by default; run it where
 //! an sshd is reachable (`scripts/test-ssh-real.sh` does that in a throwaway container):
 //!
@@ -14,8 +14,22 @@
 //! The user's `known_hosts` is not used (the host is learned through the first-contact
 //! approval); the test writes the public half of a fresh throwaway key to
 //! `SESA_REAL_SSH_AUTH`. Dummy data only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
 #![cfg(unix)]
+#![expect(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::too_many_lines,
+    clippy::large_futures,
+    reason = "end-to-end scenarios read as one script with short fixture names"
+)]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -241,7 +255,7 @@ async fn real_openssh_with_a_vault_key_and_a_secret() {
     assert_eq!(o.stdout.trim(), "second", "{:?}", o.stderr);
     // forgetting the host makes the next call a first contact again
     approver.host_forget(host.clone()).await.unwrap();
-    assert!(approver.hosts_list(None).await.unwrap().is_empty());
+    assert_eq!(approver.hosts_list(None).await.unwrap(), [] as [sesa_client::proto::HostInfo; 0]);
 }
 
 /// Runs one approved `ssh_copy` and returns the outcome.

@@ -30,6 +30,7 @@ pub const ENV_SOCKET: &str = "SESA_ASKPASS_SOCKET";
 pub const HELPER_NAME: &str = "sesa-askpass";
 
 /// True when `argv0` is the helper's name (`.../sesa-askpass`).
+#[must_use]
 pub fn is_helper_name(argv0: &std::ffi::OsStr) -> bool {
     let p = std::path::Path::new(argv0);
     // `sesa-askpass.exe` on Windows
@@ -69,6 +70,7 @@ fn parse_wrapper(
 /// The helper as the environment wrapper of a jump host (Windows): runs the OpenSSH of Windows
 /// (and nothing else) with the askpass variables of that hop, stdio inherited, and returns its
 /// exit code. `None`: `args` is no wrapper call.
+#[must_use]
 pub fn env_wrapper(args: &[std::ffi::OsString]) -> Option<i32> {
     let (env, program, rest) = parse_wrapper(args)?;
     let trusted = crate::ssh_exec::trusted_program("ssh")
@@ -87,6 +89,10 @@ pub fn env_wrapper(args: &[std::ffi::OsString]) -> Option<i32> {
 }
 
 /// Parses the daemon's answer: `Ok(value)` or `Err(message)`.
+///
+/// # Errors
+///
+/// Returns the daemon's message on `ERR`, or a fixed one for an unexpected answer.
 pub fn parse_answer(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     if let Some(v) = raw.strip_prefix(b"OK\n") {
         return Ok(Zeroizing::new(v.to_vec()));
@@ -98,6 +104,7 @@ pub fn parse_answer(raw: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
 }
 
 /// Runs the helper for `prompt`; returns the process exit code.
+#[must_use]
 pub fn run(prompt: &str) -> i32 {
     let Some(path) = std::env::var_os(ENV_SOCKET) else {
         eprintln!("sesa-askpass: {ENV_SOCKET} is not set (the helper is only for ssh_exec)");
@@ -124,6 +131,7 @@ fn prompt_line(prompt: &str) -> String {
     prompt.chars().map(|c| if c.is_control() { ' ' } else { c }).take(512).collect()
 }
 
+/// The socket timeouts keep ssh from hanging if the daemon stops answering.
 #[cfg(unix)]
 fn ask(path: &std::path::Path, prompt: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut s = std::os::unix::net::UnixStream::connect(path)
@@ -142,6 +150,7 @@ fn ask(path: &std::path::Path, prompt: &str) -> Result<Zeroizing<Vec<u8>>, Strin
     parse_answer(&raw)
 }
 
+/// The overall timeout keeps ssh from hanging if the daemon stops answering.
 #[cfg(windows)]
 fn ask(path: &std::path::Path, prompt: &str) -> Result<Zeroizing<Vec<u8>>, String> {
     use sesa_ipc::transport::LocalStream;

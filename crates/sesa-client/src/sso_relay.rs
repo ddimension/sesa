@@ -19,15 +19,23 @@ use tokio::net::{TcpListener, TcpStream};
 pub const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// A bound one-shot listener for the redirect.
+#[derive(Debug)]
 pub struct Catcher {
+    /// Loopback only.
     listener: TcpListener,
+    /// Path of the redirect URI.
     path: String,
+    /// Port the redirect goes to.
     pub port: u16,
 }
 
 impl Catcher {
     /// Binds the port named in the `redirect_uri` of the sign-in `url` (only `localhost` ports
     /// 8065-8070). A busy port is an error: the hub's redirect URI cannot be changed here.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the URL has no allowed redirect port or it is busy.
     pub async fn bind(url: &str) -> Result<Self, String> {
         let t = cb::redirect_target(url)?;
         let listener = TcpListener::bind(("127.0.0.1", t.port)).await.map_err(|e| {
@@ -41,12 +49,17 @@ impl Catcher {
     }
 
     /// Waits for the redirect and returns its raw query string (never log it).
+    ///
+    /// # Errors
+    ///
+    /// Returns a message on timeout.
     pub async fn wait(&self, timeout: Duration) -> Result<String, String> {
         tokio::time::timeout(timeout, self.accept_loop())
             .await
             .map_err(|_| "SSO sign-in timed out".to_owned())
     }
 
+    /// Ignores anything but the expected callback.
     async fn accept_loop(&self) -> String {
         loop {
             let Ok((mut s, _)) = self.listener.accept().await else {
@@ -69,10 +82,12 @@ impl Catcher {
 }
 
 /// The `login_input` value that relays `query` to the hub.
+#[must_use]
 pub fn relay_input(query: &str) -> SecretValue {
     SecretValue::new(format!("sso_callback:{query}"))
 }
 
+/// First line of the HTTP request; `None` if unusable.
 async fn read_request_line(s: &mut TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];

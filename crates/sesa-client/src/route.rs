@@ -4,7 +4,7 @@
 //! ssh configuration names it; either way sesa builds the route itself: every hop is an inner
 //! `ssh -W host:port` that is hardened exactly like the destination (see
 //! [`crate::ssh_exec::build_prefix_via`]), pinned to the hop's host key in the sesa-managed
-//! known_hosts file and authenticated with the hop's own login (a vault key through its own
+//! `known_hosts` file and authenticated with the hop's own login (a vault key through its own
 //! one-shot agent socket, the caller's agent, or a vault password through its own askpass
 //! socket). The inner commands are nested through `-o ProxyCommand=`; OpenSSH runs a
 //! `ProxyCommand` with `$SHELL -c "exec <command>"`, so the command is a safely quoted single
@@ -29,12 +29,15 @@ pub const MAX_HOPS: usize = 3;
 /// One jump host as the agent (or the ssh configuration) named it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hop {
+    /// User to log in with.
     pub user: Option<String>,
     /// Host name or address, without the brackets of an IPv6 literal.
     pub host: String,
+    /// Port, if not the default.
     pub port: Option<u16>,
 }
 
+/// No leading `-` and only a narrow charset, so the word is safe in argv and shells.
 fn word_ok(s: &str, extra: &[char]) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -47,6 +50,10 @@ fn word_ok(s: &str, extra: &[char]) -> bool {
 /// deliberately narrow (ASCII letters, digits, `.`, `_`, `-`; `+` in user names): a hop value
 /// never needs quoting for a shell, never starts with `-`, and never carries whitespace,
 /// commas, `%`, quotes or control characters.
+///
+/// # Errors
+///
+/// Returns a message for an empty or unsafe token.
 pub fn parse_hop(raw: &str) -> Result<Hop, String> {
     let bad = |why: &str| -> String { format!("invalid jump host `{}`: {why}", clean(raw)) };
     let s = raw.trim();
@@ -100,6 +107,7 @@ pub fn parse_hop(raw: &str) -> Result<Hop, String> {
 
 impl Hop {
     /// The normalized `[user@]host[:port]` token (an IPv6 literal in brackets).
+    #[must_use]
     pub fn token(&self) -> String {
         let mut s = String::new();
         if let Some(u) = &self.user {
@@ -120,6 +128,7 @@ impl Hop {
         s
     }
 
+    /// Target for `ssh -G` resolution.
     fn target(&self) -> SshTarget {
         SshTarget {
             host: self.host.clone(),
@@ -130,12 +139,17 @@ impl Hop {
     }
 }
 
+/// Makes untrusted text safe for an error message.
 fn clean(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(80).collect()
 }
 
 /// Validates and normalizes a `jump` list: at most [`MAX_HOPS`] entries, each a
 /// [`parse_hop`] token. Returns the normalized tokens.
+///
+/// # Errors
+///
+/// Fails for too many or invalid entries.
 pub fn normalize_jump(list: &[String]) -> Result<Vec<String>, String> {
     if list.len() > MAX_HOPS {
         return Err(format!("at most {MAX_HOPS} jump hosts are supported"));
@@ -144,12 +158,17 @@ pub fn normalize_jump(list: &[String]) -> Result<Vec<String>, String> {
 }
 
 /// `-J a,b ` for the approved string; empty without a route.
+#[must_use]
 pub fn jump_marker(jump: &[String]) -> String {
     if jump.is_empty() { String::new() } else { format!("-J {} ", jump.join(",")) }
 }
 
 /// Splits the `ProxyJump` value of `ssh -G` (`a,user@b:2222`) into normalized tokens. Only the
 /// plain `[user@]host[:port]` form is supported (no `ssh://` URIs).
+///
+/// # Errors
+///
+/// Fails for a URI form or an invalid hop.
 pub fn parse_config_jump(value: &str) -> Result<Vec<String>, String> {
     value
         .split(',')
@@ -169,6 +188,10 @@ pub fn parse_config_jump(value: &str) -> Result<Vec<String>, String> {
 /// The route the user's ssh configuration gives `dest` through `ProxyJump` (outermost first),
 /// followed hop by hop: the first hop's own `ProxyJump` goes in front. A `ProxyCommand` on a
 /// hop cannot be hardened and is refused.
+///
+/// # Errors
+///
+/// Fails for invalid, too long or `ProxyCommand` chains, or if `ssh -G` fails.
 pub async fn config_route(dest: &Destination) -> Result<Vec<String>, String> {
     let Some(pj) = &dest.proxy_jump else {
         return Ok(Vec::new());
@@ -201,6 +224,10 @@ pub async fn config_route(dest: &Destination) -> Result<Vec<String>, String> {
 
 /// Resolves every hop of a route with `ssh -G` (the user's configuration supplies `HostName`,
 /// `Port`, `User`). A hop's own `ProxyJump`/`ProxyCommand` is overridden by the route.
+///
+/// # Errors
+///
+/// Fails if a token is invalid or `ssh -G` fails.
 pub async fn resolve_hops(tokens: &[String]) -> Result<Vec<(Hop, Destination)>, String> {
     let mut out = Vec::new();
     for t in tokens {
@@ -216,11 +243,15 @@ pub async fn resolve_hops(tokens: &[String]) -> Result<Vec<(Hop, Destination)>, 
 pub struct HopLaunch {
     /// Host, user and port of the hop as the route names them.
     pub target: SshTarget,
+    /// Key or other identity of the hop.
     pub identity: Identity,
+    /// `known_hosts` file of the hop.
     pub known_hosts: Option<PathBuf>,
+    /// How the hop's password is delivered.
     pub auth: PasswordAuth,
     /// `HostKeyAlias` of the hop (`host` or `[host]:port`, as the inventory stores it).
     pub alias: Option<String>,
+    /// Use `KnownHostsCommand`.
     pub known_hosts_command: bool,
     /// Askpass environment of this hop only (`SSH_ASKPASS`, ...): set with `env` in front of the
     /// inner ssh so that it answers prompts of this hop's host and no other.
@@ -230,6 +261,7 @@ pub struct HopLaunch {
 }
 
 /// The `host:port` argument of `-W` for a resolved host (IPv6 literals in brackets).
+#[must_use]
 pub fn forward_spec(hostname: &str, port: u16) -> String {
     if hostname.contains(':') {
         format!("[{hostname}]:{port}")
@@ -241,6 +273,10 @@ pub fn forward_spec(hostname: &str, port: u16) -> String {
 /// Joins `words` into one shell command line (every word single-quoted when needed). Refuses
 /// `%` (ssh expands `%h`, `%p`, ... in a `ProxyCommand`, and nested commands would be expanded
 /// once more per level) and control characters.
+///
+/// # Errors
+///
+/// Fails for such a word.
 pub fn proxy_command_line(words: &[String]) -> Result<String, String> {
     proxy_command_line_for(words, cfg!(windows))
 }
@@ -301,6 +337,10 @@ fn proxy_command_line_for(words: &[String], windows: bool) -> Result<String, Str
 /// of the ssh configuration for that host does not apply). `ssh_program` and `env_program` are
 /// absolute paths when the caller resolved them from the trusted directories; `env_program`
 /// is `env`, on Windows the askpass helper.
+///
+/// # Errors
+///
+/// Fails if a hop's command cannot be built.
 pub fn build_proxy_command(
     hops: &[HopLaunch],
     ssh_program: &str,
@@ -327,7 +367,7 @@ fn build_proxy_command_for(
         let mut argv =
             build_prefix_via(&h.target, &h.identity, h.known_hosts.as_deref(), &h.auth, &via)?;
         harden_prefix(&mut argv, h.alias.as_deref(), version, h.known_hosts_command)?;
-        argv[0] = ssh_program.to_owned();
+        ssh_program.clone_into(&mut argv[0]);
         let mut words = Vec::new();
         if !h.env.is_empty() {
             words.push(env_program.to_owned());

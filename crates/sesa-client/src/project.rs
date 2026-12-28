@@ -28,9 +28,13 @@ pub const AUTO: &str = "auto";
 /// Where the project root came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RootSource {
+    /// `--project` / `SESA_PROJECT`.
     Explicit,
+    /// Announced by the MCP client.
     McpRoots,
+    /// Working directory of the agent process.
     AnchorCwd,
+    /// Working directory of this process.
     OwnCwd,
 }
 
@@ -49,6 +53,7 @@ pub struct RootInputs {
     pub home: Option<PathBuf>,
 }
 
+/// A detected project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detected {
     /// The project: pairing, name, grants and `.sesa/` belong to it.
@@ -56,15 +61,19 @@ pub struct Detected {
     /// Where the agent works: the git root of the candidate, a linked worktree inside `root`
     /// when the agent runs in one, else `root`. Commands run here.
     pub workdir: PathBuf,
+    /// Which candidate won.
     pub source: RootSource,
 }
 
+/// Why no project root was found.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum RootError {
+    /// The candidate is `/` or `$HOME`.
     #[error(
         "`{0}` is not usable as a project root ({1}); start the agent inside a project directory or pass --project DIR"
     )]
     Refused(PathBuf, &'static str),
+    /// No candidate directory.
     #[error(
         "cannot determine the project directory; start the agent inside a project directory or pass --project DIR"
     )]
@@ -72,6 +81,10 @@ pub enum RootError {
 }
 
 /// First candidate wins: explicit, MCP roots, anchor cwd, own cwd; then normalized.
+///
+/// # Errors
+///
+/// Fails without a candidate or if it is not usable as a root.
 pub fn detect_root(inp: &RootInputs) -> Result<Detected, RootError> {
     let cands = [
         (RootSource::Explicit, &inp.explicit),
@@ -89,6 +102,10 @@ pub fn detect_root(inp: &RootInputs) -> Result<Detected, RootError> {
 
 /// Canonicalizes `dir`, climbs to the git root (walk up for `.git`), lifts a linked worktree
 /// inside its main working tree to that tree and refuses `/` and `$HOME`.
+///
+/// # Errors
+///
+/// Fails if the directory cannot be resolved or is refused.
 pub fn normalize_root(dir: &Path, home: Option<&Path>) -> Result<PathBuf, RootError> {
     normalize_root_and_workdir(dir, home).map(|(root, _)| root)
 }
@@ -137,6 +154,7 @@ pub fn git_root(dir: &Path) -> Option<PathBuf> {
 /// tree, a worktree outside the main working tree (grants bound to the project directory would
 /// not match its paths), a submodule (its git dir has no `commondir`), a bare repository or
 /// anything unreadable. Reads the files only; git is not run.
+#[must_use]
 pub fn main_worktree(root: &Path) -> Option<PathBuf> {
     let dot_git = root.join(".git");
     if !dot_git.is_file() {
@@ -170,6 +188,7 @@ pub fn main_worktree(root: &Path) -> Option<PathBuf> {
 /// `file:///a/b%20c` to `/a/b c` (local paths only). Windows: `file:///C:/a/b` (also
 /// `file:///c%3A/a/b`) to `C:\a\b`; a URL with a host (`file://server/share`, a network share)
 /// is never a project root.
+#[must_use]
 pub fn file_url_to_path(url: &str) -> Option<PathBuf> {
     let path = file_url_decode(url)?;
     #[cfg(windows)]
@@ -227,11 +246,14 @@ fn windows_drive_path(path: &str) -> Option<String> {
 /// Agent type and cwd of the anchor process of this process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AnchorInfo {
+    /// Agent label of the anchor process.
     pub label: Option<String>,
+    /// Its working directory.
     pub cwd: Option<PathBuf>,
 }
 
 /// Walks the parents of `pid` and applies the anchor rules.
+#[must_use]
 pub fn anchor_of(pid: u32) -> AnchorInfo {
     let chain = process_chain(pid);
     let rules = AnchorRule::defaults();
@@ -242,6 +264,7 @@ pub fn anchor_of(pid: u32) -> AnchorInfo {
 }
 
 /// `claude` to `claude-code`, `codex`, `opencode`, `gemini`, anything else to `agent`.
+#[must_use]
 pub fn agent_type_for_label(label: Option<&str>) -> &'static str {
     match label {
         Some("claude") => "claude-code",
@@ -253,6 +276,7 @@ pub fn agent_type_for_label(label: Option<&str>) -> &'static str {
 }
 
 /// Directory name as `[a-z0-9-]`, at most 32 characters.
+#[must_use]
 pub fn slug(root: &Path) -> String {
     sesa_core::grant_field::normalize_name(
         &root.file_name().map_or_else(|| "project".into(), |n| n.to_string_lossy().into_owned()),
@@ -260,6 +284,7 @@ pub fn slug(root: &Path) -> String {
 }
 
 /// First four hex characters of the SHA-256 of the project path.
+#[must_use]
 pub fn path_hash4(root: &Path) -> String {
     let d = Sha256::digest(root.as_os_str().as_encoded_bytes());
     format!("{:02x}{:02x}", d[0], d[1])
@@ -267,6 +292,7 @@ pub fn path_hash4(root: &Path) -> String {
 
 /// `<type>@<slug>`; when a key file of that name exists for a different project root, the
 /// name gets a `-<4 hex of sha256(path)>` suffix.
+#[must_use]
 pub fn derive_name(agent_type: &str, root: &Path, config_dir: &Path) -> String {
     let base = format!("{agent_type}@{}", slug(root));
     let taken_by_other = |name: &str| {
@@ -287,8 +313,10 @@ pub struct AccessEntry {
     pub grant_id: Option<GrantId>,
     /// Item display name.
     pub item: String,
+    /// Account holding the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// Server of the account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
     /// `TARGET=selector` entries.
@@ -299,37 +327,54 @@ pub struct AccessEntry {
     /// Command pattern of the grant, if bound.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command_pattern: Option<String>,
+    /// When the access was last used.
     pub last_used: DateTime<Utc>,
 }
 
 /// `<root>/.sesa/agent.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectFile {
+    /// Agent name.
     pub name: String,
+    /// Id from pairing.
     pub agent_id: AgentId,
+    /// Kind of agent.
     pub agent_type: String,
+    /// Project the agent was paired for.
     pub project_root: PathBuf,
+    /// Pairing time.
     pub paired_at: DateTime<Utc>,
+    /// Version that wrote the pairing.
     pub sesa_version: String,
+    /// Accesses used so far.
     #[serde(default, rename = "access", skip_serializing_if = "Vec::is_empty")]
     pub access: Vec<AccessEntry>,
 }
 
 impl ProjectFile {
+    /// Location of the file below `root`.
+    #[must_use]
     pub fn path(root: &Path) -> PathBuf {
         root.join(PROJECT_DIR).join(PROJECT_FILE)
     }
 
+    /// `None` if missing or unparsable.
+    #[must_use]
     pub fn load(root: &Path) -> Option<Self> {
         Self::load_str(&std::fs::read_to_string(Self::path(root)).ok()?)
     }
 
     /// Parses the file content.
+    #[must_use]
     pub fn load_str(text: &str) -> Option<Self> {
         toml::from_str(text).ok()
     }
 
     /// Writes the file (mode 0644; creates `.sesa/`).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the directory or file cannot be written.
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let p = Self::path(root);
         std::fs::create_dir_all(p.parent().unwrap_or(root))?;
@@ -410,6 +455,7 @@ pub fn split_mapping(mapping: &str) -> Vec<String> {
     mapping.split(',').map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
 }
 
+/// Fallback check without git.
 fn gitignore_has_entry(root: &Path) -> bool {
     std::fs::read_to_string(root.join(".gitignore")).is_ok_and(|t| {
         t.lines().map(str::trim).any(|l| {
@@ -440,6 +486,10 @@ fn is_ignored(root: &Path) -> bool {
 
 /// Makes sure `.sesa/` is git-ignored when `root` is a git repository. Returns true if the
 /// `.gitignore` was changed. Idempotent; keeps a trailing newline.
+///
+/// # Errors
+///
+/// Fails if `.sesa/` or `.gitignore` cannot be written.
 pub fn ensure_gitignore(root: &Path) -> std::io::Result<bool> {
     if !root.join(".git").exists() {
         return Ok(false);
@@ -461,11 +511,16 @@ pub fn ensure_gitignore(root: &Path) -> std::io::Result<bool> {
 /// Result of looking for an existing pairing of a project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pairing {
+    /// A usable pairing exists.
     Paired {
+        /// Agent name.
         name: String,
+        /// Id from pairing.
         agent_id: AgentId,
+        /// Private key of the agent.
         key_file: PathBuf,
     },
+    /// Pairing is needed.
     Unpaired {
         /// Name a new pairing would use.
         name: String,
@@ -476,6 +531,7 @@ pub enum Pairing {
 
 /// `.sesa/agent.toml` plus the matching key file; a project file without its key means the
 /// project must be paired again.
+#[must_use]
 pub fn lookup(config_dir: &Path, root: &Path, agent_type: &str) -> Pairing {
     if let Some(pf) = ProjectFile::load(root) {
         let key = key_path(config_dir, &pf.name).ok();
@@ -520,6 +576,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
     #[test]
     fn precedence_and_git_root() {
         let t = dirs();

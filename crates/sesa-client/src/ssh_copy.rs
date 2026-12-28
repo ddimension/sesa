@@ -5,7 +5,7 @@
 //! shell expansion can happen on the remote side. (`sftp -b` would need a batch file with its
 //! own quoting and forces `BatchMode`, which conflicts with password logins; the legacy scp
 //! protocol hands the path to a remote shell and is refused by the version check.) The same
-//! argv builder as `ssh_exec` supplies the options (identity agent socket, managed known_hosts,
+//! argv builder as `ssh_exec` supplies the options (identity agent socket, managed `known_hosts`,
 //! askpass/sshpass, no forwarding, no multiplexing).
 //!
 //! **Approval.** The approved and grant-bound string is
@@ -18,6 +18,7 @@
 //! leading `-`. Local: inside the project root, no `..`, no symlink that leaves it, downloads
 //! never write through a symlink, directories only with `recursive`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::Client;
@@ -30,17 +31,24 @@ pub const MAX_PATH: usize = 4096;
 /// Where local paths are allowed: the project root, and the directory relative paths start in.
 #[derive(Debug, Clone)]
 pub struct LocalScope {
+    /// Local paths must stay inside this directory.
     pub root: PathBuf,
+    /// Base of relative paths.
     pub workdir: PathBuf,
 }
 
+/// Transfer direction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direction {
+    /// Local to remote.
     Upload,
+    /// Remote to local.
     Download,
 }
 
 impl Direction {
+    /// `None` for an unknown word.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "upload" | "up" => Some(Self::Upload),
@@ -49,7 +57,9 @@ impl Direction {
         }
     }
 
-    pub fn word(self) -> &'static str {
+    /// Verb in the approved command.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
         match self {
             Self::Upload => "scp-up",
             Self::Download => "scp-down",
@@ -60,17 +70,22 @@ impl Direction {
 /// One transfer.
 #[derive(Debug, Clone)]
 pub struct CopyRequest {
+    /// Destination host and login.
     pub target: SshTarget,
+    /// Upload or download.
     pub direction: Direction,
     /// Path on this machine (relative: to the working directory).
     pub local_path: String,
     /// Path on the remote host (literal, no globs).
     pub remote_path: String,
+    /// Transfer a directory.
     pub recursive: bool,
 }
 
+/// Result of a transfer.
 #[derive(Debug)]
 pub struct CopyOutcome {
+    /// Outcome of the scp run.
     pub result: ExecResult,
     /// Bytes of the transferred files, measured on the local side (only after a successful run).
     pub bytes: Option<u64>,
@@ -81,6 +96,10 @@ pub struct CopyOutcome {
 }
 
 /// Checks a remote path: literal, no shell or glob meaning.
+///
+/// # Errors
+///
+/// Returns a message for an empty, too long or non-literal path.
 pub fn validate_remote_path(p: &str) -> Result<(), String> {
     if p.is_empty() {
         return Err("the remote path must not be empty".into());
@@ -102,8 +121,7 @@ pub fn validate_remote_path(p: &str) -> Result<(), String> {
     }
     if let Some(c) = p.chars().find(|c| c.is_whitespace() || c.is_control()) {
         return Err(format!(
-            "the remote path must not contain whitespace or control characters (found {:?})",
-            c
+            "the remote path must not contain whitespace or control characters (found {c:?})"
         ));
     }
     if let Some(c) = p.chars().find(|c| "*?[]{}".contains(*c)) {
@@ -116,6 +134,7 @@ pub fn validate_remote_path(p: &str) -> Result<(), String> {
 
 /// Splits a command line endpoint into `(user@host, path)` when it is a remote spec
 /// `[user@]host:path` (a `:` before any `/`, like scp); `None` for a local path.
+#[must_use]
 pub fn split_remote(arg: &str) -> Option<(&str, &str)> {
     split_remote_for(arg, cfg!(windows))
 }
@@ -139,6 +158,10 @@ fn split_remote_for(arg: &str, windows: bool) -> Option<(&str, &str)> {
 
 /// `sesa scp SRC DST`: exactly one side is remote. Returns the target (host, user), the
 /// direction, the remote path and the local path.
+///
+/// # Errors
+///
+/// Fails unless exactly one side is remote.
 pub fn parse_endpoints(
     src: &str,
     dst: &str,
@@ -171,6 +194,7 @@ pub(crate) fn check_copy_host(t: &SshTarget, windows: bool) -> Result<(), String
 }
 
 /// `[user@]host:path` as scp takes it.
+#[must_use]
 pub fn remote_spec(t: &SshTarget, remote_path: &str) -> String {
     match &t.user {
         Some(u) => format!("{u}@{}:{remote_path}", t.host),
@@ -179,6 +203,7 @@ pub fn remote_spec(t: &SshTarget, remote_path: &str) -> String {
 }
 
 /// The approved string: `scp-up|scp-down [-J HOPS] [-p PORT] [user@]host:<remote> <local>`.
+#[must_use]
 pub fn approved_copy_command(
     t: &SshTarget,
     direction: Direction,
@@ -189,7 +214,7 @@ pub fn approved_copy_command(
     s.push(' ');
     s.push_str(&crate::route::jump_marker(&t.jump));
     if let Some(p) = t.port {
-        s.push_str(&format!("-p {p} "));
+        let _ = write!(s, "-p {p} ");
     }
     s.push_str(&remote_spec(t, remote_path));
     s.push(' ');
@@ -197,6 +222,7 @@ pub fn approved_copy_command(
     s
 }
 
+/// Rejects local paths that cannot appear safely in the approved string.
 fn bad_local(s: &str) -> Result<(), String> {
     if s.is_empty() {
         return Err("the local path must not be empty".into());
@@ -251,6 +277,7 @@ fn check_tree(dir: &Path) -> Result<(), String> {
 }
 
 /// Sum of the sizes of the regular files below (or at) `p`; symlinks are not followed.
+#[must_use]
 pub fn tree_size(p: &Path) -> u64 {
     let Ok(m) = std::fs::symlink_metadata(p) else {
         return 0;
@@ -262,13 +289,15 @@ pub fn tree_size(p: &Path) -> u64 {
     if !t.is_dir() {
         return 0;
     }
-    std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| tree_size(&e.path())).sum()).unwrap_or(0)
+    std::fs::read_dir(p).map_or(0, |rd| rd.flatten().map(|e| tree_size(&e.path())).sum())
 }
 
+/// Component-wise prefix test on canonical paths.
 fn within(canon: &Path, root: &Path) -> bool {
     canon.starts_with(root)
 }
 
+/// Path as written into the approved string.
 fn display_path(p: &Path, workdir: &Path) -> Result<String, String> {
     let s = match p.strip_prefix(workdir) {
         Ok(rel) if rel.as_os_str().is_empty() => ".".to_owned(),
@@ -286,6 +315,7 @@ fn display_path(p: &Path, workdir: &Path) -> Result<String, String> {
     Ok(s)
 }
 
+/// Name used when the local side is a directory.
 fn remote_basename(remote: &str) -> Result<String, String> {
     let b = remote.trim_end_matches('/').rsplit('/').next().unwrap_or("");
     if b.is_empty() || b == "." || b == ".." {
@@ -297,6 +327,14 @@ fn remote_basename(remote: &str) -> Result<String, String> {
 }
 
 /// Confines the local side of a transfer to the project root (see the module docs).
+///
+/// # Errors
+///
+/// Fails if the path leaves the project root, passes a symlink or cannot be read.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 pub fn confine_local(
     scope: &LocalScope,
     input: &str,
@@ -338,97 +376,90 @@ pub fn confine_local(
             Ok(LocalPaths { display: display_path(&c, &workdir)?, measure: c.clone(), pass: c })
         }
         Direction::Download => {
-            match std::fs::symlink_metadata(&base) {
-                Ok(m) => {
-                    if m.file_type().is_symlink() {
-                        return Err(format!(
-                            "`{input}` is a symlink; downloads never write through links"
-                        ));
-                    }
-                    let c = sesa_platform::fs::canonicalize(&base).map_err(|e| e.to_string())?;
-                    if !within(&c, &root) {
-                        return Err(outside());
-                    }
-                    if m.is_dir() {
-                        let fin = c.join(remote_basename(remote_path)?);
-                        if let Ok(fm) = std::fs::symlink_metadata(&fin) {
-                            if fm.file_type().is_symlink() {
-                                return Err(format!(
-                                    "{} is a symlink; downloads never write through links",
-                                    fin.display()
-                                ));
-                            }
-                            if fm.is_dir() {
-                                if !recursive {
-                                    return Err(format!(
-                                        "{} is an existing directory",
-                                        fin.display()
-                                    ));
-                                }
-                                check_tree(&fin)?;
-                            }
-                        }
-                        Ok(LocalPaths {
-                            display: display_path(&c, &workdir)?,
-                            measure: fin,
-                            pass: c,
-                        })
-                    } else if m.is_file() {
-                        if recursive {
-                            return Err(
-                                "`recursive` copies into a directory; the local path is a file"
-                                    .into(),
-                            );
-                        }
-                        Ok(LocalPaths {
-                            display: display_path(&c, &workdir)?,
-                            measure: c.clone(),
-                            pass: c,
-                        })
-                    } else {
-                        Err(format!("`{input}` is not a regular file or directory"))
-                    }
+            if let Ok(m) = std::fs::symlink_metadata(&base) {
+                if m.file_type().is_symlink() {
+                    return Err(format!(
+                        "`{input}` is a symlink; downloads never write through links"
+                    ));
                 }
-                Err(_) => {
-                    // a new name: its directory must exist inside the project
-                    let name = base
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .ok_or_else(|| format!("`{input}` has no file name"))?
-                        .to_owned();
-                    let parent =
-                        base.parent().ok_or_else(|| format!("`{input}` has no directory"))?;
-                    let pc = sesa_platform::fs::canonicalize(parent).map_err(|e| {
-                        format!(
-                            "the directory of `{input}` does not exist ({}); create it first",
-                            e.kind()
-                        )
-                    })?;
-                    if !within(&pc, &root) {
-                        return Err(outside());
+                let c = sesa_platform::fs::canonicalize(&base).map_err(|e| e.to_string())?;
+                if !within(&c, &root) {
+                    return Err(outside());
+                }
+                if m.is_dir() {
+                    let fin = c.join(remote_basename(remote_path)?);
+                    if let Ok(fm) = std::fs::symlink_metadata(&fin) {
+                        if fm.file_type().is_symlink() {
+                            return Err(format!(
+                                "{} is a symlink; downloads never write through links",
+                                fin.display()
+                            ));
+                        }
+                        if fm.is_dir() {
+                            if !recursive {
+                                return Err(format!("{} is an existing directory", fin.display()));
+                            }
+                            check_tree(&fin)?;
+                        }
                     }
-                    if !std::fs::metadata(&pc).is_ok_and(|m| m.is_dir()) {
-                        return Err(format!("the parent of `{input}` is not a directory"));
+                    Ok(LocalPaths { display: display_path(&c, &workdir)?, measure: fin, pass: c })
+                } else if m.is_file() {
+                    if recursive {
+                        return Err(
+                            "`recursive` copies into a directory; the local path is a file".into(),
+                        );
                     }
-                    let fin = pc.join(name);
                     Ok(LocalPaths {
-                        display: display_path(&fin, &workdir)?,
-                        measure: fin.clone(),
-                        pass: fin,
+                        display: display_path(&c, &workdir)?,
+                        measure: c.clone(),
+                        pass: c,
                     })
+                } else {
+                    Err(format!("`{input}` is not a regular file or directory"))
                 }
+            } else {
+                // a new name: its directory must exist inside the project
+                let name = base
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| format!("`{input}` has no file name"))?
+                    .to_owned();
+                let parent = base.parent().ok_or_else(|| format!("`{input}` has no directory"))?;
+                let pc = sesa_platform::fs::canonicalize(parent).map_err(|e| {
+                    format!(
+                        "the directory of `{input}` does not exist ({}); create it first",
+                        e.kind()
+                    )
+                })?;
+                if !within(&pc, &root) {
+                    return Err(outside());
+                }
+                if !std::fs::metadata(&pc).is_ok_and(|m| m.is_dir()) {
+                    return Err(format!("the parent of `{input}` is not a directory"));
+                }
+                let fin = pc.join(name);
+                Ok(LocalPaths {
+                    display: display_path(&fin, &workdir)?,
+                    measure: fin.clone(),
+                    pass: fin,
+                })
             }
         }
     }
 }
 
 /// `scp -s` exists since OpenSSH 8.7 (and is the default since 9.0).
+#[must_use]
 pub fn scp_sftp_supported(v: (u32, u32)) -> bool {
     v >= (8, 7)
 }
 
 /// Transfers one file or directory. `spec` carries the reason, `wait`, `capture` and the
 /// timeout; it must hold no secret inputs.
+///
+/// # Errors
+///
+/// Fails for an invalid request, a daemon error or a failed spawn.
 pub async fn ssh_copy(
     client: &Client,
     spec: ExecSpec,
@@ -439,6 +470,10 @@ pub async fn ssh_copy(
 }
 
 /// [`ssh_copy`] with overrides.
+///
+/// # Errors
+///
+/// Fails for an invalid request, a daemon error or a failed spawn.
 pub async fn ssh_copy_with(
     client: &Client,
     spec: ExecSpec,

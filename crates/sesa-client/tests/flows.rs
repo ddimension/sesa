@@ -1,6 +1,14 @@
 //! Integration tests against an in-process `sesad` with the mock backend.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
 #![cfg(unix)]
+#![expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -130,7 +138,7 @@ async fn ed25519_pairing_key_file_and_connect() {
     let agent =
         Client::connect_creds(h.daemon.socket_path(), &creds, ClientKind::Cli).await.unwrap();
     assert_eq!(agent.role(), &sesa_client::Role::Agent { agent_id });
-    assert!(agent.list_grants().await.unwrap().is_empty());
+    assert_eq!(agent.list_grants().await.unwrap(), [] as [sesa_client::proto::GrantHandle; 0]);
     // A different key under the same agent id is rejected.
     let other = AgentKey::generate().with_agent_id(agent_id);
     assert!(
@@ -198,7 +206,7 @@ async fn approver_agent_flow_with_events() {
     assert_eq!(approver.list_all_grants().await.unwrap().len(), 1);
     agent.renew().await.unwrap();
     assert_eq!(approver.list_agents().await.unwrap().len(), 1);
-    assert!(!approver.audit_tail(10).await.unwrap().is_empty());
+    assert_ne!(approver.audit_tail(10).await.unwrap(), [] as [sesa_core::model::AuditEvent; 0]);
     let items = approver.list_items(None).await.unwrap();
     assert!(items.iter().any(|i| i.item.name == "demo-login"));
     assert_eq!(approver.status().await.unwrap().len(), 1);
@@ -557,6 +565,7 @@ async fn itemless_exec_gets_grant_id_after_the_approver_picked() {
     assert_eq!(g[0].targets, ["DB_USER", "DB_PASS"]);
 }
 
+#[allow(unsafe_code, reason = "std::env::set_var is unsafe; only this test sets the variable")]
 #[tokio::test]
 async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
     let _env = RUNTIME_DIR_LOCK.lock().await;
@@ -582,7 +591,7 @@ async fn exec_render_is_removed_on_timeout_and_values_stay_out_of_errors() {
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
     let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert!(o.timed_out);
-    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map_or(0, std::iter::Iterator::count);
     assert_eq!(left, 0, "render dir removed after the timeout");
     // unknown placeholder: usage error without values
     std::fs::write(&tpl, "p={{ NOPE }}\n").unwrap();
@@ -607,15 +616,17 @@ fn files_spec(cmd: &str, mapping: &str, targets: &[&str]) -> ExecSpec {
     s
 }
 
+#[expect(clippy::format_collect, reason = "hex of one test hash")]
 fn sha256_hex(b: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
 }
 
+#[allow(unsafe_code, reason = "only tests behind RUNTIME_DIR_LOCK set the variable")]
 #[tokio::test]
 async fn exec_delivers_attachments_as_files_in_all_modes() {
-    let _env = RUNTIME_DIR_LOCK.lock().await;
     use sesa_render::files::FileMode;
+    let _env = RUNTIME_DIR_LOCK.lock().await;
     let h = H::start(MockFactory::new().unlocked()).await;
     let approver = h.approver().await;
     let (agent, _) = h.pair(&approver, "files-agent").await;
@@ -649,14 +660,15 @@ async fn exec_delivers_attachments_as_files_in_all_modes() {
         assert!(!out.contains("DUMMY CERTIFICATE"));
     }
     // nothing is left in the private render dir
-    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map_or(0, std::iter::Iterator::count);
     assert_eq!(left, 0, "file dirs removed after the commands ended");
 }
 
+#[allow(unsafe_code, reason = "only tests behind RUNTIME_DIR_LOCK set the variable")]
 #[tokio::test]
 async fn exec_attachment_lines_are_masked_and_tmpfs_is_removed_after_timeout() {
-    let _env = RUNTIME_DIR_LOCK.lock().await;
     use sesa_render::files::FileMode;
+    let _env = RUNTIME_DIR_LOCK.lock().await;
     let h = H::start(MockFactory::new().unlocked()).await;
     let approver = h.approver().await;
     let (agent, _) = h.pair(&approver, "files-agent-2").await;
@@ -681,7 +693,7 @@ async fn exec_attachment_lines_are_masked_and_tmpfs_is_removed_after_timeout() {
     let r = exec_approved(&h, &approver, &agent, s, OutputMode::Masked, None).await;
     let ExecResult::Ran(o) = r else { panic!("{r:?}") };
     assert!(o.timed_out);
-    let left = std::fs::read_dir(runtime.join("sesa/render")).map(|d| d.count()).unwrap_or(0);
+    let left = std::fs::read_dir(runtime.join("sesa/render")).map_or(0, std::iter::Iterator::count);
     assert_eq!(left, 0, "tmpfs dir removed after the timeout");
     // an attachment target without --file is refused, `*` never delivers attachments
     let mut s = files_spec("true", "CERT=attachment:dummy.pem", &[]);

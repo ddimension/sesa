@@ -40,6 +40,10 @@ pub enum Extract {
 
 impl Extract {
     /// Parses `whole`, `env:KEY`, `json:<pointer>`, `yaml:<path>`, `regex:<pattern>`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for an unknown kind or a missing argument.
     pub fn parse(s: &str) -> Result<Self, String> {
         let s = s.trim();
         if s.is_empty() || s == "whole" {
@@ -58,11 +62,17 @@ impl Extract {
         }
     }
 
+    /// No part is extracted.
+    #[must_use]
     pub fn is_whole(&self) -> bool {
         *self == Self::Whole
     }
 
     /// Applies the extraction. The error text never contains the input.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if the part cannot be found.
     pub fn apply(&self, text: &str) -> Result<String, String> {
         let v = match self {
             Self::Whole => trim_newline(text).to_owned(),
@@ -112,14 +122,17 @@ impl Extract {
     }
 }
 
+/// Lists the accepted forms.
 fn bad_extract() -> String {
     "`extract` must be whole, env:KEY, json:<pointer>, yaml:<path> or regex:<pattern>".into()
 }
 
+/// Strips one trailing newline.
 fn trim_newline(s: &str) -> &str {
     s.strip_suffix("\r\n").or_else(|| s.strip_suffix('\n')).unwrap_or(s)
 }
 
+/// Only scalars can be compared.
 fn scalar(v: Option<&serde_json::Value>, what: &str) -> Result<String, String> {
     use serde_json::Value;
     match v {
@@ -153,6 +166,7 @@ fn env_value(text: &str, key: &str) -> Result<String, String> {
     found.ok_or_else(|| "the key does not exist in the file".into())
 }
 
+/// Decodes a quoted or unquoted dotenv value.
 fn env_unquote(v: &str) -> String {
     if let Some(rest) = v.strip_prefix('"') {
         let mut out = String::new();
@@ -184,9 +198,11 @@ fn env_unquote(v: &str) -> String {
 
 /// A candidate ready to send.
 pub struct Candidate {
+    /// The value to compare.
     pub value: SecretValue,
     /// `value` is the standard base64 of bytes (attachments).
     pub binary: bool,
+    /// Where it came from.
     pub source: VerifySource,
 }
 
@@ -199,6 +215,7 @@ impl std::fmt::Debug for Candidate {
     }
 }
 
+/// Base64 wire form of file bytes.
 fn wire(b: &FileBytes) -> SecretValue {
     b.to_wire_value()
 }
@@ -209,6 +226,7 @@ fn text_from(bytes: &[u8], extract: &Extract) -> Result<SecretValue, String> {
     extract.apply(text).map(SecretValue::new)
 }
 
+/// Attachments are compared as a whole.
 fn check_attachment_extract(extract: &Extract) -> Result<(), String> {
     if extract.is_whole() {
         Ok(())
@@ -219,6 +237,10 @@ fn check_attachment_extract(extract: &Extract) -> Result<(), String> {
 
 /// Candidate from a file below the project `root` (same confinement as `value_file`).
 /// `attachment`: compare bytes (no extraction).
+///
+/// # Errors
+///
+/// Returns a message if the file is unusable or extraction fails.
 pub fn from_project_file(
     root: &Path,
     rel: &str,
@@ -236,6 +258,8 @@ pub fn from_project_file(
     finish_file(f, extract, attachment)
 }
 
+/// Applies the extraction to the bytes read.
+#[expect(clippy::needless_pass_by_value, reason = "the bytes can be a secret and are dropped here")]
 fn finish_file(f: FileBytes, extract: &Extract, attachment: bool) -> Result<Candidate, String> {
     let source = VerifySource::File { path: f.display_path.clone() };
     if attachment {
@@ -246,20 +270,49 @@ fn finish_file(f: FileBytes, extract: &Extract, attachment: bool) -> Result<Cand
 }
 
 /// Candidate from literal text (`literal`, stdin): `whole` trims one trailing newline.
+///
+/// # Errors
+///
+/// Returns a message if extraction fails.
 pub fn from_text(text: &str, extract: &Extract, source: VerifySource) -> Result<Candidate, String> {
     Ok(Candidate { value: SecretValue::new(extract.apply(text)?), binary: false, source })
 }
 
 /// Outcome of preparing a command candidate.
 pub enum CommandCandidate {
+    /// The candidate can be compared.
     Ready(Candidate),
-    Pending { request_id: sesa_core::ids::RequestId },
-    Denied { reason: String },
+    /// The command awaits approval.
+    Pending {
+        /// Request to wait on.
+        request_id: sesa_core::ids::RequestId,
+    },
+    /// The command was refused.
+    Denied {
+        /// Why it was refused.
+        reason: String,
+    },
+}
+
+impl std::fmt::Debug for CommandCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Ready(c) => f.debug_tuple("Ready").field(c).finish(),
+            Self::Pending { request_id } => {
+                f.debug_struct("Pending").field("request_id", request_id).finish()
+            }
+            Self::Denied { .. } => f.debug_struct("Denied").finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Runs `command` like a capture-only run (ADR 0009 / P2.7c): the daemon asks the user to
 /// approve the command itself (or an `exec` grant covers it), then stdout is the candidate.
 /// Nothing is injected into the command and stderr is dropped.
+///
+/// # Errors
+///
+/// Returns a message if the command is refused, fails or extraction fails.
 #[allow(clippy::too_many_arguments)]
 pub async fn from_command(
     client: &Client,
@@ -340,10 +393,10 @@ pub async fn from_command(
     }
     let source = VerifySource::Command { command: display };
     if attachment {
+        use base64::Engine as _;
         if buf.is_empty() {
             return Err("the command produced no output".into());
         }
-        use base64::Engine as _;
         return Ok(CommandCandidate::Ready(Candidate {
             value: SecretValue::new(base64::engine::general_purpose::STANDARD.encode(&*buf)),
             binary: true,

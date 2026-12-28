@@ -25,15 +25,20 @@ use crate::{Client, daemon};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
+    /// Passed.
     Ok,
     /// Nothing to do, or nothing to check here.
     Info,
+    /// Works, but should be looked at.
     Warn,
+    /// Broken; makes `sesa doctor` fail.
     Fail,
 }
 
 impl Status {
-    pub fn as_str(self) -> &'static str {
+    /// Lower-case name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ok => "ok",
             Self::Info => "info",
@@ -46,7 +51,9 @@ impl Status {
 /// One finding. `id` is stable (`bin.sesad`, `daemon.proc`, `hub.office.link`, ...).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
+    /// Stable identifier of the check.
     pub id: String,
+    /// Severity.
     pub status: Status,
     /// The finding in one line.
     pub title: String,
@@ -59,26 +66,33 @@ pub struct Check {
 }
 
 impl Check {
+    /// Finding without detail or fix.
     pub fn new(id: impl Into<String>, status: Status, title: impl Into<String>) -> Self {
         Self { id: id.into(), status, title: title.into(), detail: String::new(), fix: None }
     }
+    /// [`Status::Ok`] finding.
     pub fn ok(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self::new(id, Status::Ok, title)
     }
+    /// [`Status::Info`] finding.
     pub fn info(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self::new(id, Status::Info, title)
     }
+    /// [`Status::Warn`] finding.
     pub fn warn(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self::new(id, Status::Warn, title)
     }
+    /// [`Status::Fail`] finding.
     pub fn fail(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self::new(id, Status::Fail, title)
     }
+    /// Sets the detail text.
     #[must_use]
     pub fn detail(mut self, d: impl Into<String>) -> Self {
         self.detail = d.into();
         self
     }
+    /// Sets the suggested fix.
     #[must_use]
     pub fn fix(mut self, f: impl Into<String>) -> Self {
         self.fix = Some(f.into());
@@ -87,6 +101,7 @@ impl Check {
 }
 
 /// True if no check failed (the exit code of `sesa doctor` is 0).
+#[must_use]
 pub fn passed(checks: &[Check]) -> bool {
     !checks.iter().any(|c| c.status == Status::Fail)
 }
@@ -94,6 +109,7 @@ pub fn passed(checks: &[Check]) -> bool {
 /// What to check.
 #[derive(Debug, Clone)]
 pub struct Opts {
+    /// Resolved config, socket and state paths.
     pub paths: Resolved,
     /// Only this attached hub (`--hub NAME`).
     pub hub: Option<String>,
@@ -102,7 +118,9 @@ pub struct Opts {
 }
 
 impl Opts {
-    pub fn new(paths: Resolved) -> Self {
+    /// Checks without any hub selection.
+    #[must_use]
+    pub const fn new(paths: Resolved) -> Self {
         Self { paths, hub: None, all_hubs: false }
     }
 }
@@ -110,7 +128,9 @@ impl Opts {
 /// Output of a probe command.
 #[derive(Debug)]
 pub(crate) struct CmdOut {
+    /// The program exited successfully.
     pub ok: bool,
+    /// Standard output, lossily decoded.
     pub stdout: String,
 }
 
@@ -128,9 +148,11 @@ pub(crate) async fn run_cmd(prog: impl AsRef<OsStr>, args: &[&str]) -> Option<Cm
 
 /// The daemon as the doctor sees it.
 pub(crate) struct Daemon {
+    /// Approver connection to the daemon.
     pub client: Client,
     /// `None` for a daemon that does not know the self check (older than 0.2.8).
     pub info: Option<SelfCheckInfo>,
+    /// Why the self check failed.
     pub info_error: Option<String>,
 }
 
@@ -161,7 +183,7 @@ pub async fn run(opts: Opts) -> Vec<Check> {
     }
     let info = daemon.as_ref().and_then(|d| d.info.as_ref());
 
-    let config_hub = cfg.as_ref().is_some_and(|c| c.is_hub());
+    let config_hub = cfg.as_ref().is_some_and(sesa_core::config::Config::is_hub);
     let hub_mode = info.map_or(config_hub, |i| i.hub || config_hub);
     v.extend(local::systemd(info, hub_mode, daemon.is_some()).await);
     let methods: Vec<PresenceMethod> = cfg.as_ref().map_or_else(
@@ -207,8 +229,11 @@ fn update_check(p: &Resolved) -> Option<Check> {
 /// The systemd user unit `sesad.service` (for `sesa hub setup`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitSnapshot {
+    /// The unit starts automatically.
     pub enabled: bool,
+    /// The unit is running.
     pub active: bool,
+    /// Unit file in use.
     pub fragment: Option<std::path::PathBuf>,
 }
 
@@ -228,10 +253,12 @@ pub async fn linger() -> Option<bool> {
 }
 
 /// This user's name for messages and commands.
+#[must_use]
 pub fn user_name() -> String {
     local::user_name()
 }
 
+/// Whether the config file parses.
 fn config_parse(p: &Resolved) -> Check {
     if !p.config_file.exists() {
         return Check::info(
@@ -275,6 +302,7 @@ fn remote_link_check(l: &sesa_ipc::proto::RemoteLinkInfo) -> Check {
         .fix("`sesa remote list`; `sesa remote remove NAME` ends a link you do not want")
 }
 
+/// Warns about configuration changes waiting for confirmation.
 pub(crate) fn held_check(keys: &[String]) -> Check {
     if keys.is_empty() {
         return Check::ok("config.pending", "no configuration change is held");
@@ -303,6 +331,7 @@ pub(crate) fn relay_check(is_relay: bool, has_accounts: bool, hub_desktop: bool)
     })
 }
 
+/// Connects as approver; the error is the finding to report.
 async fn connect(p: &Resolved) -> Result<Daemon, Check> {
     if !daemon::reachable(&p.socket).await {
         return Err(Check::fail(
@@ -334,6 +363,7 @@ async fn connect(p: &Resolved) -> Result<Daemon, Check> {
     Ok(Daemon { client, info, info_error })
 }
 
+/// Checks of the running daemon.
 fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
     let mut v = Vec::new();
     let pid = d.client.daemon_pid();
@@ -445,8 +475,7 @@ pub(crate) fn proc_check(i: &SelfCheckInfo) -> Check {
         i.proc_error.clone().unwrap_or_default(),
         i.systemd_unit
             .as_deref()
-            .map(|u| format!(" (runs in {u})"))
-            .unwrap_or_default()
+            .map_or_default(|u| format!(" (runs in {u})"))
     ))
     .fix(
         "the unit is sandboxed (PrivateTmp/ProtectHome/ProtectSystem): use the unit of sesa 0.2.7+ \

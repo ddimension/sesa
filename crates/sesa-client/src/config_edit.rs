@@ -1,4 +1,4 @@
-//! Comment-preserving editing of `config.toml` (toml_edit), validated with `sesa-core`.
+//! Comment-preserving editing of `config.toml` (`toml_edit`), validated with `sesa-core`.
 //!
 //! Shared by `sesa server/account/config` and the GUI. Every change is validated before the
 //! file is written atomically (tmp file + rename; an existing file keeps its mode, a new one
@@ -25,6 +25,7 @@ use crate::fsutil::write_keep_mode;
 pub struct SettingChange {
     /// `config.toml` path, e.g. `policy.allow_reveal`.
     pub key: String,
+    /// New value.
     #[serde(default)]
     pub value: Option<Value>,
 }
@@ -32,13 +33,16 @@ pub struct SettingChange {
 /// A rejected change. `key` is empty for a problem of the file as a whole.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldError {
+    /// Key the problem belongs to.
     pub key: String,
+    /// Why the change was rejected.
     pub message: String,
 }
 
 /// The settings of the file as the editors show them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
+    /// Path of the config file.
     pub file: String,
     /// Why the file is not valid (the values then fall back to the defaults).
     pub config_error: Option<String>,
@@ -55,10 +59,19 @@ pub struct SettingsSnapshot {
 /// An editable `config.toml` document.
 #[derive(Clone)]
 pub struct ConfigFile {
+    /// Where [`Self::save`] writes.
     pub path: PathBuf,
+    /// Parsed with `toml_edit` to keep comments and layout.
     doc: DocumentMut,
 }
 
+impl std::fmt::Debug for ConfigFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigFile").field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+/// Array of tables `[[key]]`, created if missing.
 fn tables<'a>(doc: &'a mut DocumentMut, key: &str) -> Res<&'a mut ArrayOfTables> {
     let item = doc.as_table_mut().entry(key).or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     item.as_array_of_tables_mut().ok_or_else(|| {
@@ -79,12 +92,17 @@ fn entry_table<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
     Ok(t)
 }
 
+/// First string value among the key and its aliases.
 fn str_of<'a>(t: &'a Table, keys: &[&str]) -> Option<&'a str> {
     keys.iter().find_map(|k| t.get(k).and_then(Item::as_str))
 }
 
 impl ConfigFile {
     /// Loads the file; a missing file starts as an empty document.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be read or is not TOML.
     pub fn load(path: &Path) -> Res<Self> {
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
@@ -99,15 +117,26 @@ impl ConfigFile {
         Ok(Self { path: path.to_owned(), doc })
     }
 
+    /// The document as TOML.
+    #[must_use]
     pub fn text(&self) -> String {
         self.doc.to_string()
     }
 
     /// Parsed and validated configuration of the current document.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document is not a valid configuration.
     pub fn config(&self) -> Res<Config> {
         Config::from_toml_str(&self.text()).map_err(|e| Error::Config(e.to_string()))
     }
 
+    /// Appends an `[[instance]]` entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the id is invalid or taken, or the entry cannot be added.
     pub fn add_instance(&mut self, id: &str, url: &str, sso: bool) -> Res<()> {
         check_id(id)?;
         if self.config_lenient().instances.iter().any(|i| i.id.as_str() == id) {
@@ -123,6 +152,11 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Removes a server entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server does not exist or cannot be removed.
     pub fn remove_instance(&mut self, id: &str) -> Res<()> {
         let users: Vec<String> = tables(&mut self.doc, "account")?
             .iter()
@@ -144,6 +178,11 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Changes URL and SSO flag of a server.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the server does not exist or `[[instance]]` is malformed.
     pub fn edit_instance(&mut self, id: &str, url: Option<&str>, sso: Option<bool>) -> Res<()> {
         let aot = tables(&mut self.doc, "instance")?;
         let t = aot
@@ -159,6 +198,11 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Appends an `[[account]]` entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the id is invalid or taken, or `[[account]]` is malformed.
     pub fn add_account(
         &mut self,
         id: &str,
@@ -194,6 +238,11 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// Removes an account entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such account.
     pub fn remove_account(&mut self, id: &str) -> Res<()> {
         let aot = tables(&mut self.doc, "account")?;
         let idx = aot
@@ -205,6 +254,10 @@ impl ConfigFile {
     }
 
     /// Appends a `[[hub.gateway]]` entry (the `[hub]` section is created when missing).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the gateway is invalid or already exists.
     pub fn add_hub_gateway(&mut self, g: &sesa_core::config::HubGateway) -> Res<()> {
         g.validate().map_err(|e| Error::Config(e.to_string()))?;
         if self.config_lenient().hub_gateways().iter().any(|x| x.name == g.name) {
@@ -243,6 +296,10 @@ impl ConfigFile {
     }
 
     /// Removes the `[[hub.gateway]]` entry `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such gateway.
     pub fn remove_hub_gateway(&mut self, name: &str) -> Res<()> {
         let aot = self
             .doc
@@ -260,6 +317,7 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// `[hub]` table, created if missing.
     fn hub_table(&mut self) -> Res<&mut Table> {
         self.doc
             .as_table_mut()
@@ -275,6 +333,10 @@ impl ConfigFile {
 
     /// Appends a `[[hub.approver]]` entry (ADR 0028; the `[hub]` section is created when
     /// missing).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the approver is invalid or already exists.
     pub fn add_hub_approver(&mut self, a: &sesa_core::config::HubApprover) -> Res<()> {
         a.validate().map_err(|e| Error::Config(e.to_string()))?;
         if self.config_lenient().hub_approvers().iter().any(|x| x.name == a.name) {
@@ -300,6 +362,10 @@ impl ConfigFile {
     }
 
     /// Removes the `[[hub.approver]]` entry `name`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no such approver.
     pub fn remove_hub_approver(&mut self, name: &str) -> Res<()> {
         let aot = self
             .doc
@@ -318,6 +384,10 @@ impl ConfigFile {
     }
 
     /// Sets `[hub.notify]` (replaces the section).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the settings are invalid or `[hub]` is malformed.
     pub fn set_hub_notify(&mut self, n: &sesa_core::config::HubNotify) -> Res<()> {
         n.validate().map_err(|e| Error::Config(e.to_string()))?;
         let mut t = Table::new();
@@ -339,6 +409,10 @@ impl ConfigFile {
     }
 
     /// Removes `[hub.notify]`; true if it existed.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `[hub]` is not a table.
     pub fn unset_hub_notify(&mut self) -> Res<bool> {
         Ok(self.hub_table()?.remove("notify").is_some())
     }
@@ -346,6 +420,10 @@ impl ConfigFile {
     /// Adds the `[[instance]]` entry, or (`replace`) replaces the one with the same id; an
     /// existing entry keeps its position and the comments around it. Returns true if an entry
     /// was replaced. Nothing is validated here (the caller validates the whole document).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the entry exists and `replace` is false, or it cannot be serialized.
     pub fn put_instance(
         &mut self,
         i: &sesa_core::config::InstanceConfig,
@@ -356,6 +434,10 @@ impl ConfigFile {
     }
 
     /// [`Self::put_instance`] for an `[[account]]` entry.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the entry exists and `replace` is false, or it cannot be serialized.
     pub fn put_account(
         &mut self,
         a: &sesa_core::config::AccountConfig,
@@ -365,6 +447,7 @@ impl ConfigFile {
         self.put_entry("account", a.id.as_str(), &["id", "alias"], new, replace)
     }
 
+    /// Appends or replaces the entry with `id` in `[[list]]`.
     fn put_entry(
         &mut self,
         list: &str,
@@ -395,6 +478,10 @@ impl ConfigFile {
     }
 
     /// Sets `[ssh_agent] enabled` (ADR 0012), keeping comments and other keys.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `ssh_agent` is not a table.
     pub fn set_ssh_agent_enabled(&mut self, enabled: bool) -> Res<()> {
         let t = self
             .doc
@@ -410,17 +497,23 @@ impl ConfigFile {
     /// Sets `[hub] desktop` (the hub features on a daemon that stays a desktop, ADR 0036),
     /// keeping comments and other keys; the `[hub]` section is created when missing. Turning
     /// it on is not a guarded weakening, turning it off is.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `hub` is not a table.
     pub fn set_hub_desktop(&mut self, on: bool) -> Res<()> {
         self.hub_table()?["desktop"] = value(on);
         Ok(())
     }
 
     /// Hash of the current document text (equals the hash of the file once it is written).
+    #[must_use]
     pub fn hash(&self) -> String {
         hash_bytes(self.text().as_bytes())
     }
 
     /// Effective values, explicit keys and file hash for the settings editors.
+    #[must_use]
     pub fn get_settings(&self) -> SettingsSnapshot {
         let (cfg, config_error) = match self.config() {
             Ok(c) => (c, None),
@@ -445,6 +538,11 @@ impl ConfigFile {
     /// Applies setting changes to the document only (nothing is written): every value is
     /// checked against the schema, then the whole result against the `Config` rules. On error
     /// the document stays as it was and the errors name the keys.
+    ///
+    /// # Errors
+    ///
+    /// Returns one error per rejected key; the document is unchanged then.
+    #[expect(clippy::similar_names, reason = "names follow the domain terms")]
     pub fn apply_changes(&mut self, changes: &[SettingChange]) -> Result<(), Vec<FieldError>> {
         let mut doc = self.doc.clone();
         let mut errors = Vec::new();
@@ -479,6 +577,10 @@ impl ConfigFile {
 
     /// [`Self::apply_changes`], then writes the file atomically. Returns the hash of the bytes
     /// written. Nothing is written on error.
+    ///
+    /// # Errors
+    ///
+    /// Returns one error per rejected key, or a file-level error if writing fails.
     pub fn apply_settings(&mut self, changes: &[SettingChange]) -> Result<String, Vec<FieldError>> {
         self.apply_changes(changes)?;
         self.save().map_err(|e| vec![FieldError { key: String::new(), message: e.to_string() }])?;
@@ -486,6 +588,10 @@ impl ConfigFile {
     }
 
     /// Validates, then atomically writes the file (an existing file keeps its mode, a new one gets 0600).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the document is invalid or cannot be written.
     pub fn save(&self) -> Res<()> {
         self.config()?;
         write_keep_mode(&self.path, self.text().as_bytes())?;
@@ -518,6 +624,7 @@ fn section_of<'a>(
     table_at(doc.as_table_mut(), &path, create, section)
 }
 
+/// Walks `path`, creating missing tables when `create`.
 fn table_at<'a>(
     t: &'a mut dyn TableLike,
     path: &[&str],
@@ -552,7 +659,10 @@ fn prune_sections(doc: &mut DocumentMut, section: &str) {
             return;
         };
         let child = path[depth - 1];
-        let empty = parent.get(child).and_then(Item::as_table_like).is_some_and(|t| t.is_empty());
+        let empty = parent
+            .get(child)
+            .and_then(Item::as_table_like)
+            .is_some_and(toml_edit::TableLike::is_empty);
         if !empty || has_comment(parent.get(child)) {
             return;
         }
@@ -560,6 +670,7 @@ fn prune_sections(doc: &mut DocumentMut, section: &str) {
     }
 }
 
+/// TOML array of the string elements of a JSON array.
 fn str_array(v: &Value) -> Array {
     let mut a = Array::new();
     for t in v.as_array().into_iter().flatten().filter_map(Value::as_str) {
@@ -602,6 +713,7 @@ pub(crate) fn to_item(kind: &SettingKind, v: &Value) -> Item {
 
 /// Sets (`Some`) or removes (`None`) one setting in the document, keeping comments, key order
 /// and the layout of the neighbours.
+#[expect(clippy::similar_names, reason = "names follow the domain terms")]
 pub(crate) fn set_key(
     doc: &mut DocumentMut,
     spec: &SettingSchema,
@@ -655,6 +767,7 @@ pub(crate) fn set_key(
     Ok(())
 }
 
+/// Comments keep an emptied table alive.
 fn has_comment(t: Option<&Item>) -> bool {
     t.and_then(Item::as_table).is_some_and(|t| {
         t.decor().prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'))
@@ -719,12 +832,14 @@ fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
 /// The weakenings that the daemon will hold for `cfg`, computed from the snapshot of the accepted
 /// values in `state_dir` (what the daemon would do on the next reload). `None` if there is no
 /// readable snapshot (then the daemon accepts the file at its first start).
+#[must_use]
 pub fn predict_held(state_dir: &Path, cfg: &Config) -> Option<Vec<Weakening>> {
     let text = std::fs::read_to_string(state_dir.join(SNAPSHOT_FILE)).ok()?;
     let accepted = GuardedSettings::from_toml(&text).ok()?;
     Some(guard(&accepted, cfg).1)
 }
 
+/// Ids are limited to `[A-Za-z0-9_-]`.
 fn check_id(id: &str) -> Res<()> {
     if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         Ok(())
@@ -885,7 +1000,7 @@ mod tests {
         assert!(cfg.instances[0].sso);
         c.remove_account("b").unwrap();
         c.remove_instance("home").unwrap();
-        assert!(c.config().unwrap().instances.is_empty());
+        assert_eq!(c.config().unwrap().instances, [] as [sesa_core::config::InstanceConfig; 0]);
         assert!(c.text().contains("# be strict"));
     }
 
@@ -1042,8 +1157,8 @@ mod tests {
         .unwrap();
         let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
         assert_eq!(cfg.credential_helpers.git.len(), 1);
-        assert!(cfg.credential_helpers.docker.is_empty());
-        assert!(cfg.ssh_agent.keys.is_empty());
+        assert_eq!(cfg.credential_helpers.docker, [] as [sesa_core::config::DockerHelperEntry; 0]);
+        assert_eq!(cfg.ssh_agent.keys, [] as [std::string::String; 0]);
         assert!(c.text().contains("# be strict"));
         // an unreadable list element is rejected with the key
         let e = c

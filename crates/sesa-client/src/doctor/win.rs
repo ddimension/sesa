@@ -5,7 +5,7 @@
 use super::{Check, Status};
 
 /// `dwFileVersionMS`/`dwFileVersionLS` as a version: `0.3.3.0` is `0.3.3`.
-pub(crate) fn format_file_version(ms: u32, ls: u32) -> String {
+pub fn format_file_version(ms: u32, ls: u32) -> String {
     let (major, minor, patch, build) = (ms >> 16, ms & 0xffff, ls >> 16, ls & 0xffff);
     if build == 0 {
         format!("{major}.{minor}.{patch}")
@@ -20,7 +20,7 @@ fn release_of(version: &str) -> &str {
 }
 
 /// A GUI of another release than this CLI.
-pub(crate) fn gui_version_check(check: Check, gui: Option<&str>, cli: &str) -> Check {
+pub fn gui_version_check(check: Check, gui: Option<&str>, cli: &str) -> Check {
     match gui {
         Some(g) if check.status != Status::Warn && release_of(g) != release_of(cli) => {
             Check::warn(check.id, format!("sesa-gui is {g}, but this CLI is {cli}"))
@@ -33,8 +33,10 @@ pub(crate) fn gui_version_check(check: Check, gui: Option<&str>, cli: &str) -> C
 
 /// What the logon task says.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct Task {
+pub struct Task {
+    /// False if the task or its logon trigger is disabled.
     pub enabled: bool,
+    /// Program the task starts, without quotes.
     pub command: Option<String>,
 }
 
@@ -45,6 +47,7 @@ fn element<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     Some(&xml[start..start + len])
 }
 
+/// Resolves the five predefined XML entities.
 fn unescape(s: &str) -> String {
     s.replace("&lt;", "<")
         .replace("&gt;", ">")
@@ -54,7 +57,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// Parses `schtasks /query /xml`. An absent `Enabled` element means enabled.
-pub(crate) fn parse_task_xml(xml: &str) -> Task {
+pub fn parse_task_xml(xml: &str) -> Task {
     // the header claims UTF-16; if the output really is, only the NULs are in the way
     let xml = xml.replace('\0', "");
     let off = |block: &str| {
@@ -72,7 +75,7 @@ pub(crate) fn parse_task_xml(xml: &str) -> Task {
 
 /// `task`: `None` if there is none. `expected`: the `sesad.exe` of the running daemon, else the
 /// installed one. `exists`: whether the program of the task is there.
-pub(crate) fn task_check(task: Option<&Task>, expected: Option<&str>, exists: bool) -> Check {
+pub fn task_check(task: Option<&Task>, expected: Option<&str>, exists: bool) -> Check {
     let id = "autostart.task";
     let fix = "`sesa daemon install` (or `sesad --install-autostart`)";
     let Some(t) = task else {
@@ -109,16 +112,19 @@ fn same_path(a: &str, b: &str) -> bool {
 
 /// How far the `sesa-gui.exe` found at a candidate path can be trusted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Trust {
+pub enum Trust {
+    /// No file at the candidate path.
     Missing,
     /// Changeable by another user, or reached through a link: `sesad` refuses it.
     Refused,
     /// Accepted by `sesad`, but this user can replace it (not an administrator's installation).
     UserWritable,
+    /// Changeable only by administrators.
     Installed,
 }
 
-pub(crate) fn gui_trust_check(found: &[(String, Trust)]) -> Check {
+/// Reports the most trusted of the candidates.
+pub fn gui_trust_check(found: &[(String, Trust)]) -> Check {
     let id = "gui.binary";
     let first = |t: Trust| found.iter().find(|(_, x)| *x == t).map(|(p, _)| p);
     if let Some(p) = first(Trust::Installed) {
@@ -140,7 +146,9 @@ pub(crate) fn gui_trust_check(found: &[(String, Trust)]) -> Check {
         .fix("repair or reinstall the sesa MSI, or set `[approver] gui_path`")
 }
 
+/// The part that asks Windows.
 #[cfg(windows)]
+#[expect(clippy::redundant_pub_crate, reason = "re-exported crate-wide")]
 mod imp {
     use std::path::{Path, PathBuf};
 
@@ -150,8 +158,9 @@ mod imp {
     };
     use sesa_platform::windows_image::check_plain_path;
 
-    use super::*;
+    use super::{Check, Trust, format_file_version, gui_trust_check, parse_task_xml, task_check};
 
+    /// File version from the version resource, if it has one.
     pub(crate) fn file_version(path: &Path) -> Option<String> {
         sesa_platform::windows::file_version(path).map(|(ms, ls)| format_file_version(ms, ls))
     }
@@ -202,6 +211,7 @@ mod imp {
         }
     }
 
+    /// Trust check of the candidate paths of `sesa-gui.exe`.
     pub(crate) fn gui_binary(candidates: &[PathBuf]) -> Check {
         let found: Vec<(String, Trust)> =
             candidates.iter().map(|c| (c.display().to_string(), trust(c))).collect();
@@ -210,6 +220,7 @@ mod imp {
 }
 
 #[cfg(windows)]
+#[expect(clippy::redundant_pub_crate, reason = "re-exported crate-wide")]
 pub(crate) use imp::{file_version, gui_binary, logon_task};
 
 #[cfg(test)]

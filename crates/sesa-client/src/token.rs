@@ -6,15 +6,18 @@ use secrecy::SecretString;
 
 use crate::error::{Error, Result};
 
+/// Names a file that holds the agent token.
 pub const ENV_TOKEN_FILE: &str = "SESA_TOKEN_FILE";
 /// Least preferred: environment variables leak into child processes and `/proc/<pid>/environ`.
 pub const ENV_TOKEN: &str = "SESA_TOKEN";
 
 /// `<config dir>/sesa/token`, used when nothing else is given.
+#[must_use]
 pub fn default_token_file(config_file: &Path) -> PathBuf {
     config_file.with_file_name("token")
 }
 
+/// Refuses a token file that group or others can access.
 #[cfg(unix)]
 fn check_access(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -32,6 +35,7 @@ fn check_access(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Refuses a token file whose access rules are not private.
 #[cfg(windows)]
 fn check_access(path: &Path) -> Result<()> {
     std::fs::metadata(path)
@@ -42,6 +46,7 @@ fn check_access(path: &Path) -> Result<()> {
     }
 }
 
+/// Refuses a file that other users can access.
 fn read_file(path: &Path) -> Result<SecretString> {
     check_access(path)?;
     let s = std::fs::read_to_string(path)?;
@@ -54,6 +59,10 @@ fn read_file(path: &Path) -> Result<SecretString> {
 
 /// Resolves the agent token: explicit file, then `SESA_TOKEN_FILE`, then `SESA_TOKEN`, then the
 /// default file (if it exists).
+///
+/// # Errors
+///
+/// Fails if no token is found or a token file is unsafe, unreadable or empty.
 pub fn load_token(
     explicit_file: Option<&Path>,
     default_file: Option<&Path>,

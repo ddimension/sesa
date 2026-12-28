@@ -12,6 +12,10 @@ pub(crate) fn private_file_problem(path: &std::path::Path) -> Option<String> {
 
 /// Atomically writes `data` to `path` with mode 0600 (tmp file in the same directory + rename).
 /// Windows: with an owner-only DACL.
+///
+/// # Errors
+///
+/// Fails if the directory, temporary file or rename fails.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty())
@@ -58,6 +62,10 @@ fn resolve_link(path: &std::path::Path) -> std::path::PathBuf {
 /// Like [`write_private`], but an existing file keeps its permission bits (a new file gets
 /// 0600). For files the user may have loosened on purpose, e.g. `config.toml`. A symlink at
 /// `path` is written through (the link is kept).
+///
+/// # Errors
+///
+/// Fails if the file cannot be written or its mode restored.
 #[cfg(unix)]
 pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -71,6 +79,10 @@ pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<(
 }
 
 /// Windows has no mode bits to keep: the new file is private like [`write_private`].
+///
+/// # Errors
+///
+/// Fails if the file cannot be written.
 #[cfg(windows)]
 pub fn write_keep_mode(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     write_private(&resolve_link(path), data)
@@ -127,6 +139,10 @@ fn resolve_fully(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> 
 /// final link chain hop by hop, also a dangling one). A path without any link is its own target
 /// (returned as given). A target outside the roots is refused with the resolved path in the
 /// message.
+///
+/// # Errors
+///
+/// Fails if resolution fails or the target lies outside `roots`.
 pub fn resolve_link_within(
     path: &std::path::Path,
     roots: &[&std::path::Path],
@@ -163,6 +179,10 @@ pub fn resolve_link_within(
 
 /// [`write_shared`] that follows a symlink at `path` only when its target stays inside `roots`
 /// (see [`resolve_link_within`]).
+///
+/// # Errors
+///
+/// Fails as [`resolve_link_within`] or [`write_shared`] does.
 pub fn write_shared_within(
     path: &std::path::Path,
     data: &[u8],
@@ -175,6 +195,10 @@ pub fn write_shared_within(
 /// Like [`write_keep_mode`] for non-secret files (`CLAUDE.md`, `settings.json`): a new file
 /// gets 0666 minus the umask (usually 0644) instead of 0600. A symlink at `path` is written
 /// through.
+///
+/// # Errors
+///
+/// Fails if the directory, temporary file or rename fails.
 pub fn write_shared(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     #[cfg(unix)]

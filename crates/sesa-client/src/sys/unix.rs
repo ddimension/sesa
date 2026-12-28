@@ -2,9 +2,14 @@
 #![allow(unsafe_code)]
 
 /// A spawned command; on Unix its process group (if any) is all there is.
+#[derive(Debug)]
 pub struct Group;
 
 /// Spawns `cmd`, with `new_group` as the leader of its own process group.
+///
+/// # Errors
+///
+/// Fails if the process cannot be spawned.
 pub fn spawn(
     cmd: &mut tokio::process::Command,
     new_group: bool,
@@ -16,6 +21,10 @@ pub fn spawn(
 }
 
 /// Sends `sig` to process `pid`.
+///
+/// # Errors
+///
+/// Fails for a pid of 0 or out of range, or if `kill` fails.
 pub fn signal_process(pid: u32, sig: i32) -> std::io::Result<()> {
     let pid = libc::pid_t::try_from(pid)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pid out of range"))?;
@@ -31,6 +40,10 @@ pub fn signal_process(pid: u32, sig: i32) -> std::io::Result<()> {
 }
 
 /// Sends `sig` to the process group `pgid` (the child must have been started as group leader).
+///
+/// # Errors
+///
+/// Fails for a group of 1 or less or out of range, or if `kill` fails.
 pub fn signal_group(pgid: u32, sig: i32) -> std::io::Result<()> {
     let pgid = libc::pid_t::try_from(pgid)
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "pid out of range"))?;
@@ -60,14 +73,23 @@ pub fn raise_default(sig: i32) {
 }
 
 /// Asks the daemon with the given pid to reload its configuration (`SIGHUP`).
+///
+/// # Errors
+///
+/// Fails if the signal cannot be sent.
 pub fn reload_daemon(pid: u32) -> std::io::Result<()> {
     signal_process(pid, libc::SIGHUP)
 }
 
 /// Advisory exclusive `flock` on a file; released when dropped (the file is closed).
+#[derive(Debug)]
 pub struct FileLock(#[allow(dead_code)] std::fs::File);
 
 /// Tries to take an exclusive lock on `file` without blocking. `Ok(None)` if held elsewhere.
+///
+/// # Errors
+///
+/// Fails if `flock` fails for another reason than a held lock.
 pub fn try_lock_exclusive(file: std::fs::File) -> std::io::Result<Option<FileLock>> {
     use std::os::fd::AsRawFd;
     // SAFETY: plain syscall on a valid, owned file descriptor.
@@ -97,6 +119,7 @@ pub fn detach_child(cmd: &mut std::process::Command) {
 }
 
 /// True if process `pid` exists and is not a zombie.
+#[must_use]
 pub fn process_alive(pid: u32) -> bool {
     let Ok(p) = libc::pid_t::try_from(pid) else {
         return false;

@@ -35,7 +35,9 @@ pub const FORMAT: u32 = 1;
 
 /// Keys that may appear in `[sesa_export]`.
 const META_KEYS: &[&str] = &["format", "sesa_version", "exported_at", "host", "host_specific"];
+/// Keys of an exported `[[instance]]`.
 const INSTANCE_KEYS: &[&str] = &["id", "url", "sso"];
+/// Keys of an exported `[[account]]`.
 const ACCOUNT_KEYS: &[&str] = &[
     "id",
     "instance",
@@ -59,20 +61,26 @@ pub struct ExportOptions {
 /// The settings of one host, ready to be written as TOML or JSON.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExportData {
+    /// Export format version.
     pub format: u32,
+    /// Version that wrote the export.
     pub sesa_version: String,
+    /// Time of the export.
     pub exported_at: DateTime<Utc>,
     /// Name of the host the settings come from.
     pub host: String,
     /// Host-specific settings are included.
     pub host_specific: bool,
+    /// Configured servers.
     pub servers: Vec<InstanceConfig>,
+    /// Accounts without login data.
     pub accounts: Vec<AccountConfig>,
     /// Settings the file sets explicitly, by `config.toml` path, in schema order.
     pub settings: Map<String, Value>,
 }
 
 /// Host name for the export header.
+#[must_use]
 pub fn local_host_name() -> String {
     sesa_platform::user::host_name().unwrap_or_else(|| "unknown-host".to_owned())
 }
@@ -93,6 +101,10 @@ fn strip_nulls(v: &Value) -> Value {
 }
 
 /// Collects the exportable settings of a config file. The file must be valid.
+///
+/// # Errors
+///
+/// Fails if the config file is not valid.
 pub fn export_data(
     cf: &ConfigFile,
     opts: ExportOptions,
@@ -128,6 +140,10 @@ pub fn export_data(
 
 impl ExportData {
     /// The export as a TOML document with a header comment.
+    ///
+    /// # Errors
+    ///
+    /// Fails if serialization fails or a setting key is unknown.
     pub fn to_toml(&self) -> Res<String> {
         let mut doc = DocumentMut::new();
         let mut meta = Table::new();
@@ -167,6 +183,7 @@ impl ExportData {
     }
 }
 
+/// Entry table without `false` defaults.
 fn entry<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
     let text = toml::to_string(v).map_err(|e| Error::Config(e.to_string()))?;
     let doc = text.parse::<DocumentMut>().map_err(|e| Error::Config(e.to_string()))?;
@@ -184,10 +201,15 @@ fn entry<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
 /// A parsed export file.
 #[derive(Debug, Clone)]
 pub struct ImportFile {
+    /// Export format version.
     pub format: u32,
+    /// Version that wrote the file.
     pub sesa_version: Option<String>,
+    /// Host it came from.
     pub host: Option<String>,
+    /// Servers of the file.
     pub servers: Vec<InstanceConfig>,
+    /// Accounts of the file.
     pub accounts: Vec<AccountConfig>,
     /// Validated settings in schema order.
     pub settings: Vec<(String, Value)>,
@@ -195,12 +217,17 @@ pub struct ImportFile {
     pub unknown: Vec<String>,
 }
 
+/// JSON form of a TOML value.
 fn json_of(v: &toml::Value) -> Value {
     serde_json::to_value(v).unwrap_or(Value::Null)
 }
 
 /// Parses and checks an export file. Refuses a missing or unknown format version and values
 /// that the settings schema rejects; unknown keys are collected in [`ImportFile::unknown`].
+///
+/// # Errors
+///
+/// Fails if the text is not a valid export of a supported format.
 pub fn parse_export(text: &str) -> Res<ImportFile> {
     let root: toml::Table =
         toml::from_str(text).map_err(|e| Error::Config(format!("not a valid TOML file: {e}")))?;
@@ -297,12 +324,14 @@ pub fn parse_export(text: &str) -> Res<ImportFile> {
     Ok(out)
 }
 
+/// Rejects anything but an array of tables.
 fn list_of_tables<'a>(name: &str, v: &'a toml::Value) -> Res<Vec<&'a toml::Table>> {
     v.as_array()
         .and_then(|a| a.iter().map(toml::Value::as_table).collect::<Option<Vec<_>>>())
         .ok_or_else(|| Error::Config(format!("`{name}` is not a list of tables ([[{name}]])")))
 }
 
+/// Rejects duplicate ids in the file.
 fn check_unique<'a>(what: &str, ids: impl Iterator<Item = &'a str>) -> Res<()> {
     let mut seen = std::collections::HashSet::new();
     for id in ids {
@@ -330,8 +359,11 @@ pub struct ImportOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemKind {
+    /// A server.
     Server,
+    /// An account.
     Account,
+    /// A single setting.
     Setting,
 }
 
@@ -352,9 +384,11 @@ pub enum Status {
 /// One line of the preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanItem {
+    /// Server, account or setting.
     pub kind: ItemKind,
     /// Server or account id, or the `config.toml` path of the setting.
     pub key: String,
+    /// What happens to it.
     pub status: Status,
     /// Local value (shown for changed and skipped entries).
     pub old: Option<String>,
@@ -373,19 +407,24 @@ pub struct PlanItem {
 /// A weakening that the daemon will hold for a confirmation (ADR 0024).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HeldChange {
+    /// Setting path.
     pub key: String,
+    /// Value the daemon keeps using.
     pub accepted: String,
+    /// Value of the file.
     pub requested: String,
 }
 
 /// The preview of an import and everything needed to apply it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportPlan {
+    /// Preview lines.
     pub items: Vec<PlanItem>,
     /// Unknown keys of the file that are skipped (`--ignore-unknown`).
     pub ignored_unknown: Vec<String>,
     /// Source of the file (from its header).
     pub source_host: Option<String>,
+    /// Version that wrote the source file.
     pub source_version: Option<String>,
     /// Accounts that need `sesa login <account>` on this host (added or replaced).
     pub login_accounts: Vec<String>,
@@ -402,15 +441,18 @@ pub struct ImportPlan {
 
 impl ImportPlan {
     /// Number of entries with a status.
+    #[must_use]
     pub fn count(&self, s: Status) -> usize {
         self.items.iter().filter(|i| i.status == s).count()
     }
 }
 
+/// One-line description for the preview.
 fn server_text(i: &InstanceConfig) -> String {
     format!("{}{}", i.url, if i.sso { " (sso)" } else { "" })
 }
 
+/// One-line description for the preview.
 fn account_text(a: &AccountConfig) -> String {
     let mut t = format!("{} on {}", a.email, a.instance);
     if let Some(m) = a.auth {
@@ -422,6 +464,7 @@ fn account_text(a: &AccountConfig) -> String {
     t
 }
 
+/// Joins field errors into one message.
 fn plan_error(errors: &[FieldError]) -> Error {
     Error::Config(
         errors
@@ -441,6 +484,14 @@ fn plan_error(errors: &[FieldError]) -> Error {
 /// Computes the merge of `imp` into the local `cf` without writing anything. Fails (nothing to
 /// write) when the file has unknown keys (unless ignored), when the local file is not valid or
 /// when the merged configuration does not validate.
+///
+/// # Errors
+///
+/// Fails as described above.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 pub fn plan_import(
     cf: &ConfigFile,
     imp: &ImportFile,
@@ -585,6 +636,7 @@ pub fn plan_import(
 }
 
 /// Name of the backup of `path` made at `now`.
+#[must_use]
 pub fn backup_path(path: &Path, now: DateTime<Utc>) -> PathBuf {
     let name = path
         .file_name()
@@ -602,6 +654,10 @@ pub fn backup_path(path: &Path, now: DateTime<Utc>) -> PathBuf {
 /// Writes the plan: a backup of the existing file (0600), then the validated result through the
 /// atomic writer (an existing file keeps its mode). Returns the backup path, or `None` when
 /// nothing had to be written. Fails without writing if the file changed since the plan.
+///
+/// # Errors
+///
+/// Fails if the file changed since the plan or cannot be written.
 pub fn commit(path: &Path, plan: &ImportPlan, now: DateTime<Utc>) -> Res<Option<PathBuf>> {
     if !plan.changed {
         return Ok(None);

@@ -19,6 +19,8 @@ pub enum Trim {
 }
 
 impl Trim {
+    /// `None` for an unknown word.
+    #[must_use]
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "newline" => Some(Self::Newline),
@@ -30,6 +32,7 @@ impl Trim {
 
 /// A value read from a file.
 pub struct FileValue {
+    /// The secret content.
     pub value: SecretValue,
     /// Path as shown to humans and recorded in the inbox: relative to the project root for
     /// project files, else as given.
@@ -46,6 +49,7 @@ impl std::fmt::Debug for FileValue {
     }
 }
 
+/// Reads a UTF-8 text value of at most `MAX_SECRET_VALUE_BYTES`.
 fn read_limited(path: &Path, trim: Trim) -> Result<SecretValue, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
     let meta = f.metadata().map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
@@ -73,6 +77,7 @@ fn read_limited(path: &Path, trim: Trim) -> Result<SecretValue, String> {
     Ok(SecretValue::new(text))
 }
 
+/// Error kind only, so messages carry no file content.
 fn kind(e: &std::io::Error) -> String {
     e.kind().to_string()
 }
@@ -111,6 +116,10 @@ fn confine(root: &Path, rel: &str) -> Result<(PathBuf, PathBuf, PathBuf), String
 
 /// Reads `rel` (relative to `root`) for the MCP tool: no `..`, no absolute path, and the
 /// canonical file (symlinks resolved) must stay inside the canonical project root.
+///
+/// # Errors
+///
+/// Returns a message if the path escapes the root or the file is unusable.
 pub fn read_project_file(root: &Path, rel: &str, trim: Trim) -> Result<FileValue, String> {
     let (lexical, canon, canon_root) = confine(root, rel)?;
     let value = read_limited(&canon, trim)?;
@@ -127,8 +136,11 @@ fn relative_display(p: &std::path::Path) -> String {
 
 /// A binary file read for an attachment.
 pub struct FileBytes {
+    /// File content; zeroized.
     pub bytes: zeroize::Zeroizing<Vec<u8>>,
+    /// Path as shown to humans.
     pub display_path: String,
+    /// File to delete for `remove_source`.
     pub source: PathBuf,
 }
 
@@ -143,12 +155,14 @@ impl std::fmt::Debug for FileBytes {
 
 impl FileBytes {
     /// The content in wire form (standard base64) for `create_secret { binary: true }`.
+    #[must_use]
     pub fn to_wire_value(&self) -> SecretValue {
         use base64::Engine as _;
         SecretValue::new(base64::engine::general_purpose::STANDARD.encode(self.bytes.as_slice()))
     }
 }
 
+/// Reads at most `max` bytes.
 fn read_bytes_limited(path: &Path, max: u64) -> Result<zeroize::Zeroizing<Vec<u8>>, String> {
     let f = std::fs::File::open(path).map_err(|e| format!("cannot open the file: {}", kind(&e)))?;
     let meta = f.metadata().map_err(|e| format!("cannot read the file: {}", kind(&e)))?;
@@ -174,6 +188,10 @@ fn read_bytes_limited(path: &Path, max: u64) -> Result<zeroize::Zeroizing<Vec<u8
 
 /// Reads the binary file `rel` inside the project root (same confinement as
 /// [`read_project_file`]) for an attachment of at most `max` bytes.
+///
+/// # Errors
+///
+/// Returns a message if the path escapes the root or the file is unusable.
 pub fn read_project_bytes(root: &Path, rel: &str, max: u64) -> Result<FileBytes, String> {
     let (lexical, canon, canon_root) = confine(root, rel)?;
     let bytes = read_bytes_limited(&canon, max)?;
@@ -183,12 +201,20 @@ pub fn read_project_bytes(root: &Path, rel: &str, max: u64) -> Result<FileBytes,
 }
 
 /// Reads any file the user can read as an attachment (CLI).
+///
+/// # Errors
+///
+/// Returns a message if the file is unreadable, empty or too large.
 pub fn read_any_bytes(path: &Path, max: u64) -> Result<FileBytes, String> {
     let bytes = read_bytes_limited(path, max)?;
     Ok(FileBytes { bytes, display_path: path.display().to_string(), source: path.to_owned() })
 }
 
 /// Reads any file the user can read (CLI).
+///
+/// # Errors
+///
+/// Returns a message if the file is not a usable text value.
 pub fn read_any_file(path: &Path, trim: Trim) -> Result<FileValue, String> {
     let value = read_limited(path, trim)?;
     Ok(FileValue { value, display_path: path.display().to_string(), source: path.to_owned() })

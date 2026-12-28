@@ -9,7 +9,7 @@
 //! remote command over ssh's stdin (never in argv or environment on either side).
 //!
 //! Host inventory (X2): the daemon learns the host keys (`ssh-keyscan`), decides first contact
-//! and generates a sesa-managed known_hosts file that `ssh` uses instead of the user's own
+//! and generates a sesa-managed `known_hosts` file that `ssh` uses instead of the user's own
 //! (`UserKnownHostsFile`, `StrictHostKeyChecking=yes`); after the first successful connection
 //! this module runs the fixed read-only facts probe with the same identity.
 //!
@@ -30,6 +30,7 @@
 //! `ProxyCommand` is a Windows command line (OpenSSH starts it with `CreateProcess`, not a
 //! shell).
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -47,8 +48,11 @@ pub const MAX_COMMAND: usize = 7000;
 /// Where to connect and with which key.
 #[derive(Debug, Clone, Default)]
 pub struct SshTarget {
+    /// Host name or ssh config alias.
     pub host: String,
+    /// Remote user.
     pub user: Option<String>,
+    /// Port, if not the default.
     pub port: Option<u16>,
     /// SSH-key item of the vault; `None`: the caller's own ssh-agent (`[ssh_exec] local_agent`).
     pub key: Option<String>,
@@ -67,8 +71,11 @@ pub struct SshTarget {
 /// Destination as `ssh -G` resolves it (display and audit only).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Destination {
+    /// `HostName`.
     pub hostname: Option<String>,
+    /// `Port`.
     pub port: Option<u16>,
+    /// `User`.
     pub user: Option<String>,
     /// `ssh -G` reports a `ProxyCommand` or `ProxyJump`.
     pub proxy: bool,
@@ -90,7 +97,12 @@ pub struct Destination {
 pub enum Identity {
     /// A vault key through the one-shot agent socket; `public_key_file` holds its public key so
     /// that ssh offers exactly that key from the agent.
-    Vault { socket: PathBuf, public_key_file: PathBuf },
+    Vault {
+        /// Socket of the one-shot agent.
+        socket: PathBuf,
+        /// File with the public key of that key.
+        public_key_file: PathBuf,
+    },
     /// The caller's own ssh-agent (`SSH_AUTH_SOCK`).
     LocalAgent,
     /// No key at all (a password login): no agent, no key files.
@@ -114,9 +126,13 @@ pub enum PasswordAuth {
 pub struct Pw(Zeroizing<String>);
 
 impl Pw {
+    /// Wraps a password so it is zeroized.
+    #[must_use]
     pub fn new(s: String) -> Self {
         Self(Zeroizing::new(s))
     }
+    /// The plain password; do not log it.
+    #[must_use]
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -132,7 +148,9 @@ impl std::fmt::Debug for Pw {
 /// remote command and the environment of the ssh child.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SshPlan {
+    /// ssh argv up to and including the destination.
     pub prefix: Vec<String>,
+    /// Remote command of the agent.
     pub command: String,
     /// Environment of the ssh child (askpass: `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`,
     /// `SESA_ASKPASS_SOCKET`; never a password).
@@ -140,6 +158,7 @@ pub struct SshPlan {
     /// `sshpass -e`: the execution whose password is fetched after the approval
     /// (`ssh_exec_password`) and handed to the child as `SSHPASS`.
     pub sshpass_id: Option<String>,
+    /// Filled after the approval.
     pub sshpass: Option<Pw>,
     /// `ssh_copy`: the two scp path arguments (after `--`); `prefix` is then an scp argv.
     pub copy: Option<Vec<String>>,
@@ -153,6 +172,7 @@ pub struct SshPlan {
 /// The su part of an `ssh_su_exec` run (ADR 0038, S1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SuPlan {
+    /// User `su` switches to.
     pub user: String,
     /// Line the command prints first (`crate::su::MARKER_PREFIX` + nonce): ends the password
     /// phase.
@@ -160,6 +180,7 @@ pub struct SuPlan {
     /// The announced execution whose su password is fetched after the approval
     /// (`ssh_exec_su_password`); `None`: no su password item.
     pub password_id: Option<String>,
+    /// Filled after the approval.
     pub password: Option<Pw>,
     /// Absolute path of `ssh` for this run (see [`trusted_program`]): the su password is only
     /// ever typed into a process the client started from a root-owned directory, never into a
@@ -185,8 +206,12 @@ pub const TRUSTED_DIRS: &[&str] = &["/usr/bin", "/bin", "/usr/local/bin"];
 /// Resolves `name` for an `ssh_su_exec` run from [`TRUSTED_DIRS`] only: the file and its
 /// directory must be owned by root and not writable by group or others, the file must be
 /// executable. Windows: only the OpenSSH of Windows (`System32\OpenSSH`, `ssh`, `scp`,
-/// `sftp`), owned by SYSTEM or TrustedInstaller and not writable by users. Debug builds (never release builds) honour `SESA_TEST_TRUSTED_DIRS`
+/// `sftp`), owned by SYSTEM or `TrustedInstaller` and not writable by users. Debug builds (never release builds) honour `SESA_TEST_TRUSTED_DIRS`
 /// (colon separated, ownership not checked) for the stub programs of the tests.
+///
+/// # Errors
+///
+/// Returns a message if no such executable is found.
 pub fn trusted_program(name: &str) -> Result<String, String> {
     #[cfg(debug_assertions)]
     if let Some(dirs) = std::env::var_os("SESA_TEST_TRUSTED_DIRS") {
@@ -201,11 +226,13 @@ pub fn trusted_program(name: &str) -> Result<String, String> {
     trusted_system_program(name)
 }
 
+/// The system's program, only if it cannot have been planted.
 #[cfg(unix)]
 fn trusted_system_program(name: &str) -> Result<String, String> {
     trusted_program_in(name, TRUSTED_DIRS)
 }
 
+/// The system's program, only if it cannot have been planted.
 #[cfg(windows)]
 fn trusted_system_program(name: &str) -> Result<String, String> {
     if !matches!(name, "ssh" | "scp" | "sftp") {
@@ -237,6 +264,7 @@ pub(crate) fn local_program(name: &str) -> Result<String, String> {
 
 /// Windows: the short `ssh` calls (`-V`, `-G`, the facts probe) open no console window (the GUI
 /// has none to share). No effect elsewhere.
+#[cfg_attr(not(windows), expect(clippy::missing_const_for_fn, reason = "not const on Windows"))]
 fn no_window(c: &mut tokio::process::Command) {
     #[cfg(windows)]
     c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
@@ -280,9 +308,10 @@ fn pipe_value(path: &Path) -> Result<String, String> {
     Ok(s)
 }
 
-/// `SHELL` for an ssh process whose argv carries a ProxyCommand built by sesa: OpenSSH runs a
+/// `SHELL` for an ssh process whose argv carries a `ProxyCommand` built by sesa: OpenSSH runs a
 /// `ProxyCommand` with the caller's `$SHELL -c "exec <command>"`, and the quoting of the route
 /// is written for a POSIX shell. `None` when the prefix has no proxy.
+#[must_use]
 pub fn route_shell_env(prefix: &[String]) -> Option<(&'static str, &'static str)> {
     if cfg!(windows) {
         return None;
@@ -293,6 +322,7 @@ pub fn route_shell_env(prefix: &[String]) -> Option<(&'static str, &'static str)
         .then_some(("SHELL", "/bin/sh"))
 }
 
+/// [`trusted_program`] with explicit directories.
 #[cfg(unix)]
 fn trusted_program_in(name: &str, dirs: &[&str]) -> Result<String, String> {
     use std::os::unix::fs::MetadataExt;
@@ -330,21 +360,26 @@ pub fn disable_escape_char(prefix: &mut Vec<String>) {
     prefix.splice(2..2, ["-o".to_owned(), "EscapeChar=none".to_owned()]);
 }
 
+/// A word that ssh could take as an option or that would split.
 fn bad_word(s: &str) -> bool {
     s.is_empty() || s.starts_with('-') || s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 /// Splits `user@host` and validates host and user: no leading `-`, no whitespace or control
 /// characters, no further `@`.
+///
+/// # Errors
+///
+/// Returns a message for an unsafe host, user, port or jump list.
 pub fn normalize_target(t: &SshTarget) -> Result<SshTarget, String> {
     let mut out = t.clone();
-    out.host = t.host.trim().to_owned();
+    t.host.trim().clone_into(&mut out.host);
     if let Some((u, h)) = out.host.clone().rsplit_once('@') {
         if out.user.is_some() {
             return Err("give the user either as `user@host` or as `user`, not both".into());
         }
         out.user = Some(u.to_owned());
-        out.host = h.to_owned();
+        h.clone_into(&mut out.host);
     }
     if bad_word(&out.host) || out.host.contains('@') {
         return Err(
@@ -370,11 +405,12 @@ pub fn normalize_target(t: &SshTarget) -> Result<SshTarget, String> {
 
 /// The command string that is approved and bound by grants:
 /// `ssh [-J HOPS] [-p PORT] [user@]host command`.
+#[must_use]
 pub fn approved_command(t: &SshTarget, command: &str) -> String {
     let mut s = String::from("ssh ");
     s.push_str(&crate::route::jump_marker(&t.jump));
     if let Some(p) = t.port {
-        s.push_str(&format!("-p {p} "));
+        let _ = write!(s, "-p {p} ");
     }
     if let Some(u) = &t.user {
         s.push_str(u);
@@ -388,11 +424,12 @@ pub fn approved_command(t: &SshTarget, command: &str) -> String {
 
 /// The command string of an `ssh_su_exec` run:
 /// `ssh-su [-p PORT] [user@]host --su SU_USER command`.
+#[must_use]
 pub fn approved_su_command(t: &SshTarget, su_user: &str, command: &str) -> String {
     let mut s = String::from("ssh-su ");
     s.push_str(&crate::route::jump_marker(&t.jump));
     if let Some(p) = t.port {
-        s.push_str(&format!("-p {p} "));
+        let _ = write!(s, "-p {p} ");
     }
     if let Some(u) = &t.user {
         s.push_str(u);
@@ -407,6 +444,10 @@ pub fn approved_su_command(t: &SshTarget, su_user: &str, command: &str) -> Strin
 }
 
 /// Checks the remote command.
+///
+/// # Errors
+///
+/// Returns a message for an empty, too long or NUL-containing command.
 pub fn validate_command(command: &str) -> Result<(), String> {
     if command.trim().is_empty() {
         return Err("the command must not be empty".into());
@@ -422,6 +463,10 @@ pub fn validate_command(command: &str) -> Result<(), String> {
 
 /// The ssh argv up to the destination. Pure: no option comes from the agent. With
 /// `known_hosts` (the daemon's managed file) ssh trusts only the inventory's host keys.
+///
+/// # Errors
+///
+/// Returns a message for an invalid target or `known_hosts` path.
 pub fn build_prefix(
     t: &SshTarget,
     identity: &Identity,
@@ -443,6 +488,10 @@ pub struct Via {
 }
 
 /// [`build_prefix`] for a destination behind a route (or for a hop with `via.forward`).
+///
+/// # Errors
+///
+/// Returns a message for an invalid target or `known_hosts` path.
 pub fn build_prefix_via(
     t: &SshTarget,
     identity: &Identity,
@@ -461,6 +510,10 @@ fn with_ssh_program(scp_prefix: &mut Vec<String>, ssh: String) {
 /// The scp argv up to (not including) the `--` before the two paths (`ssh_copy`, X4): `scp -s -q`
 /// (sftp protocol, no progress meter), the same fixed options as [`build_prefix`], `-P PORT`.
 /// The user belongs to the remote spec `user@host:path`, not to an option.
+///
+/// # Errors
+///
+/// Returns a message for an invalid target or `known_hosts` path.
 pub fn build_scp_prefix(
     t: &SshTarget,
     identity: &Identity,
@@ -471,6 +524,10 @@ pub fn build_scp_prefix(
 }
 
 /// [`build_scp_prefix`] for a destination behind a route.
+///
+/// # Errors
+///
+/// Returns a message for an invalid target or `known_hosts` path.
 pub fn build_scp_prefix_via(
     t: &SshTarget,
     identity: &Identity,
@@ -481,18 +538,23 @@ pub fn build_scp_prefix_via(
     build_args(t, identity, known_hosts, auth, true, via)
 }
 
-/// The known_hosts name of a destination: `host`, or `[host]:port` for another port than 22.
+/// The `known_hosts` name of a destination: `host`, or `[host]:port` for another port than 22.
+#[must_use]
 pub fn host_key_alias(hostname: &str, port: u16) -> String {
     if port == 22 { hostname.to_owned() } else { format!("[{hostname}]:{port}") }
 }
 
 /// Options that keep the user's ssh configuration from redirecting or weakening the host key
-/// check against the managed known_hosts file (inserted right after the program words):
+/// check against the managed `known_hosts` file (inserted right after the program words):
 /// `HostKeyAlias` (the resolved destination the inventory stores the keys under; a user's own
 /// alias would look up other entries) and, since OpenSSH 8.5, `KnownHostsCommand=none` (a
 /// configured command could vouch for a key of its own). When the OpenSSH version cannot be
 /// detected, the option is not passed blindly; a configured `KnownHostsCommand`
 /// (`known_hosts_command`, from `ssh -G`) then fails closed with an error.
+///
+/// # Errors
+///
+/// Fails if `KnownHostsCommand` cannot be switched off.
 pub fn harden_prefix(
     prefix: &mut Vec<String>,
     alias: Option<&str>,
@@ -524,6 +586,7 @@ pub fn harden_prefix(
     Ok(())
 }
 
+/// Fixed, non-negotiable options of ssh and scp.
 fn build_args(
     t: &SshTarget,
     identity: &Identity,
@@ -649,6 +712,7 @@ fn build_args_for(
 }
 
 /// True for a valid environment variable name (`[A-Z_][A-Z0-9_]*`).
+#[must_use]
 pub fn valid_env_name(n: &str) -> bool {
     let mut c = n.chars();
     c.next().is_some_and(|f| f.is_ascii_uppercase() || f == '_')
@@ -712,16 +776,19 @@ pub type Payload = Zeroizing<Vec<u8>>;
 pub struct RemoteFile {
     /// Name of the placeholder `{{file:NAME}}`; also the file name in the remote directory.
     pub name: String,
+    /// Secret content; zeroized.
     pub content: Zeroizing<Vec<u8>>,
 }
 
 /// Largest rendered file / all rendered files of one `ssh_exec` (they travel base64-encoded on
 /// the ssh channel's stdin).
 pub const MAX_REMOTE_FILE: usize = 1 << 20;
+/// Limit for all rendered files together.
 pub const MAX_REMOTE_FILES_TOTAL: usize = 4 << 20;
 
 /// True for a name usable as the remote file name (`[A-Za-z0-9._-]+`, no leading `-`, not
 /// `.`/`..`).
+#[must_use]
 pub fn valid_remote_file_name(n: &str) -> bool {
     !n.is_empty()
         && !n.starts_with('-')
@@ -733,6 +800,7 @@ pub fn valid_remote_file_name(n: &str) -> bool {
 
 /// Replaces `{{file:NAME}}` by `"$SESA_FILES/NAME"` (the private remote directory of the
 /// bootstrap), in the spelling of `shell`.
+#[must_use]
 pub fn substitute_remote_files(command: &str, files: &[RemoteFile], shell: RemoteShell) -> String {
     let dir = match shell {
         RemoteShell::Posix => "$SESA_FILES/",
@@ -748,6 +816,10 @@ pub fn substitute_remote_files(command: &str, files: &[RemoteFile], shell: Remot
 
 /// The remote command line and the stdin payload for `env` values. Without values the agent's
 /// command is passed as it is (the remote login shell runs it).
+///
+/// # Errors
+///
+/// Returns a message for an invalid variable name.
 pub fn remote_command(
     command: &str,
     env: &[(String, String)],
@@ -757,6 +829,10 @@ pub fn remote_command(
 
 /// [`remote_command`] with rendered files: they are delivered on stdin as `@NAME=<base64>`
 /// lines to the files bootstrap, and `{{file:NAME}}` in `command` becomes the remote path.
+///
+/// # Errors
+///
+/// Returns a message for an invalid name or a file over the size limits.
 pub fn remote_command_with_files(
     command: &str,
     env: &[(String, String)],
@@ -775,6 +851,10 @@ pub fn remote_command_with_files(
 }
 
 /// [`remote_command_with_files`] for the wrapper of `shell` (the same stdin payload).
+///
+/// # Errors
+///
+/// Returns a message for an invalid name, oversized input or a command the shell cannot take.
 pub fn remote_command_for(
     shell: RemoteShell,
     command: &str,
@@ -847,12 +927,19 @@ fn stdin_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<Paylo
 impl SshPlan {
     /// The remote command line of an `ssh_su_exec` run for `command` (which may carry the
     /// sourcing of the staged env file, see [`crate::su_secrets`]).
+    ///
+    /// # Panics
+    ///
+    /// Panics if the plan has no su part.
+    #[expect(clippy::expect_used, reason = "documented precondition: only for su plans")]
+    #[must_use]
     pub fn su_remote_command(&self, command: &str) -> String {
         let su = self.su.as_ref().expect("su plan");
         crate::su::remote_command(&su.user, command, &su.marker)
     }
 
     /// The local argv of an `ssh_su_exec` run (login prefix, remote command).
+    #[must_use]
     pub fn su_argv(&self, command: &str) -> Vec<String> {
         let mut argv = Vec::new();
         if self.sshpass_id.is_some() {
@@ -864,6 +951,7 @@ impl SshPlan {
     }
 
     /// `sshpass` as resolved for an su run, otherwise the plain name.
+    #[must_use]
     pub fn sshpass_name(&self) -> String {
         self.su
             .as_ref()
@@ -872,6 +960,10 @@ impl SshPlan {
     }
 
     /// Full argv and stdin payload for the granted values.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if values do not fit the plan.
     pub fn build(
         &self,
         env: &[(String, String)],
@@ -881,6 +973,10 @@ impl SshPlan {
 
     /// [`SshPlan::build`] with rendered files for the remote command. A copy plan
     /// (`ssh_copy`) runs `scp` with its fixed arguments and takes neither values nor files.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message if values or files do not fit the plan.
     pub fn build_with_files(
         &self,
         env: &[(String, String)],
@@ -916,6 +1012,7 @@ impl SshPlan {
 }
 
 /// Parses the output of `ssh -G`.
+#[must_use]
 pub fn parse_ssh_g(out: &str) -> Destination {
     let mut d = Destination::default();
     for l in out.lines() {
@@ -945,6 +1042,10 @@ pub fn parse_ssh_g(out: &str) -> Destination {
 }
 
 /// Resolves the destination with `ssh -G` (nothing is connected).
+///
+/// # Errors
+///
+/// Returns a message if `ssh -G` cannot be run or fails.
 pub async fn resolve_destination(t: &SshTarget) -> Result<Destination, String> {
     let mut c = tokio::process::Command::new(local_program("ssh")?);
     no_window(&mut c);
@@ -1002,6 +1103,7 @@ fn rsync_over_ssh(words: &[String]) -> bool {
 ///
 /// Windows: also `ssh.exe`, `SCP.EXE`, `C:\Windows\System32\OpenSSH\ssh.exe` (either separator,
 /// quoted or not) and the command after `cmd /c` or `powershell -Command`.
+#[must_use]
 pub fn refused_program(command: &ExecCommand) -> Option<&'static str> {
     refused_program_for(command, cfg!(windows))
 }
@@ -1123,13 +1225,18 @@ enum WinState {
     Wsl(bool),
 }
 
+/// State of the reduction of a Windows command line.
 struct Reducer {
+    /// Reduced line so far.
     out: String,
+    /// What the next word means.
     state: WinState,
+    /// An encoded PowerShell command was seen.
     encoded: bool,
 }
 
 impl Reducer {
+    /// Feeds one word into the state machine.
     fn word(&mut self, w: &str) {
         if w.is_empty() {
             return;
@@ -1187,6 +1294,7 @@ impl Reducer {
         }
     }
 
+    /// The next word is a command again.
     fn new_command(&mut self) {
         self.out.push('\n');
         self.state = WinState::Command;
@@ -1197,6 +1305,7 @@ impl Reducer {
         self.out.push_str(windows_program(w).unwrap_or(w));
     }
 
+    /// A word in command position.
     fn command(&mut self, w: &str) {
         // `@ssh host` in cmd
         let w = w.strip_prefix('@').unwrap_or(w);
@@ -1268,6 +1377,7 @@ impl Reducer {
     }
 }
 
+/// Why the command is refused on a POSIX host, `None` if it is allowed.
 fn refused_posix(command: &ExecCommand) -> Option<&'static str> {
     match command {
         ExecCommand::Argv(a) => scan_words(a, 0).or_else(|| {
@@ -1277,6 +1387,7 @@ fn refused_posix(command: &ExecCommand) -> Option<&'static str> {
     }
 }
 
+/// Scans a shell string; the depth limit stops recursion.
 fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
     if depth > 3 {
         return None;
@@ -1427,6 +1538,7 @@ fn command_word(words: &[String]) -> Option<String> {
     None
 }
 
+/// Looks for a refused program in the words of one command.
 fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
     let words = normalize_words(words);
     let words = words.as_slice();
@@ -1556,6 +1668,7 @@ fn privilege_word(words: &[String]) -> bool {
 /// `| sh`, here-document bodies (their words are scanned like commands, so a here-document
 /// that merely mentions `sudo` at the start of a line is refused too) and the like are out
 /// of scope.
+#[must_use]
 pub fn remote_privilege_switch(command: &str) -> Option<&'static str> {
     fn scan(s: &str, depth: u8) -> Option<&'static str> {
         if depth > 3 {
@@ -1704,6 +1817,7 @@ fn shell_segments(s: &str) -> Vec<Vec<String>> {
 }
 
 /// Why `ssh_exec` does not run `su`/`sudo` commands.
+#[must_use]
 pub fn privilege_message(word: &str) -> String {
     format!(
         "do not build `{word}` yourself: a command that must run as another user goes through the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`), which asks the user for the su user, logs in with the right password from the vault and never exposes a password to you. sudo is not supported; use ssh_su_exec with `su_user` (for example root) and the plain command without `su`/`sudo`."
@@ -1711,6 +1825,7 @@ pub fn privilege_message(word: &str) -> String {
 }
 
 /// Message of the refusal in `run_with_secrets` / `sesa run`.
+#[must_use]
 pub fn refusal_message(program: &str) -> String {
     if program == ENCODED_COMMAND {
         return "`powershell -EncodedCommand` (also `-e`, `-ec`, `-enc`) is not run through run_with_secrets: the command cannot be looked at, and ssh, scp and sftp are refused there. Pass the command as plain text. \
@@ -1750,6 +1865,7 @@ it approves the remote command as `ssh <host> <command>`, picks the key (vault o
 struct PrivDir(PathBuf);
 
 impl PrivDir {
+    /// Fresh directory below `$XDG_RUNTIME_DIR` or the temp directory.
     fn create() -> std::io::Result<Self> {
         #[cfg(unix)]
         let base = std::env::var_os("XDG_RUNTIME_DIR")
@@ -1777,6 +1893,7 @@ impl Drop for PrivDir {
     }
 }
 
+/// Whether the run injects anything.
 fn has_secret_inputs(spec: &ExecSpec) -> bool {
     !spec.render.is_empty()
         || spec.item.is_some()
@@ -1808,6 +1925,7 @@ pub fn parse_ssh_version(out: &str) -> Option<(u32, u32)> {
 }
 
 /// `ForwardAgent` with an explicit socket path exists since OpenSSH 8.2.
+#[must_use]
 pub fn forward_agent_path_supported(v: (u32, u32)) -> bool {
     v >= (8, 2)
 }
@@ -1819,6 +1937,10 @@ pub fn forward_agent_path_supported(v: (u32, u32)) -> bool {
 /// Windows: the daemon's pipe as `//./pipe/...`. OpenSSH `stat()`s the path first and may print
 /// "Cannot forward agent socket path" for a pipe; it is not fatal (no
 /// `ExitOnForwardFailure`), the pipe is opened when the remote asks for the agent.
+///
+/// # Errors
+///
+/// Returns a message if the socket path is unsafe for an ssh option.
 pub fn with_forward_agent(prefix: &mut [String], socket: &Path) -> Result<(), String> {
     let path = if cfg!(windows) {
         pipe_value(socket)?
@@ -1840,10 +1962,12 @@ pub fn with_forward_agent(prefix: &mut [String], socket: &Path) -> Result<(), St
 }
 
 /// `SSH_ASKPASS_REQUIRE` exists since OpenSSH 8.4.
+#[must_use]
 pub fn askpass_supported(v: (u32, u32)) -> bool {
     v >= (8, 4)
 }
 
+/// Cached per process.
 pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
     static V: tokio::sync::OnceCell<Option<(u32, u32)>> = tokio::sync::OnceCell::const_new();
     *V.get_or_init(|| async {
@@ -1857,6 +1981,7 @@ pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
     .await
 }
 
+/// Looks `name` up in `PATH`.
 fn program_in_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| {
         std::env::split_paths(&p).any(|d| {
@@ -1889,6 +2014,10 @@ async fn password_delivery() -> Option<sesa_ipc::proto::PasswordDelivery> {
 /// Runs `command` on `target` through `ssh`. `spec` carries the secret inputs (`item` +
 /// `mapping`, `grant`, `parts`, item-less targets), the reason, the timeout, the output
 /// handling (`capture`, `mask`, `max_output`) and `wait`; its `command` is replaced.
+///
+/// # Errors
+///
+/// Fails for an invalid target or command, a daemon error or a failed spawn.
 pub async fn ssh_exec(
     client: &Client,
     spec: ExecSpec,
@@ -1899,6 +2028,10 @@ pub async fn ssh_exec(
 }
 
 /// [`ssh_exec`] with overrides.
+///
+/// # Errors
+///
+/// Fails for an invalid target or command, a daemon error or a failed spawn.
 pub async fn ssh_exec_with(
     client: &Client,
     spec: ExecSpec,
@@ -1938,6 +2071,10 @@ pub async fn ssh_exec_with(
 /// `ssh-su [-p PORT] [user@]host --su <su_user> <command>`. `spec` carries reason, timeout and
 /// output handling and the secret inputs (S1b: `secrets`/`files` reach the command through a
 /// private remote directory, never through the su pty, see [`crate::su_secrets`]).
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
 pub async fn ssh_su_exec(
     client: &Client,
     spec: ExecSpec,
@@ -1949,6 +2086,10 @@ pub async fn ssh_su_exec(
 }
 
 /// [`ssh_su_exec`] with overrides.
+///
+/// # Errors
+///
+/// Fails for invalid input, a daemon error or a failed spawn.
 pub async fn ssh_su_exec_with(
     client: &Client,
     spec: ExecSpec,
@@ -1996,17 +2137,29 @@ pub async fn ssh_su_exec_with(
 #[derive(Debug, Clone)]
 pub(crate) enum Job {
     /// `ssh <host> <command>`.
-    Exec { command: String },
+    Exec {
+        /// Command as given.
+        command: String,
+    },
     /// `ssh-su <host> --su <user> <command>`: the command through `su` on a remote pty.
-    SuExec { command: String, su_user: String },
+    SuExec {
+        /// Command as given.
+        command: String,
+        /// Account `su` switches to.
+        su_user: String,
+    },
     /// `scp -s` of one remote path to or from one local path (absolute, already confined).
     Copy {
+        /// Direction of the copy.
         upload: bool,
+        /// Path on the remote host.
         remote_path: String,
+        /// Local path.
         local: PathBuf,
         /// Where the data ends up (upload: the source tree; download: the tree scp writes) to
         /// count the transferred bytes.
         measure: PathBuf,
+        /// Copy a directory.
         recursive: bool,
     },
 }
@@ -2058,6 +2211,10 @@ async fn require_windows_ssh(copy: bool) -> Result<(), String> {
 
 /// The shared flow of `ssh_exec` and `ssh_copy`: announce the login to the daemon, get the
 /// approved (marker-carrying) string approved, run the plan, report the end for the audit.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 pub(crate) async fn run_remote(
     client: &Client,
     mut spec: ExecSpec,
@@ -2212,7 +2369,9 @@ pub(crate) async fn run_remote(
     }
     // a Windows wrapper stands or falls with the daemon's `--shell` marker: an older daemon
     // that ignores the request must not leave a run without it
-    if wraps_secrets && target.shell.is_some_and(|s| s.is_windows()) && agent.shell != target.shell
+    if wraps_secrets
+        && target.shell.is_some_and(sesa_ipc::proto::RemoteShell::is_windows)
+        && agent.shell != target.shell
     {
         let _ = client.ssh_exec_close(agent.id.clone()).await;
         return Err(usage(
@@ -2270,6 +2429,7 @@ pub(crate) async fn run_remote(
     result.map(|r| (r, bytes))
 }
 
+/// Builds the parameters that announce the execution.
 fn sesa_client_open_params(
     target: &SshTarget,
     approved: &str,
@@ -2300,7 +2460,7 @@ fn sesa_client_open_params(
 }
 
 /// The hardened `-o ProxyCommand=` for the route of `agent` (J1): one inner `ssh -W` per hop
-/// with the hop's own login, known_hosts and askpass socket. `None` without a route.
+/// with the hop's own login, `known_hosts` and askpass socket. `None` without a route.
 fn route_proxy(
     dir: &PrivDir,
     agent: &crate::SshExecAgent,
@@ -2381,9 +2541,13 @@ fn route_proxy(
 /// Host key discovery (ADR 0038, J1): the daemon cannot scan a host behind a hop, so after the
 /// user approved the discovery string the client connects through the (known) hops to the
 /// host, as far as the key exchange, with `StrictHostKeyChecking=accept-new` into a temporary
-/// known_hosts file and authentication switched off (`PreferredAuthentications=none`): nothing
+/// `known_hosts` file and authentication switched off (`PreferredAuthentications=none`): nothing
 /// is authenticated and nothing runs on the host. The keys ssh stored are reported to the
 /// daemon, which shows them as the first contact's fingerprints at the next announcement.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 async fn run_discovery(
     client: &Client,
     spec: &ExecSpec,
@@ -2504,6 +2668,11 @@ use sesa_ipc::proto::hosts::DISCOVER_COMMAND;
 /// Added to a failed POSIX-wrapper run whose errors look like Windows (R1).
 pub const WINDOWS_SHELL_HINT: &str = "the host's login shell looks like Windows cmd/PowerShell: pass shell \"cmd\" or \"powershell\" (sesa also records the shell for later runs: `sesa hosts probe <host>`)";
 
+/// Runs an announced execution from approval to report.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 #[allow(clippy::too_many_arguments)]
 async fn run_announced(
     client: &Client,
@@ -2690,6 +2859,7 @@ async fn run_announced(
 }
 
 /// Environment of an askpass login (the ssh child only).
+#[must_use]
 pub fn askpass_env(helper: &Path, socket: &Path) -> Vec<(String, String)> {
     vec![
         ("SSH_ASKPASS".to_owned(), helper.display().to_string()),
@@ -2860,6 +3030,10 @@ pub async fn probe_output(
 /// (or the caller's own ssh-agent) and stores the result through the daemon. `client` is an
 /// approver connection with presence. Errors of the probe itself are recorded as the host's
 /// `facts_error`, not returned.
+///
+/// # Errors
+///
+/// Fails if the daemon refuses or the report cannot be sent.
 pub async fn probe_host(client: &Client, host: &str) -> Result<(), ExecError> {
     let agent = client.host_probe_open(host.to_owned()).await.map_err(|e| match e {
         crate::Error::Server {
@@ -2878,6 +3052,7 @@ pub async fn probe_host(client: &Client, host: &str) -> Result<(), ExecError> {
     r
 }
 
+/// Probes through the pre-approved agent.
 async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), ExecError> {
     let Some(t) = agent.probe.clone() else {
         return Err(ExecError::Usage("the daemon did not return the probe destination".into()));
@@ -2915,6 +3090,7 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
     Ok(())
 }
 
+/// Runs an already approved ssh command.
 async fn run_approved_ssh(
     client: &Client,
     spec: &mut ExecSpec,
@@ -3599,6 +3775,7 @@ mod tests {
         assert_eq!(route_shell_env(&["ProxyCommand=x".to_owned()]), None);
     }
 
+    #[allow(unsafe_code, reason = "getuid in a test")]
     #[cfg(unix)]
     #[test]
     fn trusted_programs_need_root_owned_unwritable_locations() {

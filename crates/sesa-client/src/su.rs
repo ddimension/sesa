@@ -44,12 +44,17 @@ const PROMPT_WORDS: &[&str] = &[
 ];
 
 /// A fresh random marker line.
+#[must_use]
 pub fn new_marker() -> String {
     format!("{MARKER_PREFIX}{}", uuid::Uuid::new_v4().simple())
 }
 
 /// A user name usable after `--su` (the same rules as an ssh user, plus: no quote or shell
 /// metacharacters, because it also becomes an argument of `su` on the remote host).
+///
+/// # Errors
+///
+/// Returns a message for a name with other characters.
 pub fn validate_su_user(u: &str) -> Result<(), String> {
     let ok = !u.is_empty()
         && u.len() <= 64
@@ -71,11 +76,13 @@ pub const SU_PATHS: &[&str] = &["/bin/su", "/usr/bin/su"];
 /// shell of the ssh user parses only this (POSIX quoting, as for `ssh_exec`); `/bin/sh` runs
 /// the first existing `/bin/su` or `/usr/bin/su` through `/usr/bin/env -i PATH=/usr/bin:/bin`
 /// (when `env` exists) and su's target shell only runs `sh -c`.
+#[must_use]
 pub fn remote_command(su_user: &str, command: &str, marker: &str) -> String {
     remote_command_with(SU_PATHS, su_user, command, marker)
 }
 
 /// [`remote_command`] with other `su` candidates (tests).
+#[must_use]
 pub fn remote_command_with(
     su_paths: &[&str],
     su_user: &str,
@@ -100,6 +107,7 @@ exec \"$s\" - \"$1\" -c \"$2\"; done; echo 'sesa: su was not found in /bin or /u
 }
 
 /// True when the unfinished last line of the output (`tail`) is a password prompt of su.
+#[must_use]
 pub fn is_password_prompt(tail: &[u8]) -> bool {
     if tail.is_empty() || tail.len() > 160 || tail.contains(&b'\n') {
         return false;
@@ -123,6 +131,8 @@ pub enum Failure {
 }
 
 impl Failure {
+    /// Text for the user.
+    #[must_use]
     pub fn message(self, su_user: &str) -> String {
         match self {
             Self::NoPassword => format!(
@@ -149,8 +159,11 @@ pub struct Step {
 /// The output filter (pure state machine, see the module documentation).
 #[derive(Debug)]
 pub struct Filter {
+    /// Line that ends the password phase.
     marker: Vec<u8>,
+    /// The marker was seen.
     ready: bool,
+    /// The password is typed only once.
     password_sent: bool,
     /// The last byte of the previous chunk was `\r` (maybe half of `\r\n`).
     cr: bool,
@@ -159,6 +172,8 @@ pub struct Filter {
 }
 
 impl Filter {
+    /// Filter waiting for `marker`.
+    #[must_use]
     pub fn new(marker: &str) -> Self {
         Self {
             marker: marker.as_bytes().to_vec(),
@@ -170,10 +185,12 @@ impl Filter {
     }
 
     /// True once the marker line was seen (the command runs; no password is answered any more).
-    pub fn ready(&self) -> bool {
+    #[must_use]
+    pub const fn ready(&self) -> bool {
         self.ready
     }
 
+    /// Turns `\r\n` from the pty into `\n`, also across chunks.
     fn normalize(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(data.len());
         for &b in data {
@@ -253,6 +270,7 @@ impl Filter {
 /// What [`drive`] reports.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Driven {
+    /// Why the run was stopped.
     pub failure: Option<Failure>,
     /// The password was written (once).
     pub password_sent: bool,
@@ -262,6 +280,11 @@ pub struct Driven {
 /// prompt on `stdin`, sends one ^D after the marker (the command gets no input) and calls `stop` when the run has to end early. `stdin` stays open until
 /// the output ends (closing it earlier would send EOF to the remote terminal). Ends with the
 /// output; `sink` is shut down.
+///
+/// # Errors
+///
+/// Fails if reading the output or writing to the sink fails.
+#[expect(clippy::similar_names, reason = "names follow the domain terms")]
 pub async fn drive<R, W, I>(
     mut out: R,
     mut stdin: I,
@@ -422,12 +445,12 @@ mod tests {
     #[test]
     fn a_non_prompt_partial_line_is_kept_until_the_end() {
         let (out, _, _, mut f) = run(&[b"su: warning"], true);
-        assert!(out.is_empty());
+        assert_eq!(out, [] as [u8; 0]);
         assert_eq!(f.finish(), b"su: warning");
         // a pending CR is flushed
         let mut f = Filter::new(M);
         let s = f.feed(b"x\r", true);
-        assert!(s.emit.is_empty());
+        assert_eq!(s.emit, [] as [u8; 0]);
         assert_eq!(f.finish(), b"x\r");
     }
 
@@ -551,6 +574,6 @@ mod tests {
         // nothing was ever written to stdin
         let mut rest = Vec::new();
         stdin_r.read_to_end(&mut rest).await.unwrap();
-        assert!(rest.is_empty());
+        assert_eq!(rest, [] as [u8; 0]);
     }
 }

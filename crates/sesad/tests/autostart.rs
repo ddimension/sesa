@@ -254,7 +254,7 @@ async fn autostart_starts_a_relay_when_the_config_has_a_relay_section() {
     assert!(daemon::reachable(&r.socket).await);
     // A relay without an upstream answers every agent with a clear message...
     let err =
-        Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.err().expect("no upstream");
+        Client::connect_pairing(&r.socket, "t", ClientKind::Cli).await.expect_err("no upstream");
     assert!(err.to_string().contains("no upstream"), "{err}");
     // ...and holds no vault state: no store, no approver secret.
     assert!(!r.state_dir.join("sesa.db").exists());

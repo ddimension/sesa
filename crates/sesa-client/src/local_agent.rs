@@ -9,6 +9,7 @@ use crate::ssh_exec::Destination;
 /// Added to a failed run that logged in with the user's agent.
 pub const REFUSED_NOTE: &str = "the user's ssh-agent offered no accepted key";
 
+/// Error text when neither an agent nor a key file is available.
 #[cfg(unix)]
 const NOT_FOUND: &str = "the user's ssh-agent is allowed ([ssh_exec] local_agent), but this process has no SSH_AUTH_SOCK, no agent socket was found in $XDG_RUNTIME_DIR and ssh has no key file to fall back on: start the agent and start the program that runs sesa (e.g. the one that launches `sesa mcp`) with SSH_AUTH_SOCK set";
 
@@ -34,12 +35,14 @@ pub(crate) fn env_for(dest: &Destination) -> Result<Option<(String, String)>, St
 }
 
 /// Windows: the OpenSSH agent listens on a fixed pipe.
+#[expect(clippy::missing_const_for_fn, reason = "same signature as the Unix function")]
 #[cfg(not(unix))]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as the Unix function")]
 pub(crate) fn env_for(_: &Destination) -> Result<Option<(String, String)>, String> {
     Ok(None)
 }
 
+/// [`env_for`] with the environment passed in, so that tests can set it.
 #[cfg(unix)]
 fn resolve(
     dest: &Destination,
@@ -68,6 +71,7 @@ fn resolve(
     Err(NOT_FOUND.to_owned())
 }
 
+/// Whether the path is a socket, following symlinks.
 #[cfg(unix)]
 fn is_socket(p: &Path) -> bool {
     use std::os::unix::fs::FileTypeExt;
@@ -110,6 +114,7 @@ mod tests {
         }
     }
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn socket(dir: &Path, name: &str) -> (PathBuf, UnixListener) {
         let p = dir.join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

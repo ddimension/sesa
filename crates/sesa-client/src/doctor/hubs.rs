@@ -9,13 +9,10 @@ use crate::paths::Resolved as Paths;
 
 // ---- this machine as a hub ----
 
-pub(crate) fn hub_side(
-    paths: &Paths,
-    info: Option<&SelfCheckInfo>,
-    daemon_running: bool,
-) -> Vec<Check> {
-    let cfg_hub = paths.config.as_ref().is_some_and(|c| c.is_hub());
-    let cfg_desktop = paths.config.as_ref().is_some_and(|c| c.hub_desktop());
+/// Checks of this machine in its role as a hub.
+pub fn hub_side(paths: &Paths, info: Option<&SelfCheckInfo>, daemon_running: bool) -> Vec<Check> {
+    let cfg_hub = paths.config.as_ref().is_some_and(sesa_core::config::Config::is_hub);
+    let cfg_desktop = paths.config.as_ref().is_some_and(sesa_core::config::Config::hub_desktop);
     let Some(i) = info else {
         // Without a daemon the mode can only be read from the file.
         return (cfg_hub && !daemon_running)
@@ -35,7 +32,7 @@ pub(crate) fn hub_side(
 }
 
 /// Pure part of [`hub_side`].
-pub(crate) fn hub_side_checks(i: &SelfCheckInfo, cfg_hub: bool, cfg_desktop: bool) -> Vec<Check> {
+pub fn hub_side_checks(i: &SelfCheckInfo, cfg_hub: bool, cfg_desktop: bool) -> Vec<Check> {
     if !i.hub && !cfg_hub {
         return Vec::new();
     }
@@ -112,7 +109,8 @@ pub(crate) fn hub_side_checks(i: &SelfCheckInfo, cfg_hub: bool, cfg_desktop: boo
 
 // ---- attached hubs ----
 
-pub(crate) async fn desktop_side(
+/// Checks of each selected attached hub.
+pub async fn desktop_side(
     opts: &Opts,
     info: Option<&SelfCheckInfo>,
     daemon_running: bool,
@@ -186,7 +184,7 @@ pub(crate) async fn desktop_side(
 }
 
 /// The fix for the last link error: the troubleshooting table of docs/integration/hub.md.
-pub(crate) fn error_hint(state: &str, err: &str) -> Option<String> {
+pub fn error_hint(state: &str, err: &str) -> Option<String> {
     let e = err.to_ascii_lowercase();
     let name = "<name>";
     Some(if state == "vault_locked" {
@@ -225,7 +223,8 @@ pub(crate) fn error_hint(state: &str, err: &str) -> Option<String> {
     })
 }
 
-pub(crate) fn hub_link_check(t: &HubTargetInfo) -> Check {
+/// Link state of one hub, with a repair hint.
+pub fn hub_link_check(t: &HubTargetInfo) -> Check {
     let id = format!("hub.{}.link", t.name);
     let err = t.last_error.clone().unwrap_or_default();
     let hint = error_hint(&t.state, &err).map(|h| h.replace("<name>", &t.name));
@@ -262,7 +261,7 @@ pub(crate) fn hub_link_check(t: &HubTargetInfo) -> Check {
 }
 
 /// The managed ssh block against the destination of the attach record.
-pub(crate) fn ssh_check(
+pub fn ssh_check(
     name: &str,
     dest: Option<&str>,
     block_out: Option<&str>,
@@ -278,7 +277,7 @@ pub(crate) fn ssh_check(
         return Check::info(&id, "ssh -G is not available: the ssh block was not checked");
     };
     let block: Option<Resolved> = parse_ssh_g(block_out, None);
-    let host = block.as_ref().map(|b| b.hostname.as_str()).unwrap_or("");
+    let host = block.as_ref().map_or("", |b| b.hostname.as_str());
     if host.is_empty() || host == alias {
         return Check::fail(&id, format!("no ssh block `{alias}` is known to ssh"))
             .detail("`~/.ssh/config` lacks the Include line of the managed file, or the block was removed")
@@ -312,14 +311,17 @@ pub(crate) fn ssh_check(
 
 /// Relation of two build versions (`0.2.7` or `0.2.7+<git id>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum VersionRel {
+pub enum VersionRel {
+    /// Identical version strings.
     Same,
     /// Same release, other build id.
     Build,
+    /// Different releases.
     Differs,
 }
 
-pub(crate) fn compare_versions(a: &str, b: &str) -> VersionRel {
+/// Compares release and build id separately.
+pub fn compare_versions(a: &str, b: &str) -> VersionRel {
     if a == b {
         return VersionRel::Same;
     }
@@ -327,7 +329,8 @@ pub(crate) fn compare_versions(a: &str, b: &str) -> VersionRel {
     if core(a) == core(b) { VersionRel::Build } else { VersionRel::Differs }
 }
 
-pub(crate) fn hub_version_check(name: &str, own: &str, hub: Option<&str>, state: &str) -> Check {
+/// Reports a hub that runs another version than this machine.
+pub fn hub_version_check(name: &str, own: &str, hub: Option<&str>, state: &str) -> Check {
     let id = format!("hub.{name}.version");
     let Some(h) = hub else {
         return Check::info(

@@ -16,7 +16,8 @@ pub enum Step {
 
 /// `autostart_daemon`: the setting that lets clients start `sesad` (config and
 /// `SESA_NO_AUTOSTART`).
-pub fn decide(autostart_daemon: bool, task_exists: bool, marker_exists: bool) -> Step {
+#[must_use]
+pub const fn decide(autostart_daemon: bool, task_exists: bool, marker_exists: bool) -> Step {
     match (autostart_daemon && !marker_exists, task_exists) {
         (false, _) => Step::Nothing,
         (true, true) => Step::Record,
@@ -24,6 +25,7 @@ pub fn decide(autostart_daemon: bool, task_exists: bool, marker_exists: bool) ->
     }
 }
 
+/// The part that talks to the task scheduler.
 #[cfg(windows)]
 mod imp {
     use std::io;
@@ -35,6 +37,7 @@ mod imp {
 
     use super::{Step, decide};
 
+    /// Runs a program without a console window and collects its output.
     fn run(exe: &Path, args: &[&str]) -> io::Result<Output> {
         let mut cmd = Command::new(exe);
         cmd.args(args)
@@ -48,6 +51,10 @@ mod imp {
     /// Registers the logon task of `sesad` for this user if [`decide`] says so, with the
     /// `sesad.exe` next to the running program (`sesad --install-autostart`, which also writes
     /// the marker). `true`: the task was registered now. Blocks.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the state directory, the task query or the registration fails.
     pub fn set_up_once(autostart_daemon: bool) -> io::Result<bool> {
         let state_dir = sesa_platform::dirs::standard_dirs()
             .ok_or_else(|| io::Error::other("no home directory"))?

@@ -14,9 +14,11 @@
 //! Terminal escape sequences (CSI, OSC and the other `ESC` forms) between the characters of a
 //! value do not hide it: the values are also matched against the stream without its complete
 //! sequences, and a match replaces the visible characters together with the sequences inside it.
-//! For pseudo console output (ConPTY renders its screen instead of passing bytes through),
+//! For pseudo console output (`ConPTY` renders its screen instead of passing bytes through),
 //! [`Masker::screen_output`] additionally ignores line breaks and reads "cursor forward" as
 //! blanks. A redraw that reorders or omits characters cannot be matched.
+
+use std::fmt::Write as _;
 
 /// Replacement for every masked value.
 pub const MARKER: &str = "<concealed by sesa>";
@@ -35,6 +37,7 @@ pub const ATTACHMENT_MIN_LINE: usize = 8;
 /// [`ATTACHMENT_MIN_LINE`] characters is a pattern, so a printed excerpt of e.g. a PEM key is
 /// concealed); binary content (not valid UTF-8, or with control characters other than tab,
 /// CR, LF) and large files are not masked at all - a limit of the heuristic, documented.
+#[must_use]
 pub fn attachment_patterns(bytes: &[u8]) -> Vec<String> {
     if bytes.len() > ATTACHMENT_MASK_MAX_BYTES {
         return Vec::new();
@@ -55,9 +58,12 @@ pub fn attachment_patterns(bytes: &[u8]) -> Vec<String> {
     out
 }
 
+/// Standard base64 alphabet.
 const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+/// URL-safe base64 alphabet.
 const URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
+/// Unpadded base64, so both padded and unpadded output matches.
 fn b64(data: &[u8], alpha: &[u8; 64]) -> Vec<u8> {
     let mut out = Vec::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
@@ -91,6 +97,7 @@ fn b64_cores(v: &[u8], alpha: &[u8; 64]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Percent-encodes with the given hex digits, to match either case.
 fn percent(v: &[u8], hex: &[u8; 16], space_plus: bool) -> Vec<u8> {
     let mut o = Vec::new();
     for &b in v {
@@ -105,6 +112,7 @@ fn percent(v: &[u8], hex: &[u8; 16], space_plus: bool) -> Vec<u8> {
     o
 }
 
+/// JSON string escaping; `None` if not UTF-8.
 fn json_escape(v: &[u8], escape_slash: bool) -> Option<Vec<u8>> {
     let s = std::str::from_utf8(v).ok()?;
     let mut o = String::new();
@@ -116,7 +124,9 @@ fn json_escape(v: &[u8], escape_slash: bool) -> Option<Vec<u8>> {
             '\r' => o.push_str("\\r"),
             '\t' => o.push_str("\\t"),
             '/' if escape_slash => o.push_str("\\/"),
-            c if (c as u32) < 0x20 => o.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(o, "\\u{:04x}", c as u32);
+            }
             c => o.push(c),
         }
     }
@@ -124,6 +134,7 @@ fn json_escape(v: &[u8], escape_slash: bool) -> Option<Vec<u8>> {
 }
 
 /// Encoded forms of `v` that are masked in addition to the exact value.
+#[must_use]
 pub fn encodings(v: &[u8]) -> Vec<Vec<u8>> {
     let mut all: Vec<Vec<u8>> = Vec::new();
     for alpha in [STD, URL] {
@@ -207,6 +218,7 @@ fn line_ending_forms(v: &str) -> Vec<String> {
 /// Longest CSI sequence, and longest string sequence (OSC, DCS, ...), that is skipped; anything
 /// longer is treated as ordinary bytes.
 const MAX_CSI_LEN: usize = 64;
+/// Limit of a string sequence; see [`MAX_CSI_LEN`].
 const MAX_STRING_LEN: usize = 4096;
 /// Most bytes held back beyond the longest pattern while a value may still be completed across
 /// escape sequences.
@@ -280,7 +292,9 @@ fn cursor_forward(seq: &[u8]) -> Option<usize> {
 /// The visible bytes of a buffer, each with the raw range it came from.
 #[derive(Default)]
 struct View {
+    /// The visible bytes.
     text: Vec<u8>,
+    /// Raw range of each byte of `text`.
     range: Vec<(usize, usize)>,
 }
 
@@ -313,6 +327,7 @@ impl View {
         v
     }
 
+    /// Appends one visible byte and its raw range.
     fn push(&mut self, b: u8, start: usize, end: usize) {
         self.text.push(b);
         self.range.push((start, end));
@@ -332,6 +347,7 @@ fn views(buf: &[u8], screen: bool) -> Vec<View> {
     v
 }
 
+/// Streaming replacer of secret values and their common encodings.
 pub struct Masker {
     /// Sorted, deduplicated patterns (for the prefix check).
     patterns: Vec<Vec<u8>>,
@@ -339,16 +355,36 @@ pub struct Masker {
     ac: Option<aho_corasick::AhoCorasick>,
     /// Bytes that start at least one pattern (cheap filter for the hold-back check).
     first: [bool; 256],
+    /// Longest pattern; bounds how much is held back.
     max_len: usize,
+    /// Tail held back because a match may span chunks.
     carry: Vec<u8>,
+    /// Reused work buffer.
     scratch: Vec<u8>,
+    /// Number of values not masked because they are below [`MIN_LEN`].
     skipped_short: usize,
+    /// Total bytes fed.
     fed: u64,
     /// The input is the rendered screen of a pseudo console.
     screen: bool,
 }
 
+impl std::fmt::Debug for Masker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Masker")
+            .field("skipped_short", &self.skipped_short)
+            .field("fed", &self.fed)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Masker {
+    /// Builds the patterns for all values and their encodings.
+    ///
+    /// # Panics
+    ///
+    /// Panics only if the pattern set exceeds the matcher's size limits.
+    #[expect(clippy::expect_used, reason = "fails only beyond the matcher size limits")]
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut patterns: Vec<Vec<u8>> = Vec::new();
         let mut skipped_short = 0;
@@ -408,23 +444,26 @@ impl Masker {
     /// For output of a pseudo console (ConPTY): values are also found across line breaks and
     /// cursor-forward blanks that the renderer inserts.
     #[must_use]
-    pub fn screen_output(mut self) -> Self {
+    pub const fn screen_output(mut self) -> Self {
         self.screen = true;
         self
     }
 
     /// Number of values that were too short to be masked.
-    pub fn skipped_short(&self) -> usize {
+    #[must_use]
+    pub const fn skipped_short(&self) -> usize {
         self.skipped_short
     }
 
     /// True if there is nothing to mask.
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.patterns.is_empty()
     }
 
     /// Total number of input bytes passed to [`Masker::feed`] / [`Masker::feed_into`].
-    pub fn fed_bytes(&self) -> u64 {
+    #[must_use]
+    pub const fn fed_bytes(&self) -> u64 {
         self.fed
     }
 
@@ -487,6 +526,7 @@ impl Masker {
         0
     }
 
+    /// Copies `buf[..upto]`, replacing the matched intervals by the marker.
     fn render(buf: &[u8], upto: usize, iv: &[(usize, usize)], out: &mut Vec<u8>) {
         let mut pos = 0;
         for &(s, e) in iv {
@@ -572,10 +612,16 @@ mod tests {
         let p = super::attachment_patterns(pem);
         assert_eq!(p, ["-----BEGIN KEY-----", "AAAABBBBCCCCDDDD", "-----END KEY-----"]);
         // binary (invalid UTF-8, NUL) and large attachments are not masked
-        assert!(super::attachment_patterns(&[0xff, 0xfe, 0x00, 0x01]).is_empty());
-        assert!(super::attachment_patterns(b"AAAABBBBCCCC\0DDDD").is_empty());
+        assert_eq!(
+            super::attachment_patterns(&[0xff, 0xfe, 0x00, 0x01]),
+            [] as [std::string::String; 0]
+        );
+        assert_eq!(
+            super::attachment_patterns(b"AAAABBBBCCCC\0DDDD"),
+            [] as [std::string::String; 0]
+        );
         let big = "x".repeat(super::ATTACHMENT_MASK_MAX_BYTES + 1);
-        assert!(super::attachment_patterns(big.as_bytes()).is_empty());
+        assert_eq!(super::attachment_patterns(big.as_bytes()), [] as [std::string::String; 0]);
         let edge = "y".repeat(super::ATTACHMENT_MASK_MAX_BYTES);
         assert_eq!(super::attachment_patterns(edge.as_bytes()).len(), 1);
         // a masked excerpt really disappears from output
@@ -704,8 +750,8 @@ mod tests {
             String::from_utf8(run(&mut m, &[b"3782 822463 10005 and 3782-8224-6310-005"])).unwrap();
         assert_eq!(out, format!("{MARKER} and {MARKER}"));
         // not card shaped: no extra forms
-        assert!(card_number_forms("12-34").is_empty());
-        assert!(card_number_forms("abcd 1111 1111 1111").is_empty());
+        assert_eq!(card_number_forms("12-34"), [] as [std::string::String; 0]);
+        assert_eq!(card_number_forms("abcd 1111 1111 1111"), [] as [std::string::String; 0]);
     }
 
     #[test]
@@ -871,7 +917,7 @@ mod tests {
         let mut m = Masker::new(["hunter2-secret"]);
         assert_eq!(m.feed(b"Password: "), b"Password: ");
         assert_eq!(m.feed(b"ok").as_slice(), b"ok");
-        assert!(m.finish().is_empty());
+        assert_eq!(m.finish(), [] as [u8; 0]);
     }
 
     #[test]
@@ -918,10 +964,10 @@ mod tests {
     fn chunking_does_not_change_output() {
         // Pseudo-random text over a tiny alphabet so partial matches are frequent.
         let secrets = ["abca", "bcab", "xy12"];
-        let mut seed = 12345u32;
+        let mut seed = 12_345u32;
         let mut input = Vec::new();
         for _ in 0..4000 {
-            seed = seed.wrapping_mul(1103515245).wrapping_add(12345);
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             input.push(b"abcdxy12 "[((seed >> 16) % 9) as usize]);
         }
         let mut whole = Masker::new(secrets);
