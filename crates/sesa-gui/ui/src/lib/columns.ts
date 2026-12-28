@@ -1,5 +1,8 @@
 // Resizable table columns and tooltips for truncated cells.
-// Pure logic (clamp, storage format) first, DOM actions below. Used as `use:resizableColumns={'grants'}` on a <table>.
+// Pure logic (clamp, storage format) first, DOM attachments below. Used as `{@attach resizableColumns('grants')}` on a <table>.
+// Attachments run in an effect: reading Svelte state synchronously here would re-run them.
+
+import type { Attachment } from 'svelte/attachments';
 
 export const MIN_COL_WIDTH = 48;
 export const MAX_COL_WIDTH = 2000;
@@ -90,7 +93,7 @@ export function syncOverflowTitle(el: HTMLElement): boolean {
   return false;
 }
 
-/** Action: full text as tooltip only while the element is truncated (checked on resize and on content change). */
+/** Attachment: full text as tooltip only while the element is truncated (checked on resize and on content change). */
 export function overflowTitle(node: HTMLElement) {
   const check = () => syncOverflowTitle(node);
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(check) : null;
@@ -98,11 +101,9 @@ export function overflowTitle(node: HTMLElement) {
   const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(check) : null;
   mo?.observe(node, { childList: true, characterData: true, subtree: true });
   check();
-  return {
-    destroy() {
-      ro?.disconnect();
-      mo?.disconnect();
-    },
+  return () => {
+    ro?.disconnect();
+    mo?.disconnect();
   };
 }
 
@@ -138,9 +139,12 @@ function labelOf(th: HTMLElement): string {
   return s.trim() || (th.textContent ?? '').trim() || 'actions';
 }
 
-/** Action for a `<table>` with a `<thead>`: drag handles on the header cells, widths remembered under `sesa.colwidths.<key>`; also tooltips for truncated cells. */
-export function resizableColumns(table: HTMLTableElement, param: string | { key: string }) {
-  let key = typeof param === 'string' ? param : param.key;
+/** Attachment for a `<table>` with a `<thead>`: drag handles on the header cells, widths remembered under `sesa.colwidths.<key>`; also tooltips for truncated cells. */
+export function resizableColumns(key: string): Attachment<HTMLTableElement> {
+  return (table) => attachResizers(table, key);
+}
+
+function attachResizers(table: HTMLTableElement, key: string) {
   let map = load(key);
   let applied: number[] | null = null; // widths currently forced onto the table
   let count = 0;
@@ -298,20 +302,9 @@ export function resizableColumns(table: HTMLTableElement, param: string | { key:
   if (colgroup) mo.observe(colgroup, { childList: true, attributes: true, attributeFilter: ['style'], subtree: true });
   sync();
 
-  return {
-    update(next: string | { key: string }) {
-      const k = typeof next === 'string' ? next : next.key;
-      if (k === key) return;
-      key = k;
-      map = load(key);
-      if (applied) clearForced();
-      count = 0;
-      sync();
-    },
-    destroy() {
-      mo.disconnect();
-      table.removeEventListener('mouseover', onOver);
-      table.querySelectorAll('.col-resizer').forEach((h) => h.remove());
-    },
+  return () => {
+    mo.disconnect();
+    table.removeEventListener('mouseover', onOver);
+    table.querySelectorAll('.col-resizer').forEach((h) => h.remove());
   };
 }

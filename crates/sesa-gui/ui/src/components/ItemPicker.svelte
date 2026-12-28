@@ -113,8 +113,7 @@
           {#if n.kind === 'item' && n.item}
             <button
               type="button"
-              class="itembtn"
-              class:active={selected?.itemId === n.item.item.id && selected?.account === n.item.account}
+              class={['itembtn', { active: selected?.itemId === n.item.item.id && selected?.account === n.item.account }]}
               onclick={() => n.item && onselect(n.item)}
             >{n.label}</button>
             <KindPill kind={n.item.item.kind} />
@@ -122,7 +121,7 @@
             {#if n.item.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}
             {#if n.item.outside_scope}<span class="pill warn" title="Outside the agent's search scope">outside scope</span>{/if}
           {:else}
-            <span class:muted={n.kind !== 'account'}>{n.label}</span>
+            <span class={{ muted: n.kind !== 'account' }}>{n.label}</span>
           {/if}
           {#if n.kind === 'account'}
             <span class="pill {n.status === 'unlocked' ? 'ok' : n.status === 'locked' ? 'warn' : 'bad'}">{n.note}</span>
@@ -133,7 +132,7 @@
         {/if}
       </div>
       {#if n.kind !== 'field' && isOpen(n) && hasKids(n)}
-        {@const all = kids(n)}
+        {const all = $derived(kids(n))}
         <ul>
           {#each all.slice(0, limitOf(n.id)) as c (c.id)}{@render node(c, depth + 1)}{/each}
           {#if all.length > limitOf(n.id)}

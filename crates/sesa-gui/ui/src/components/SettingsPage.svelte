@@ -411,8 +411,8 @@
 
             <fieldset class="fs" disabled={hubMode}>
             {#each v.fields as f (f.key)}
-              {@const id = `f-${f.key}`}
-              <div class="field2" class:wide={f.control === 'tables'} class:modified={f.modified} class:ro={f.readOnly !== null} data-key={f.key}>
+              {const id = $derived(`f-${f.key}`)}
+              <div class={['field2', { wide: f.control === 'tables', modified: f.modified, ro: f.readOnly !== null }]} data-key={f.key}>
                 <div class="meta">
                   <label for={id}>{f.label}</label>
                   {#if f.guarded}<span class="shield" title="Guarded setting: a weaker value waits for your confirmation" role="img" aria-label="guarded">{@render shield()}</span>{/if}
@@ -436,7 +436,7 @@
                     <input
                       {id}
                       type="text"
-                      class:invalid={!!f.error}
+                      class={{ invalid: !!f.error }}
                       value={f.text}
                       placeholder={f.placeholder}
                       disabled={f.readOnly !== null}
@@ -450,7 +450,7 @@
                     <textarea
                       {id}
                       rows="3"
-                      class:invalid={!!f.error}
+                      class={{ invalid: !!f.error }}
                       value={f.text}
                       placeholder={f.placeholder === 'none' ? 'one entry per line' : `one entry per line (default: ${f.placeholder})`}
                       disabled={f.readOnly !== null}
@@ -458,7 +458,7 @@
                       oninput={(e) => onText(f, (e.currentTarget as HTMLTextAreaElement).value)}
                     ></textarea>
                   {:else if f.control === 'order'}
-                    {@const list = f.value as string[]}
+                    {const list = $derived(f.value as string[])}
                     <ol class="order" aria-label="{f.label} in the order offered">
                       {#each list as m, i (m)}
                         <li>
@@ -476,7 +476,7 @@
                       </select>
                     {/if}
                   {:else if f.control === 'tables' && f.spec.kind.type === 'tables'}
-                    {@const cols = f.spec.kind.fields}
+                    {const cols = $derived(f.spec.kind.fields)}
                     <div class="tables">
                       {#each rowsOf(f) as row, i (i)}
                         <div class="trow" role="group" aria-label="{f.label} entry {i + 1}">
@@ -519,11 +519,11 @@
               {#if accounts.length === 0}
                 <p class="muted">No accounts configured yet.</p>
               {:else}
-                <div class="xscroll"><table class="data" use:resizableColumns={'settings-accounts'} style="min-width: 40rem">
+                <div class="xscroll"><table class="data" {@attach resizableColumns('settings-accounts')} style="min-width: 40rem">
                   <thead><tr><th>Account</th><th>State</th><th>Method</th><th>Lifetime (h)</th><th>PIN</th><th class="act"></th></tr></thead>
                   <tbody>
                     {#each accounts as a (a.account)}
-                      {@const f = form[a.account]}
+                      {const f = $derived(form[a.account])}
                       <tr>
                         <td class="cut" title={a.account}>{a.account}</td>
                         <td>{quickState(a)}</td>
@@ -560,7 +560,7 @@
               {#if sshInfo.identities.length === 0}
                 <p class="muted">No SSH-key items in the unlocked accounts.</p>
               {:else}
-                <div class="xscroll"><table class="data" use:resizableColumns={'settings-ssh'} style="min-width: 32rem">
+                <div class="xscroll"><table class="data" {@attach resizableColumns('settings-ssh')} style="min-width: 32rem">
                   <thead><tr><th>Name</th><th>Type</th><th>Fingerprint</th><th>Listed</th></tr></thead>
                   <tbody>
                     {#each sshInfo.identities as i (i.item_id)}

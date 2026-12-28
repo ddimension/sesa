@@ -133,7 +133,7 @@
     {:else if loadError}
       <p class="banner error" role="alert">{loadError}</p>
     {:else if report}
-      <p class="summary" class:bad={failed.length > 0} data-testid="report" role="status">{bulkSummary(report)}</p>
+      <p class={['summary', { bad: failed.length > 0 }]} data-testid="report" role="status">{bulkSummary(report)}</p>
       {#if reportNotes.length > 0}
         <ul class="notes">{#each reportNotes as n (n)}<li>{n}</li>{/each}</ul>
       {/if}
@@ -166,8 +166,8 @@
           </thead>
           <tbody>
             {#each rows as r (r.id)}
-              {@const ex = excluded.has(r.id)}
-              <tr class:excluded={ex} class:attn={!ex && r.needsConfirm} class:rowerr={!ex && !!r.error} data-testid="row">
+              {const ex = $derived(excluded.has(r.id))}
+              <tr class={{ excluded: ex, attn: !ex && r.needsConfirm, rowerr: !ex && !!r.error }} data-testid="row">
                 <td class="narrow"><input type="checkbox" aria-label="Place {clean(r.name)}" checked={!ex} disabled={running} onchange={() => (excluded = toggle(excluded, r.id))} /></td>
                 <td class="name">
                   {#if r.entry.kind === 'new'}
@@ -179,7 +179,7 @@
                 </td>
                 <td>
                   <div>{r.target}</div>
-                  {#if r.change}<div class="change" class:overwrite={r.overwrite}>{r.change}</div>{/if}
+                  {#if r.change}<div class={['change', { overwrite: r.overwrite }]}>{r.change}</div>{/if}
                   {#if r.error && !ex}<div class="err" role="alert">{r.error}</div>{/if}
                 </td>
                 <td><span class="pill {r.origin.tone}" title={r.origin.hint}>{r.origin.label}</span>{#if r.agentSupplied}<div class="warnText small">was in model context</div>{/if}</td>

@@ -106,7 +106,7 @@
   const display = (e: ScopeEntry) => names.get(targetKey(e)) ?? `${e.type} ${targetKey(e).split(':').slice(1).join(' / ')} (not found or account locked)`;
 </script>
 
-<div class="scope" class:compact>
+<div class={['scope', { compact }]}>
   {#if error}<p class="banner error" role="alert">{error}</p>{/if}
 
   <div class="selected" aria-label="Selected scope entries">
@@ -137,15 +137,15 @@
   </div>
 
   {#snippet node(n: ScopeNode, depth: number, cover: Cover)}
-    {@const own = entryOf(n.target)}
-    {@const covered = !own && (cover === 'all' || (cover === 'direct' && n.kind === 'item'))}
+    {const own = $derived(entryOf(n.target))}
+    {const covered = $derived(!own && (cover === 'all' || (cover === 'direct' && n.kind === 'item')))}
     <li>
       <div class="row" style="padding-left: {depth * 0.9}rem">
         <button type="button" class="twisty" aria-expanded={isOpen(n.id)} aria-label="Toggle {n.label}" onclick={() => toggleOpen(n.id)} disabled={n.children.length === 0}>
           {n.children.length === 0 ? '·' : isOpen(n.id) ? '▾' : '▸'}
         </button>
         {#if n.target}
-          <label class="pick" class:muted={covered}>
+          <label class={['pick', { muted: covered }]}>
             <input type="checkbox" checked={!!own || covered} indeterminate={false} disabled={covered} onchange={() => (entries = toggleTarget(entries, n.target!))} aria-label="Include {n.label}" />
             <span class="lbl">{clean(n.label)}</span>
           </label>
@@ -185,7 +185,7 @@
         <summary class="muted">{preview.items.length < preview.total ? `first ${preview.items.length} names` : 'names'}</summary>
         <ul class="names">
           {#each preview.items as i (i.account + i.id)}
-            <li><span class="n" use:overflowTitle>{clean(i.name)}</span> <span class="muted p" title={i.path}>{clean(i.path)}</span></li>
+            <li><span class="n" {@attach overflowTitle}>{clean(i.name)}</span> <span class="muted p" title={i.path}>{clean(i.path)}</span></li>
           {/each}
         </ul>
       </details>

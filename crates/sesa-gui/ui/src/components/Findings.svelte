@@ -67,7 +67,7 @@
 {/snippet}
 
 {#snippet items(all: ReturnType<typeof sortedFindings>)}
-  {@const fs = expanded ? all : expandedFindings(all)}
+  {const fs = $derived(expanded ? all : expandedFindings(all))}
   {#if fs.length > 0 || (!expanded && collapsedGroups(all).length > 0)}
     <ul>
       {#each fs as f, i (i + f.code)}

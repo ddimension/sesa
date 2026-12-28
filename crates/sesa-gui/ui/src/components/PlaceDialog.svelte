@@ -118,7 +118,7 @@
     <dl class="info">
       <dt>Agent</dt><dd>{clean(e.agent_name)}</dd>
       {#if e.secret.purpose}<dt>Purpose</dt><dd>{clean(e.secret.purpose)}</dd>{/if}
-      <dt>Origin</dt><dd><span class="pill {origin.tone}">{origin.label}</span> <span class:warnText={origin.tone === 'warn'} class="muted">{origin.hint}</span></dd>
+      <dt>Origin</dt><dd><span class="pill {origin.tone}">{origin.label}</span> <span class={['muted', { warnText: origin.tone === 'warn' }]}>{origin.hint}</span></dd>
       <dt>Secret</dt>
       <dd>
         <span class="mono">{selectorLabel(e.secret.selector)}</span> <span class="muted">({attachmentInfo(e) ? `${attachmentInfo(e)}, content hidden` : 'value hidden'})</span><br />
@@ -196,7 +196,7 @@
 
     {#if !loading && !loadError}<AutoGrantSection entries={[e]} bind:form={grant} disabled={busy} idp="pg" />{/if}
 
-    {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
+    {#if error}<p class="banner error" role="alert" {@attach reveal}>{error}</p>{/if}
     <div class="actions">
       <button type="button" class="danger left" onclick={() => (askDiscard = true)} disabled={busy}>Discard…</button>
       <button type="button" onclick={onclose}>Cancel</button>

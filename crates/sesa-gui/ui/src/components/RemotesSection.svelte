@@ -85,15 +85,15 @@
   {:else if data.remotes.length === 0}
     <p class="muted">No remote host set up. <b>Add remote…</b> installs sesa on a host you reach with ssh and pairs it; or run <span class="mono">sesa remote add &lt;host&gt;</span>.</p>
   {:else}
-    <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'remotes'} style="min-width: 48rem">
+    <div class="xscroll tbl"><table class="data fixed" {@attach resizableColumns('remotes')} style="min-width: 48rem">
       <colgroup><col style="width: 18%" /><col style="width: 22%" /><col style="width: 14%" /><col style="width: 12%" /><col style="width: 12%" /><col /></colgroup>
       <thead><tr><th>Host</th><th>Version</th><th>Pairing</th><th>Forward</th><th>Last seen</th><th>Actions</th></tr></thead>
       <tbody>
         {#each data.remotes as r (r.name)}
-          {@const pl = pairingLabel(r, data.daemon, data.daemon_state)}
-          {@const fl = forwardLabel(r)}
-          {@const ll = linkLabel(r)}
-          {@const hint = linkHint(r)}
+          {const pl = $derived(pairingLabel(r, data.daemon, data.daemon_state))}
+          {const fl = $derived(forwardLabel(r))}
+          {const ll = $derived(linkLabel(r))}
+          {const hint = $derived(linkHint(r))}
           <tr>
             <td class="cut" title="{clean(r.remote_user)}@{clean(r.ssh_host)} (added {ts(r.added_at)})"><b>{clean(r.name)}</b>{#if r.name !== r.ssh_host}<span class="muted"> {clean(r.ssh_host)}</span>{/if}</td>
             <td class="wrap" title="Installed: {versionLabel(r)}; installable: {data.installable_version ?? 'none found'}">{clean(versionLabel(r))}{#if r.upgrade_available} <span class="pill warn">upgrade available</span>{/if}</td>

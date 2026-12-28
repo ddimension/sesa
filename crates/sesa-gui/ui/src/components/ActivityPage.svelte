@@ -30,7 +30,7 @@
   <p class="muted">{filter ? 'No matching events among the recent ones.' : 'No events yet.'}</p>
 {:else}
   <div class="scroll">
-  <table class="data fixed" use:resizableColumns={'activity'}>
+  <table class="data fixed" {@attach resizableColumns('activity')}>
     <colgroup>{#if showSource}<col style="width: 7rem" />{/if}<col style="width: 10.5rem" /><col /><col style="width: 35%" /></colgroup>
     <thead><tr>{#if showSource}<th>Source</th>{/if}<th>Time</th><th>Event</th><th>Caller</th></tr></thead>
     <tbody>

@@ -137,7 +137,7 @@
   <p class="muted">No hosts yet: the first <code>ssh_exec</code> of an agent to a host asks for the approval and adds it.</p>
 {:else}
   <div class="scroll">
-    <table class="data fixed" use:resizableColumns={'hosts'} style="min-width: {showSource ? 57 : 50}rem">
+    <table class="data fixed" {@attach resizableColumns('hosts')} style="min-width: {showSource ? 57 : 50}rem">
       <colgroup>
         {#if showSource}<col style="width: 7rem" />{/if}
         <col style="width: 7rem" /><col style="width: 9rem" /><col style="width: 4.5rem" /><col style="width: 8rem" /><col /><col style="width: 5.5rem" /><col style="width: 12.5rem" />
@@ -147,7 +147,7 @@
       </thead>
       <tbody>
         {#each shown as h (rowKey(h.source, `${h.account ?? ''}/${h.item_id ?? dest(h)}`))}
-          {@const b = busy === `${h.source}/${dest(h)}`}
+          {const b = $derived(busy === `${h.source}/${dest(h)}`)}
           <tr>
             {#if showSource}<td><SourcePill source={h.source} />{#if h.alsoIn.length}<div class="muted" title="The same host is also listed by {h.alsoIn.join(', ')}">+{h.alsoIn.join(', ')}</div>{/if}</td>{/if}
             <td class="cut" title={clean(h.name)}>{clean(h.name)}</td>
@@ -194,8 +194,8 @@
       </p>
       <div class="actions">
         <!-- `d` follows `detail`: take the host before `detail = null` -->
-        {#if detail}{@const d = detail}<button disabled={busy !== null} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => { const h = d; detail = null; void startRekey(h); }}>Rekey…</button>{/if}
-        {#if detail && onGrants}{@const d = detail}<button title="Show the grants that mention {clean(grantsQueryFor(d))}" onclick={() => { const h = d; detail = null; onGrants(grantsQueryFor(h)); }}>Grants</button>{/if}
+        {#if detail}{const d = $derived(detail)}<button disabled={busy !== null} title="Re-scan the host and accept its new keys after a deliberate change" onclick={() => { const h = d; detail = null; void startRekey(h); }}>Rekey…</button>{/if}
+        {#if detail && onGrants}{const d = $derived(detail)}<button title="Show the grants that mention {clean(grantsQueryFor(d))}" onclick={() => { const h = d; detail = null; onGrants(grantsQueryFor(h)); }}>Grants</button>{/if}
         <button onclick={() => (detail = null)}>Close</button>
       </div>
     </div>

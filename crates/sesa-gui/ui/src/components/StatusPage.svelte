@@ -172,7 +172,7 @@
 <div class="toolbar">
   <div class="seg" role="group" aria-label="Counter window">
     {#each WINDOWS as w (w)}
-      <button class="small" class:primary={win === w} aria-pressed={win === w} onclick={() => pick(w)}>{w}</button>
+      <button class={['small', { primary: win === w }]} aria-pressed={win === w} onclick={() => pick(w)}>{w}</button>
     {/each}
   </div>
   <button class="small" onclick={load} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
@@ -188,7 +188,7 @@
   {#if !error}<p class="muted">Loading…</p>{/if}
 {:else}
     {#if store.configPending}
-      {@const p = store.configPending}
+      {const p = $derived(store.configPending)}
       <HeldConfig {p} ondecide={decideConfig} />
     {/if}
     {#if report.config?.accept_flag}
@@ -221,7 +221,7 @@
       {#if report.accounts.length === 0}
         <p class="muted">No accounts configured.</p>
       {:else}
-        <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'status-1'} style="min-width: 40rem">
+        <div class="xscroll tbl"><table class="data fixed" {@attach resizableColumns('status-1')} style="min-width: 40rem">
           <colgroup><col style="width: 20%" /><col /><col style="width: 10%" /><col style="width: 14%" /><col style="width: 13%" /><col style="width: 15%" /><col style="width: 11%" /></colgroup>
           <thead><tr><th>Account</th><th>Server</th><th>Auth</th><th>State</th><th>Last sync</th><th>Live updates</th><th></th></tr></thead>
           <tbody>
@@ -279,7 +279,7 @@
       {#if otherRelays.length === 0}
         <p class="muted">{report.relays.length === 0 ? 'No relay paired.' : 'No other relay: all paired relays belong to the remote hosts above.'} Relays set up by hand (<span class="mono">sesa relay pair</span> on the remote host) are listed here.</p>
       {:else}
-        <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'status-2'} style="min-width: 40rem">
+        <div class="xscroll tbl"><table class="data fixed" {@attach resizableColumns('status-2')} style="min-width: 40rem">
           <colgroup><col /><col style="width: 14%" /><col style="width: 17%" /><col style="width: 19%" /><col style="width: 17%" /></colgroup>
           <thead><tr><th>Host</th><th>User</th><th>Trust</th><th>Connected</th><th>Last seen</th></tr></thead>
           <tbody>
@@ -302,7 +302,7 @@
       {#if report.agents.length === 0}
         <p class="muted">No agent with an open connection or an access in the last 15 minutes.</p>
       {:else}
-        <div class="xscroll tbl"><table class="data fixed" use:resizableColumns={'status-3'} style="min-width: 40rem">
+        <div class="xscroll tbl"><table class="data fixed" {@attach resizableColumns('status-3')} style="min-width: 40rem">
           <colgroup><col /><col style="width: 9%" /><col style="width: 19%" /><col style="width: 21%" /><col style="width: 11%" /></colgroup>
           <thead><tr><th>Agent</th><th>Open</th><th>Last access</th><th>Lease</th><th>Grants</th></tr></thead>
           <tbody>
@@ -336,8 +336,8 @@
       <h3>Problems {#if problems === 0}<span class="pill ok">none</span>{/if}</h3>
       <ul class="tiles">
         {#each PROBLEM_KEYS as k (k)}
-          {@const n = report.counters.problems[k]}
-          <li class:bad={n > 0}>
+          {const n = $derived(report.counters.problems[k])}
+          <li class={{ bad: n > 0 }}>
             {#if n > 0}
               <button class="link" onclick={() => onActivity(k)} title="Show the matching events on the Activity page"><b>{n}</b><span>{PROBLEM_LABELS[k]}</span></button>
             {:else}
@@ -358,7 +358,7 @@
           <div class="mono muted">{clean(report.endpoints.ssh_agent.socket)}</div>
         </dd>
         {#if report.endpoints.vault_api}
-          {@const v = report.endpoints.vault_api}
+          {const v = $derived(report.endpoints.vault_api)}
           <dt>Vault API</dt>
           <dd>
             <span class="pill {v.running ? 'ok' : ''}">{v.enabled ? (v.running ? 'listening' : 'enabled, not listening') : 'disabled'}</span>
@@ -374,7 +374,7 @@
     </section>
 
     {#if report.approver}
-      {@const ap = report.approver}
+      {const ap = $derived(report.approver)}
       <section class="card" id="cli-approver">
         <h2>CLI approver</h2>
         {#if ap.hello_warning}

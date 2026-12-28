@@ -112,7 +112,7 @@
 {#if view && view.instances.length === 0}
   <p class="muted">No servers configured yet.</p>
 {:else if view}
-  <div class="xscroll"><table class="data fixed" use:resizableColumns={'servers-instances'} style="min-width: 36rem">
+  <div class="xscroll"><table class="data fixed" {@attach resizableColumns('servers-instances')} style="min-width: 36rem">
     <colgroup><col style="width: 7rem" /><col /><col style="width: 3.5rem" /><col style="width: 5rem" /><col style="width: 8.5rem" /></colgroup>
     <thead><tr><th>Id</th><th>URL</th><th>SSO</th><th>Accounts</th><th class="act"></th></tr></thead>
     <tbody>
@@ -135,12 +135,12 @@
 {#if view && view.accounts.length === 0}
   <p class="muted">No accounts configured yet.</p>
 {:else if view}
-  <div class="xscroll"><table class="data fixed" use:resizableColumns={'servers-accounts'} style="min-width: 52rem">
+  <div class="xscroll"><table class="data fixed" {@attach resizableColumns('servers-accounts')} style="min-width: 52rem">
     <colgroup><col style="width: 8rem" /><col style="width: 6rem" /><col /><col style="width: 5rem" /><col style="width: 4.5rem" /><col style="width: 6.5rem" /><col style="width: 12rem" /></colgroup>
     <thead><tr><th>Id</th><th>Server</th><th>Email</th><th>Auth</th><th>Default</th><th>Status</th><th class="act"></th></tr></thead>
     <tbody>
       {#each view.accounts as a (a.id)}
-        {@const st = statusOf(a.id)}
+        {const st = $derived(statusOf(a.id))}
         <tr>
           <td class="cut" title={a.id}>{a.id}</td><td class="cut" title={a.instance}>{a.instance}</td><td class="cut" title={a.email}>{a.email}</td><td class="cut">{a.auth ?? (instSso(a.instance) ? 'sso' : 'password')}</td>
           <td>{a.default ? 'yes' : ''}</td>

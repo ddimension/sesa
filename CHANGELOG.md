@@ -4,6 +4,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- The GUI frontend no longer uses deprecated Svelte syntax (declaration tags, `class` attribute and attachments instead of `{@const}`, `class:` and `use:`); behavior is unchanged.
+
 ## [0.4.2] - 2026-12-28
 
 v0.4.1 was tagged but never published (its MSI signing step failed); its changes are part of this release: see [0.4.1 in the changelog](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).

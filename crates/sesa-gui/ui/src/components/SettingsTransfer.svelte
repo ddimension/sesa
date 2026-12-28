@@ -177,10 +177,10 @@
               <thead><tr><th>Kind</th><th>Name</th><th>Status</th><th>Local → imported</th></tr></thead>
               <tbody>
                 {#each sortedItems(plan) as i (i.kind + i.key)}
-                  <tr class:dim={i.status === 'unchanged'}>
+                  <tr class={{ dim: i.status === 'unchanged' }}>
                     <td>{KIND_LABEL[i.kind]}</td>
                     <td class="mono cut" title={clean(i.key)}>{clean(i.key)}{#if i.guarded}<span class="shield" title="Guarded setting">&#9632;</span>{/if}</td>
-                    <td><span class="pill" class:warn={i.status === 'changed'} class:muted={i.status === 'skipped'}>{STATUS_LABEL[i.status]}</span></td>
+                    <td><span class={['pill', { warn: i.status === 'changed', muted: i.status === 'skipped' }]}>{STATUS_LABEL[i.status]}</span></td>
                     <td class="cut" title={clean(changeText(i))}>{clean(changeText(i))}</td>
                   </tr>
                 {/each}

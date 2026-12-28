@@ -234,8 +234,7 @@
       <div class="chips" aria-label="Available fields">
         {#each fields as f (f.selector)}
           <button
-            class="chip"
-            class:used={usedSelectors.has(f.selector)}
+            class={['chip', { used: usedSelectors.has(f.selector) }]}
             draggable="true"
             ondragstart={(e) => dragStart(e, f.selector)}
             ondragend={() => (dragSelector = null)}

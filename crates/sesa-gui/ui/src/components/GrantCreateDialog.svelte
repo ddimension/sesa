@@ -205,7 +205,7 @@
     </fieldset>
 
     {#if orig && diff.length > 0}<p class="muted note">Differs from the original: {diff.join(', ')}.</p>{/if}
-    {#if error}<p class="banner error" role="alert" use:reveal>{error}</p>{/if}
+    {#if error}<p class="banner error" role="alert" {@attach reveal}>{error}</p>{/if}
     <div class="actions">
       <button type="button" onclick={onclose}>Cancel</button>
       <button type="button" class="primary" onclick={save} disabled={!canSave}>{busy ? 'Creating…' : 'Create grant'}</button>

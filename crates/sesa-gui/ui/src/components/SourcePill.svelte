@@ -5,7 +5,7 @@
   let { source }: { source: string } = $props();
 </script>
 
-<span class="srcpill" class:hub={source !== LOCAL} title={source === LOCAL ? 'This computer' : `Attached hub ${clean(source)}`}>{clean(pillLabel(source))}</span>
+<span class={['srcpill', { hub: source !== LOCAL }]} title={source === LOCAL ? 'This computer' : `Attached hub ${clean(source)}`}>{clean(pillLabel(source))}</span>
 
 <style>
   .srcpill { display: inline-block; padding: 0 .4rem; border-radius: 999px; border: 1px solid var(--border); font-size: .72rem; line-height: 1.3; color: var(--muted); white-space: nowrap; max-width: 10rem; overflow: hidden; text-overflow: ellipsis; vertical-align: baseline; flex: none; }

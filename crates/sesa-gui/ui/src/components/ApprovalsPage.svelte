@@ -95,11 +95,11 @@
 {:else}
   <ul class="list">
     {#each rows as p (pendingKey(p))}
-      {@const cmd = pendingCommand(p)}
-      {@const why = pendingReason(p)}
-      {@const risk = riskBadge(p)}
-      {@const fit = fitBadge(p)}
-      <li class="card" class:picked={selected.has(pendingKey(p))}>
+      {const cmd = $derived(pendingCommand(p))}
+      {const why = $derived(pendingReason(p))}
+      {const risk = $derived(riskBadge(p))}
+      {const fit = $derived(fitBadge(p))}
+      <li class={['card', { picked: selected.has(pendingKey(p)) }]}>
         <input type="checkbox" class="sel" aria-label="Select request of {clean(p.agent_name)}" checked={selected.has(pendingKey(p))} onchange={() => (selected = toggleId(selected, pendingKey(p)))} />
         <div class="txt">
           <div class="head">

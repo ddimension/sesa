@@ -123,7 +123,7 @@
     {#if report.accounts.length === 0}
       <p class="muted">No accounts configured on the hub.</p>
     {:else}
-      <div class="xscroll"><table class="data fixed" use:resizableColumns={'hub-status-1'} style="min-width: 30rem">
+      <div class="xscroll"><table class="data fixed" {@attach resizableColumns('hub-status-1')} style="min-width: 30rem">
         <colgroup><col style="width: 22%" /><col /><col style="width: 16%" /><col style="width: 14%" /><col style="width: 12%" /></colgroup>
         <thead><tr><th>Account</th><th>Server</th><th>State</th><th>Last sync</th><th></th></tr></thead>
         <tbody>
@@ -149,7 +149,7 @@
     {#if report.agents.length === 0}
       <p class="muted">No agent with an open connection or an access in the last 15 minutes.</p>
     {:else}
-      <div class="xscroll"><table class="data fixed" use:resizableColumns={'hub-status-2'} style="min-width: 30rem">
+      <div class="xscroll"><table class="data fixed" {@attach resizableColumns('hub-status-2')} style="min-width: 30rem">
         <colgroup><col /><col style="width: 10%" /><col style="width: 24%" /><col style="width: 14%" /></colgroup>
         <thead><tr><th>Agent</th><th>Open</th><th>Last access</th><th>Grants</th></tr></thead>
         <tbody>
