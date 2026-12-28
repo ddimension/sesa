@@ -28,8 +28,11 @@ use crate::{
 /// A custom field of a mock item.
 #[derive(Debug, Clone)]
 pub struct MockCustomField {
+    /// Field name.
     pub name: String,
+    /// Field value.
     pub value: String,
+    /// Hidden (secret) custom field.
     pub hidden: bool,
     /// Boolean custom field (`true`/`false`).
     pub boolean: bool,
@@ -38,29 +41,50 @@ pub struct MockCustomField {
 /// An attachment of a mock item.
 #[derive(Clone)]
 pub struct MockAttachment {
+    /// Attachment id.
     pub id: String,
+    /// File name.
     pub name: String,
     /// Size announced in the metadata (may differ from `content.len()` in limit tests).
     pub size: Option<u64>,
+    /// File content.
     pub content: Vec<u8>,
+}
+
+impl std::fmt::Debug for MockAttachment {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockAttachment")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A stored item with values. `Debug` is intentionally not derived.
 #[derive(Clone)]
 pub struct MockItem {
+    /// Item id.
     pub id: Uuid,
+    /// Item name.
     pub name: String,
+    /// Personal vault or organization.
     pub scope: VaultScope,
+    /// Item type.
     pub kind: ItemKind,
     /// Standard fields (username, password, totp, notes, uris, ssh, card).
     pub values: Vec<(FieldSelector, String)>,
+    /// Custom fields.
     pub custom: Vec<MockCustomField>,
+    /// The account may write to the item.
     pub writable: bool,
+    /// Requires master password re-prompt.
     pub reprompt: bool,
     /// Personal folder.
     pub folder: Option<Uuid>,
     /// Organization (set by `move_item`).
     pub org_id: Option<Uuid>,
+    /// Collections holding the item.
     pub collection_ids: Vec<Uuid>,
     /// Replaced password / hidden field values (password history).
     pub history: Vec<String>,
@@ -74,7 +98,18 @@ pub struct MockItem {
     pub created: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+impl std::fmt::Debug for MockItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockItem")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
 impl MockItem {
+    /// A writable login item with a username and password.
+    #[must_use]
     pub fn login(name: &str, username: &str, password: &str) -> Self {
         Self {
             id: Uuid::new_v4(),
@@ -99,6 +134,7 @@ impl MockItem {
         }
     }
     /// A card item (cipher type 3).
+    #[must_use]
     pub fn card(name: &str, holder: &str, number: &str, code: &str) -> Self {
         let mut i = Self::login(name, "", "");
         i.kind = ItemKind::Card;
@@ -110,6 +146,7 @@ impl MockItem {
         i
     }
     /// An identity item (cipher type 4) with the given properties.
+    #[must_use]
     pub fn identity(name: &str, fields: &[(sesa_core::selector::IdentityField, &str)]) -> Self {
         let mut i = Self::login(name, "", "");
         i.kind = ItemKind::Identity;
@@ -118,6 +155,7 @@ impl MockItem {
         i
     }
     /// A login URI (appended as `uri[n]`) with an optional match type.
+    #[must_use]
     pub fn with_uri(mut self, uri: &str, mt: Option<sesa_core::secret::UriMatch>) -> Self {
         let n = self.values.iter().filter(|(k, _)| matches!(k, FieldSelector::Uri(_))).count();
         self.values.push((FieldSelector::Uri(n), uri.to_owned()));
@@ -127,11 +165,13 @@ impl MockItem {
         self
     }
     /// A linked custom field pointing at a property of the item (`password`, `card.number`, ...).
+    #[must_use]
     pub fn with_linked(mut self, name: &str, target: FieldSelector) -> Self {
         self.linked.push((name.to_owned(), target));
         self
     }
     /// An SSH-key item (cipher type 5): OpenSSH private key text and public key line.
+    #[must_use]
     pub fn ssh_key(name: &str, private_openssh: &str, public_openssh: &str) -> Self {
         let mut i = Self::login(name, "", "");
         i.kind = ItemKind::SshKey;
@@ -142,12 +182,14 @@ impl MockItem {
         i
     }
     /// Puts the item into a personal folder.
-    pub fn in_folder(mut self, folder: Uuid) -> Self {
+    #[must_use]
+    pub const fn in_folder(mut self, folder: Uuid) -> Self {
         self.folder = Some(folder);
         self
     }
     /// Puts the item into an organization (by id and name) and its collections; also sets the
     /// matching `VaultScope`.
+    #[must_use]
     pub fn in_org(mut self, org: Uuid, org_name: &str, collections: &[Uuid]) -> Self {
         self.scope = VaultScope::Org { org: org_name.to_owned(), collection: None };
         self.org_id = Some(org);
@@ -156,6 +198,7 @@ impl MockItem {
     }
     /// An attachment with an announced size and zero-filled content of that size (metadata
     /// tests; use [`MockItem::with_attachment_bytes`] for real content).
+    #[must_use]
     pub fn with_attachment(mut self, name: &str, size: u64) -> Self {
         let id = format!("att-{}", self.attachments.len() + 1);
         self.attachments.push(MockAttachment {
@@ -167,6 +210,7 @@ impl MockItem {
         self
     }
     /// An attachment with content (size = content length).
+    #[must_use]
     pub fn with_attachment_bytes(mut self, name: &str, content: &[u8]) -> Self {
         let id = format!("att-{}", self.attachments.len() + 1);
         self.attachments.push(MockAttachment {
@@ -177,14 +221,20 @@ impl MockItem {
         });
         self
     }
+    /// Puts the item into `scope`.
+    #[must_use]
     pub fn in_scope(mut self, scope: VaultScope) -> Self {
         self.scope = scope;
         self
     }
+    /// Adds a standard field.
+    #[must_use]
     pub fn with_value(mut self, sel: FieldSelector, v: &str) -> Self {
         self.values.push((sel, v.to_owned()));
         self
     }
+    /// Adds a custom field.
+    #[must_use]
     pub fn with_custom(mut self, name: &str, value: &str, hidden: bool) -> Self {
         self.custom.push(MockCustomField {
             name: name.to_owned(),
@@ -194,7 +244,9 @@ impl MockItem {
         });
         self
     }
-    pub fn read_only(mut self) -> Self {
+    /// Makes the item read-only.
+    #[must_use]
+    pub const fn read_only(mut self) -> Self {
         self.writable = false;
         self
     }
@@ -203,80 +255,129 @@ impl MockItem {
 /// Recorded backend call (values are never recorded).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
+    /// `login_and_unlock`.
     Login,
+    /// `lock`.
     Lock,
+    /// `sync`.
     Sync,
+    /// `reconnect_notifications`.
     Reconnect,
     /// Single-item refresh (`refresh_item`).
     RefreshItem(Uuid),
+    /// `list_items`.
     ListItems,
+    /// `resolve`, with the reference.
     Resolve(String),
+    /// `read_fields`.
     ReadFields(Uuid, Vec<FieldSelector>),
+    /// `agent_fields`.
     AgentFields(Uuid),
+    /// `upsert_text_field`: item and field name.
     Upsert(Uuid, String),
+    /// `remove_field`: item and field name.
     Remove(Uuid, String),
+    /// `create_item`, with the item name.
     CreateItem(String),
+    /// `update_item`.
     UpdateItem(Uuid),
+    /// `write_secret_field`: item and selector.
     WriteSecret(Uuid, String),
     /// `write_secret_fields`: one update for all named hidden fields.
     WriteSecrets(Uuid, Vec<String>),
+    /// `set_meta_field`: item and field name.
     SetMeta(Uuid, String),
+    /// `move_item`.
     Move(Uuid),
+    /// `delete_item_permanent`.
     DeletePermanent(Uuid),
+    /// `create_folder`, with the name.
     CreateFolder(String),
+    /// `create_collection`: organization and name.
     CreateCollection(Uuid, String),
+    /// `export_user_key`.
     ExportKey,
+    /// `unlock_with_user_key`.
     UnlockWithKey,
+    /// `read_attachment`: item and selector.
     ReadAttachment(Uuid, String),
+    /// `add_attachment`: item and file name.
     AddAttachment(Uuid, String),
+    /// `create_send`.
     CreateSend,
+    /// `delete_send`, with the Send id.
     DeleteSend(String),
 }
 
 /// A Send created through the mock (dummy data; tests inspect it).
 #[derive(Debug, Clone)]
 pub struct MockSend {
+    /// Server id.
     pub id: String,
+    /// Access id of the URL.
     pub access_id: String,
+    /// Name.
     pub name: String,
+    /// Note.
     pub notes: Option<String>,
     /// Text content (text sends).
     pub text: Option<String>,
     /// `(file name, bytes)` (file sends).
     pub file: Option<(String, Vec<u8>)>,
+    /// Access limit.
     pub max_access_count: u32,
+    /// Expiration date.
     pub expiration: chrono::DateTime<Utc>,
+    /// Deletion date.
     pub deletion: chrono::DateTime<Utc>,
     /// Plaintext password the Send is protected with.
     pub password: Option<String>,
+    /// Sender address hidden.
     pub hide_email: bool,
+    /// Accesses so far.
     pub access_count: u32,
 }
 
+/// Mutable server-side state of the mock.
+#[expect(clippy::struct_excessive_bools, reason = "independent switches of the simulation")]
 struct State {
+    /// Time of the last sync.
     last_sync: Option<chrono::DateTime<Utc>>,
+    /// Sends not yet deleted.
     sends: Vec<MockSend>,
+    /// Login/unlock state.
     status: BackendStatus,
+    /// Accepted master password.
     master_password: String,
+    /// Required TOTP code, if any.
     totp: Option<String>,
+    /// Login goes through SSO.
     sso: bool,
     /// Offers "login with device": `Some(approves)`.
     device_login: Option<bool>,
     /// Milliseconds the simulated other device takes to answer.
     device_delay_ms: u64,
+    /// Items with their revision dates.
     items: Vec<(MockItem, chrono::DateTime<Utc>)>,
+    /// Recorded calls.
     calls: Vec<Call>,
+    /// Error for the next fallible call.
     fail_next: Option<BackendError>,
     /// `create_item` / `create_folder` answer `Forbidden` (an account that cannot create items).
     deny_create: bool,
+    /// The refresh token is refused until the next full login.
     session_expired: bool,
     /// The notification hub of this account is unreachable.
     hub_down: bool,
     /// Every call this predicate accepts fails with an internal error (until cleared).
     fail_while: Option<fn(&Call) -> bool>,
+    /// Per item: outdated `agent_fields` answer until the next sync.
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
+    /// Folders.
     folders: Vec<FolderInfo>,
+    /// Organizations.
     orgs: Vec<OrgInfo>,
+    /// Collections.
     collections: Vec<CollectionInfo>,
 }
 
@@ -284,14 +385,26 @@ struct State {
 /// between the caller's last read and the write).
 type RaceHook = Box<dyn FnOnce(&MockBackend) + Send>;
 
+/// In-memory [`VaultBackend`].
 pub struct MockBackend {
+    /// Account served.
     account: AccountId,
+    /// Simulated server and cache.
     state: Mutex<State>,
+    /// Event channel of `subscribe`.
     tx: broadcast::Sender<BackendEvent>,
+    /// Pending [`RaceHook`].
     race_hook: Mutex<Option<RaceHook>>,
 }
 
-fn secret_selector(s: &FieldSelector) -> bool {
+impl std::fmt::Debug for MockBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MockBackend").field("account", &self.account).finish_non_exhaustive()
+    }
+}
+
+/// True for fields whose values are secrets.
+const fn secret_selector(s: &FieldSelector) -> bool {
     matches!(
         s,
         FieldSelector::Password
@@ -310,6 +423,7 @@ fn hidden_name(n: &str) -> bool {
     FieldSelector::is_agent_field(n) || is_meta_field(n)
 }
 
+/// Value-free summary of an item, as listed to callers.
 fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     let mut fields: Vec<FieldDescriptor> = item
         .values
@@ -361,6 +475,7 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
     }
 }
 
+/// An org scope without a collection matches any collection of that org.
 fn scope_matches(want: &VaultScope, have: &VaultScope) -> bool {
     match (want, have) {
         (VaultScope::Personal, VaultScope::Personal) => true,
@@ -406,25 +521,30 @@ impl MockBackend {
     }
 
     /// Runs `f` once at the start of the next `merge_secret_fields`. Tests only.
-    pub fn before_next_merge(&self, f: impl FnOnce(&MockBackend) + Send + 'static) {
+    pub fn before_next_merge(&self, f: impl FnOnce(&Self) + Send + 'static) {
         *self.race_hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
 
+    /// Locks the state, ignoring poisoning.
     fn st(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Sets the accepted master password.
+    #[must_use]
     pub fn with_master_password(self, p: &str) -> Self {
-        self.st().master_password = p.to_owned();
+        p.clone_into(&mut self.st().master_password);
         self
     }
     /// Requires this TOTP code at login.
+    #[must_use]
     pub fn with_totp(self, code: &str) -> Self {
         self.st().totp = Some(code.to_owned());
         self
     }
     /// Offers "login with device": the simulated other device approves (`true`) or denies after
     /// `delay_ms`; the fingerprint phrase is `MOCK_FINGERPRINT`.
+    #[must_use]
     pub fn with_device_login(self, approves: bool, delay_ms: u64) -> Self {
         {
             let mut s = self.st();
@@ -434,18 +554,23 @@ impl MockBackend {
         self
     }
     /// Simulates an SSO instance: login opens the browser first.
+    #[must_use]
     pub fn with_sso(self) -> Self {
         self.st().sso = true;
         self
     }
+    /// Adds an item, builder style.
+    #[must_use]
     pub fn with_item(self, item: MockItem) -> Self {
         self.add_item(item);
         self
     }
+    /// Adds an item.
     pub fn add_item(&self, item: MockItem) {
         self.st().items.push((item, Utc::now()));
     }
     /// Skips login (state `Unlocked`).
+    #[must_use]
     pub fn unlocked(self) -> Self {
         {
             let mut s = self.st();
@@ -473,15 +598,19 @@ impl MockBackend {
     pub fn expire_session(&self) {
         self.st().session_expired = true;
     }
+    /// Makes `create_item` and `create_folder` fail with `Forbidden`, or allows them again.
     pub fn set_deny_create(&self, deny: bool) {
         self.st().deny_create = deny;
     }
+    /// Calls recorded so far.
     pub fn calls(&self) -> Vec<Call> {
         self.st().calls.clone()
     }
+    /// Forgets the recorded calls.
     pub fn clear_calls(&self) {
         self.st().calls.clear();
     }
+    /// Changes write permission of an item.
     pub fn set_writable(&self, id: Uuid, writable: bool) {
         if let Some((i, _)) = self.st().items.iter_mut().find(|(i, _)| i.id == id) {
             i.writable = writable;
@@ -522,7 +651,7 @@ impl MockBackend {
         {
             let mut s = self.st();
             if let Some((i, rev)) = s.items.iter_mut().find(|(i, _)| i.id == id) {
-                i.name = name.to_owned();
+                name.clone_into(&mut i.name);
                 *rev = Utc::now();
             }
         }
@@ -531,11 +660,13 @@ impl MockBackend {
 
     // ---- test setup and introspection for agent-created secrets (P2.7a) ----
 
+    /// Adds a folder.
     pub fn add_folder(&self, name: &str) -> Uuid {
         let id = Uuid::new_v4();
         self.st().folders.push(FolderInfo { id, name: name.to_owned() });
         id
     }
+    /// Adds an organization.
     pub fn add_org(&self, name: &str) -> Uuid {
         let id = Uuid::new_v4();
         self.st().orgs.push(OrgInfo {
@@ -565,6 +696,7 @@ impl MockBackend {
     pub fn folders_snapshot(&self) -> Vec<FolderInfo> {
         self.st().folders.clone()
     }
+    /// Adds a collection to an organization.
     pub fn add_collection(&self, org: Uuid, name: &str, writable: bool) -> Uuid {
         let id = Uuid::new_v4();
         self.st().collections.push(CollectionInfo {
@@ -576,6 +708,7 @@ impl MockBackend {
         });
         id
     }
+    /// Whether the item exists.
     pub fn has_item(&self, id: Uuid) -> bool {
         self.st().items.iter().any(|(i, _)| i.id == id)
     }
@@ -591,18 +724,23 @@ impl MockBackend {
         }
     }
 
+    /// Ids of all items.
     pub fn item_ids(&self) -> Vec<Uuid> {
         self.st().items.iter().map(|(i, _)| i.id).collect()
     }
+    /// Name of an item.
     pub fn item_name(&self, id: Uuid) -> Option<String> {
         self.peek(id, |i| i.name.clone())
     }
+    /// Folder of an item.
     pub fn item_folder(&self, id: Uuid) -> Option<Uuid> {
         self.peek(id, |i| i.folder).flatten()
     }
+    /// Organization of an item.
     pub fn item_org(&self, id: Uuid) -> Option<Uuid> {
         self.peek(id, |i| i.org_id).flatten()
     }
+    /// Collections of an item.
     pub fn item_collections(&self, id: Uuid) -> Vec<Uuid> {
         self.peek(id, |i| i.collection_ids.clone()).unwrap_or_default()
     }
@@ -626,9 +764,11 @@ impl MockBackend {
         self.peek(id, |i| i.attachments.iter().find(|a| a.name == name).map(|a| a.content.clone()))
             .flatten()
     }
+    /// Number of history entries.
     pub fn password_history_len(&self, id: Uuid) -> usize {
         self.peek(id, |i| i.history.len()).unwrap_or(0)
     }
+    /// Applies `f` to the item with `id`.
     fn peek<T>(&self, id: Uuid, f: impl FnOnce(&MockItem) -> T) -> Option<T> {
         self.st().items.iter().find(|(i, _)| i.id == id).map(|(i, _)| f(i))
     }
@@ -638,6 +778,7 @@ impl MockBackend {
         self.emit(BackendEvent::ItemDeleted(id));
     }
 
+    /// Sends an event to subscribers.
     pub fn emit(&self, e: BackendEvent) {
         let _ = self.tx.send(e); // no subscribers is fine
     }
@@ -945,7 +1086,7 @@ impl VaultBackend for MockBackend {
                 return Err(BackendError::Forbidden);
             }
             match item.custom.iter_mut().find(|c| c.name == name) {
-                Some(c) => c.value = value.to_owned(),
+                Some(c) => value.clone_into(&mut c.value),
                 None => item.custom.push(MockCustomField {
                     name: name.to_owned(),
                     value: value.to_owned(),
@@ -1295,6 +1436,7 @@ impl VaultBackend for MockBackend {
         Ok(())
     }
 
+    #[expect(clippy::many_single_char_names, reason = "short local names")]
     async fn write_secret_field(
         &self,
         id: Uuid,
@@ -1397,7 +1539,7 @@ impl VaultBackend for MockBackend {
                     first.get_or_insert(ci.name.clone());
                 }
                 m.org_id = Some(org);
-                m.collection_ids = to.collections.clone();
+                m.collection_ids.clone_from(&to.collections);
                 m.scope = VaultScope::Org { org: o.name.clone(), collection: first };
             }
             if let Some(f) = to.folder {
@@ -1604,18 +1746,30 @@ impl VaultBackend for MockBackend {
 pub const MOCK_FINGERPRINT: &str = "mock-fingerprint-phrase-of-five";
 
 /// The mock "user key" of an account (dummy value).
+#[must_use]
 pub fn mock_user_key(account: &AccountId) -> String {
     format!("mock-user-key-{account}")
 }
 
 /// Scripted interactor for tests.
 pub struct ScriptedInteractor {
+    /// Returned master password.
     pub master_password: String,
+    /// Returned TOTP code.
     pub totp: String,
+    /// URLs passed to `open_browser`.
     pub browser_opened: Mutex<Vec<String>>,
 }
 
+impl std::fmt::Debug for ScriptedInteractor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptedInteractor").finish_non_exhaustive()
+    }
+}
+
 impl ScriptedInteractor {
+    /// An interactor that answers with these values.
+    #[must_use]
     pub fn new(master_password: &str, totp: &str) -> Self {
         Self {
             master_password: master_password.to_owned(),
@@ -1643,6 +1797,7 @@ impl LoginInteractor for ScriptedInteractor {
 pub const MOCK_SSO_CALLBACK: &str = "code=MOCKCODE&state=MOCKSTATE";
 
 #[cfg(test)]
+#[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
 mod tests {
     use super::*;
 
