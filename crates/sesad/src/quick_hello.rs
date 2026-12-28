@@ -7,7 +7,7 @@
 //! (`IUserConsentVerifierInterop::RequestVerificationForWindowAsync`). A thread of its own
 //! creates a tiny window, asks, and pumps its messages until the answer is there.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no window, message loop or WinRT interop API")]
 
 use std::ptr::{null, null_mut};
 use std::sync::Arc;

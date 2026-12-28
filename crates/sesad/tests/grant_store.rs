@@ -1156,7 +1156,7 @@ fn reinsert_row(
     .unwrap();
 }
 
-#[allow(non_snake_case)]
+#[expect(non_snake_case, reason = "named like the `LOGIN_ID` constant it stands for")]
 fn LOGIN_ITEM_ID() -> String {
     MockFactory::LOGIN_ID.to_string()
 }

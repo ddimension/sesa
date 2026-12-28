@@ -120,6 +120,7 @@ multiple_crate_versions = "allow"           # Allow if different versions of the
 wildcard_imports = "deny"                   # Disallow wildcard imports (`use foo::*`) except for preludes.
 
 # --- Code Hygiene & Process ---
+allow_attributes_without_reason = "warn"    # Require a `reason` on every `allow` and `expect`.
 dbg_macro = "deny"                          # Disallow `dbg!()` macros in the final code (usually left unintentionally).
 redundant_pub_crate = "warn"                # Warn about `pub(crate)` visibility that isn't necessary.
 todo = "deny"                               # Disallow `todo!()` macros in the final code (represents unfinished work).

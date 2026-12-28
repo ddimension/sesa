@@ -9,7 +9,10 @@
     reason = "test code: a panic is the failure report"
 )]
 #![cfg(windows)]
-#![allow(unsafe_code)]
+#![expect(
+    unsafe_code,
+    reason = "std cannot change handle inheritance or adopt a raw handle without unsafe"
+)]
 #![expect(clippy::assert_is_empty, reason = "the failure output shows nothing more here")]
 
 use std::io::{Read, Write};

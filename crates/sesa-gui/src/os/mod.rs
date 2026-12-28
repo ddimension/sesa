@@ -14,7 +14,7 @@ pub use windows::*;
 /// A child process of the GUI whose output is captured or discarded. Windows: without the
 /// console window a console program would otherwise open.
 pub fn command(program: impl AsRef<OsStr>) -> Command {
-    #[allow(unused_mut)]
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows sets creation flags"))]
     let mut c = Command::new(program);
     #[cfg(windows)]
     {

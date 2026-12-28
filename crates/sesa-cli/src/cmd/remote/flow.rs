@@ -144,7 +144,10 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Res<Option<PathBuf>> {
         sesa_platform::fs::create_private_dir_all(dir)?;
     }
     let mut backup = None;
-    #[cfg_attr(windows, allow(unused_mut, unused_variables))]
+    #[cfg_attr(
+        windows,
+        expect(unused_mut, unused_variables, reason = "only Unix reads and sets the file mode")
+    )]
     let mut mode = new_mode;
     if let Ok(md) = std::fs::metadata(p) {
         #[cfg(unix)]

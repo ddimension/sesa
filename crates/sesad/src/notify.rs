@@ -31,7 +31,10 @@ fn item_of(p: &PendingApproval) -> NotifyItem {
         PendingKind::CaptureCommand { .. } => "(command)".into(),
         PendingKind::Send { item_display, .. } => item_display.clone(),
         PendingKind::Pairing { .. } => "(pairing)".into(),
-        #[allow(unreachable_patterns)]
+        #[expect(
+            unreachable_patterns,
+            reason = "keeps a fallback text although every variant has its own arm today"
+        )]
         _ => "(request)".into(),
     };
     NotifyItem { agent: p.agent_name.clone(), item }
@@ -56,7 +59,7 @@ fn ascii(s: &str) -> String {
 }
 
 /// Posts one message to a channel.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the parts of one message for either channel format")]
 async fn post(
     client: &reqwest::Client,
     channel: &str,

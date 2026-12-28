@@ -15,7 +15,7 @@
 //! None of this helps against a process that started the sesa process itself (it holds full
 //! handles from `CreateProcess`), nor against elevated administrators.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no thread DACL, default DACL or thread callback API")]
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};

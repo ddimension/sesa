@@ -487,7 +487,10 @@ async fn seed_sso(env: &Env) -> Result<()> {
         let keys = api_ok(&h, &tok, Method::GET, "/accounts/keys", None).await?;
         let pub_der = B64::try_from(keys["publicKey"].as_str().unwrap().to_string())?;
         let pk = bitwarden_crypto::PublicKey::from_der(&pub_der.as_bytes().to_vec().into())?;
-        #[allow(deprecated)]
+        #[expect(
+            deprecated,
+            reason = "`encapsulate` needs a key in a key store; the new org key is a raw key"
+        )]
         let enc_key = bitwarden_crypto::UnsignedSharedKey::encapsulate_key_unsigned(&org_key, &pk)?;
         let coll = "agents".encrypt_with_key(&org_key)?;
         let o = api_ok(&h, &tok, Method::POST, "/organizations", Some(&json!({

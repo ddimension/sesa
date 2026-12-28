@@ -370,7 +370,7 @@ fn show_idle(v: &u64) -> String {
 }
 
 /// Renders a string setting.
-#[allow(clippy::ptr_arg)] // used as `Fn(&String)` by `hold::<String>`
+#[expect(clippy::ptr_arg, reason = "passed to `hold::<String>` as a function of `&T`")]
 fn show_str(v: &String) -> String {
     v.clone()
 }

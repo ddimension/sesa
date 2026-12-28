@@ -20,7 +20,7 @@
     clippy::assert_is_empty,
     reason = "short fixture names; future size and assert style do not matter in tests"
 )]
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "setting environment variables for the stubs is unsafe")]
 
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};

@@ -8,7 +8,7 @@
     reason = "test code: a panic is the failure report"
 )]
 #![cfg(windows)]
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "reading the DACL of the test's own thread is an unsafe call")]
 
 use sesa_platform::process::spawning;
 use sesa_platform::windows::kernel_object_dacl;

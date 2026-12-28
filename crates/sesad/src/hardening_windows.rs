@@ -22,7 +22,7 @@
 //!
 //! An elevated administrator with `SeDebugPrivilege` passes all of this, as root does on Linux.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no error mode, error reporting or process mitigation API")]
 
 use std::io;
 use std::sync::OnceLock;

@@ -38,7 +38,10 @@ const USE_HINT: &str = "eval \"$(sesa ssh-agent env)\"";
 const USE_HINT: &str = "sesa ssh-agent env | Invoke-Expression  (PowerShell)";
 
 /// Single-quotes a path for a POSIX shell.
-#[cfg_attr(windows, allow(dead_code))]
+#[cfg_attr(
+    all(windows, not(test)),
+    expect(dead_code, reason = "only the Unix output of `env` quotes the socket path")
+)]
 fn sh_quote(s: &str) -> String {
     if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
         s.to_owned()

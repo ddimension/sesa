@@ -313,7 +313,6 @@ impl std::fmt::Debug for CommandCandidate {
 /// # Errors
 ///
 /// Returns a message if the command is refused, fails or extraction fails.
-#[allow(clippy::too_many_arguments)]
 pub async fn from_command(
     client: &Client,
     command: &ExecCommand,

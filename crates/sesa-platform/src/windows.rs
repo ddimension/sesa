@@ -1,7 +1,7 @@
 //! Windows security helpers: owner-only security descriptors, SIDs and private files. Also used
 //! by the named-pipe transport of `sesa-ipc`.
 
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no security descriptor, SID or token API")]
 
 use std::fs::File;
 use std::io;

@@ -226,7 +226,13 @@ fn file_url_decode(url: &str) -> Option<String> {
 
 /// `/C:/a/b` (the path of a Windows `file:` URL) to `C:\a\b`; `None` unless it starts with a
 /// drive letter and a colon.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, test)),
+    expect(
+        dead_code,
+        reason = "only Windows turns `file:` URLs into drive paths outside the tests"
+    )
+)]
 fn windows_drive_path(path: &str) -> Option<String> {
     let rest = path.strip_prefix('/')?;
     let b = rest.as_bytes();

@@ -377,7 +377,10 @@ impl Inner {
 
     /// Reads the stored value, compares, records the use and audits. Called with the operation
     /// lock held and after the policy (grant or approval) allowed the compare.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the resolved item, agent, grant and caller of one compare"
+    )]
     pub(crate) async fn serve_verify(
         &self,
         backend: &Arc<dyn VaultBackend>,

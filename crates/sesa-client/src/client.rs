@@ -165,7 +165,10 @@ pub struct SshExecAgent {
 
 /// Answer of [`Client::ssh_exec_open`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "answer of one call, matched at once; `Open` is the usual variant"
+)]
 pub enum SshExecOpen {
     /// The execution may start.
     Open(SshExecAgent),
@@ -1614,7 +1617,7 @@ impl Client {
     /// # Errors
     ///
     /// Fails if the daemon is unreachable or refuses the request.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "mirrors the fields of `Request::SshExecDone`")]
     pub async fn ssh_exec_done(
         &self,
         id: Option<String>,

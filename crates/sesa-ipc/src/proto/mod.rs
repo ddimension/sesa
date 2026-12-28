@@ -171,8 +171,10 @@ pub enum ClientKind {
 
 /// How a client authenticates in its hello.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-// The relay hello is large but built once per connection; boxing it would change the wire-facing API.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the relay hello is built once per connection; boxing would change the API"
+)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientAuth {
     /// Agent bearer token (`sesa_...`).
@@ -1943,7 +1945,6 @@ pub struct SendAttachmentInfo {
 /// What an approver is asked to decide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)]
 pub enum PendingKind {
     /// Access to the values of one item.
     Access {
@@ -3894,7 +3895,10 @@ pub struct RequestEnvelope {
 /// Answers of the daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)] // `SshExecAgent` carries the route (J1); responses are short-lived
+#[expect(
+    clippy::large_enum_variant,
+    reason = "`SshExecAgent` carries the route (J1); responses are short-lived"
+)]
 pub enum Response {
     /// Generic acknowledgement (Lock, `RemoveAgent`, Revoke, Subscribe, ...).
     Ok,
@@ -4604,7 +4608,7 @@ impl Event {
 /// Everything the server writes after the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)] // wraps `Response`
+#[expect(clippy::large_enum_variant, reason = "wraps `Response`")]
 pub enum ServerMessage {
     /// Answer to a request.
     Response(ResponseEnvelope),

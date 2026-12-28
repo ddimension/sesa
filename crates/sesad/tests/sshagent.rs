@@ -210,7 +210,10 @@ async fn decide(
 }
 
 /// Signs through a spawned task while the approver decides.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper; each value varies between the signing tests"
+)]
 async fn sign_with_decision(
     h: &H,
     ap: &mut Client,

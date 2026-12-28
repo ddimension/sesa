@@ -60,7 +60,7 @@ pub fn current_user_id() -> io::Result<UserId> {
 #[must_use]
 pub fn current_uid() -> u32 {
     // SAFETY: geteuid has no preconditions.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "std has no geteuid")]
     unsafe {
         libc::geteuid()
     }

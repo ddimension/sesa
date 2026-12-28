@@ -219,7 +219,10 @@ pub fn key_path(config_dir: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Resolved agent credentials.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "resolved once per client; boxing the key variant gains nothing"
+)]
 #[derive(Debug)]
 pub enum AgentCreds {
     /// Bearer token of the agent.

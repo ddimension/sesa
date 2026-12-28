@@ -889,7 +889,7 @@ impl Injection {
         #[cfg(unix)]
         if !fds.is_empty() {
             // SAFETY: the closure only calls fcntl, which is async-signal-safe.
-            #[allow(unsafe_code)]
+            #[expect(unsafe_code, reason = "std needs unsafe for `pre_exec`")]
             unsafe {
                 cmd.pre_exec(move || sesa_render::files::clear_cloexec(&fds));
             }

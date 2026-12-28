@@ -4,7 +4,7 @@
     clippy::panic,
     reason = "test code: a panic is the failure report"
 )]
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each test binary uses only a part of these helpers")]
 
 use std::collections::VecDeque;
 use std::path::PathBuf;

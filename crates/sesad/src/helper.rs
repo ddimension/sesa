@@ -243,7 +243,6 @@ impl Inner {
     }
 
     /// Audits a helper operation without values.
-    #[allow(clippy::too_many_arguments)]
     fn helper_audit(
         &self,
         r: &HelperRequest,

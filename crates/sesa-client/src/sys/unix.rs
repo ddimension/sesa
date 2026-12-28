@@ -1,5 +1,5 @@
 //! Unix: signals, process groups, `flock`, `setsid`.
-#![allow(unsafe_code)]
+#![expect(unsafe_code, reason = "std has no kill, signal, flock or setsid")]
 
 /// A spawned command; on Unix its process group (if any) is all there is.
 #[derive(Debug)]
@@ -83,7 +83,13 @@ pub fn reload_daemon(pid: u32) -> std::io::Result<()> {
 
 /// Advisory exclusive `flock` on a file; released when dropped (the file is closed).
 #[derive(Debug)]
-pub struct FileLock(#[allow(dead_code)] std::fs::File);
+pub struct FileLock(
+    #[expect(
+        dead_code,
+        reason = "held only so that dropping it closes the file and releases the lock"
+    )]
+    std::fs::File,
+);
 
 /// Tries to take an exclusive lock on `file` without blocking. `Ok(None)` if held elsewhere.
 ///

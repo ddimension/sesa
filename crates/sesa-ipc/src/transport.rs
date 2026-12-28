@@ -264,7 +264,7 @@ mod windows_impl {
     const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// Creates a pipe instance that only this user can open.
-    #[allow(unsafe_code)]
+    #[expect(unsafe_code, reason = "std cannot set the security attributes of a named pipe")]
     fn instance(
         name: &str,
         security: &sesa_platform::windows::PrivateDescriptor,

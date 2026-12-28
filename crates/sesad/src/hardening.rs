@@ -20,7 +20,7 @@ pub const fn protect_thread() {}
 
 /// Applies `PR_SET_DUMPABLE=0` and `RLIMIT_CORE=0`; logs a warning when not possible.
 #[cfg(target_os = "linux")]
-#[allow(unsafe_code)]
+#[expect(unsafe_code, reason = "std has no prctl or setrlimit")]
 pub fn apply() {
     // SAFETY: prctl with PR_SET_DUMPABLE and plain integer arguments has no memory effects.
     let rc = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };

@@ -2673,7 +2673,7 @@ pub const WINDOWS_SHELL_HINT: &str = "the host's login shell looks like Windows 
     clippy::too_many_lines,
     reason = "linear sequence of one operation; splitting would scatter its state"
 )]
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "everything one announced run needs; one caller")]
 async fn run_announced(
     client: &Client,
     spec: &mut ExecSpec,

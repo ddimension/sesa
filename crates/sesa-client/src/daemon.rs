@@ -161,7 +161,7 @@ async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart
 /// Options for a file that only we may read when it gets created (Windows: the DACL comes from
 /// the private directory).
 fn private_options() -> OpenOptions {
-    #[allow(unused_mut)]
+    #[cfg_attr(windows, expect(unused_mut, reason = "only Unix sets a mode"))]
     let mut o = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
