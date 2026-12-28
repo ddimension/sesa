@@ -58,7 +58,9 @@ const REFRESH_MARGIN: Duration = Duration::from_secs(60);
 const MAX_WRITE_ATTEMPTS: usize = 3;
 /// Maximum number of two-factor code prompts per login.
 const MAX_TOTP_PROMPTS: usize = 3;
+/// Interval of websocket pings to the notification hub.
 const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+/// A hub connection silent this long is dropped.
 const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Limit of the websocket handshake.
 const WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -82,17 +84,22 @@ fn account_state(profile: &Value) -> Result<WrappedAccountCryptographicState> {
         .map_err(|e| internal(format!("sync: profile.accountKeys: {e}")))
 }
 
-fn placeholder_kdf() -> Kdf {
+#[expect(clippy::expect_used, reason = "the literal is non-zero; evaluated in a const fn")]
+/// Placeholder KDF for an unlock that does not derive a key from a password.
+const fn placeholder_kdf() -> Kdf {
     Kdf::PBKDF2 { iterations: std::num::NonZeroU32::new(600_000).expect("non-zero") }
 }
 
 /// What unlocks the SDK crypto after the tokens are in place.
 enum UnlockKey {
+    /// Master password.
     Password(SecretString),
     /// Answer of an approved auth request: our request private key and the user key encrypted
     /// to it (both base64/EncString text).
     Device {
+        /// Our request private key.
         private_key: SecretString,
+        /// User key encrypted to that key.
         protected_key: SecretString,
     },
     /// The decrypted user key (base64), e.g. from a quick unlock.
@@ -107,6 +114,7 @@ fn is_path_id(s: &str) -> bool {
 /// How long the start waits for the keyring (a locked one may show a prompt).
 const KEYRING_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Seconds since the Unix epoch, 0 for a clock before it.
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -121,28 +129,45 @@ async fn off_runtime<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) 
     rx.await.map_err(|_| internal("keyring access failed"))
 }
 
+/// Wraps a failure as `BackendError::Internal`.
 fn internal(e: impl std::fmt::Display) -> BackendError {
     BackendError::Internal(e.to_string())
 }
 
+/// Decrypted vault data of an unlocked account.
 #[derive(Default)]
 struct Cache {
+    /// Items by cipher id.
     items: HashMap<Uuid, ItemData>,
+    /// Names of organizations, collections and folders.
     ctx: Ctx,
 }
 
+/// State shared with the background tasks.
 struct Inner {
+    /// Account served.
     account: AccountId,
+    /// Login e-mail.
     email: String,
+    /// How the account authenticates.
     auth: AuthMethod,
+    /// Allowed unlock methods.
     unlock: Vec<UnlockMethod>,
+    /// Whether the server may remember this device for two-factor sign-in.
     remember_two_factor: bool,
+    /// HTTP client of the instance.
     http: Http,
+    /// Device id and remember token.
     device: Mutex<DeviceState>,
+    /// Session tokens; kept across `lock()`.
     tokens: Mutex<Option<Tokens>>,
+    /// SDK client holding the keys, `None` while locked.
     sdk: RwLock<Option<Client>>,
+    /// Decrypted items.
     cache: RwLock<Cache>,
+    /// Change notifications.
     events: broadcast::Sender<BackendEvent>,
+    /// Task running hub, poll and refresh queue.
     watcher: StdMutex<Option<JoinHandle<()>>>,
     /// Cuts the wait before the next notification hub attempt short.
     reconnect: Notify,
@@ -152,6 +177,7 @@ struct Inner {
     ctl: Arc<SyncCtl>,
     /// `[sync] poll_interval` in seconds.
     poll_secs: AtomicU64,
+    /// Serializes login and unlock.
     login_lock: Mutex<()>,
     /// Encrypted organization keys (org id -> key) last loaded into the SDK; a sync that lists
     /// other keys (an organization joined or confirmed after the unlock) loads them again.
@@ -160,7 +186,14 @@ struct Inner {
 
 /// Vaultwarden backend based on the Bitwarden SDK (see `docs/vaultwarden-backends.md`).
 pub struct SdkBackend {
+    /// State shared with the background tasks.
     inner: Arc<Inner>,
+}
+
+impl std::fmt::Debug for SdkBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SdkBackend").finish_non_exhaustive()
+    }
 }
 
 impl Drop for SdkBackend {
@@ -173,6 +206,9 @@ impl Drop for SdkBackend {
 
 impl SdkBackend {
     /// Creates the backend for one account. `state_dir` holds `devices/<account>.json`.
+    ///
+    /// # Errors
+    /// Invalid instance URL or unusable device state.
     pub fn new(
         instance: &InstanceConfig,
         account: &AccountConfig,
@@ -183,6 +219,9 @@ impl SdkBackend {
 
     /// Like [`Self::new`] with an explicit store for the remember token (tests use an in-memory
     /// store so the real keyring is never touched).
+    ///
+    /// # Errors
+    /// Invalid instance URL or unusable device state.
     pub fn with_store(
         instance: &InstanceConfig,
         account: &AccountConfig,
@@ -284,8 +323,7 @@ impl SdkBackend {
         let shape = v["data"]
             .get(0)
             .and_then(Value::as_object)
-            .map(|o| o.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_default(|o| o.keys().cloned().collect());
         let device_id = i.device.lock().await.device_id();
         let mut done = Vec::new();
         for r in device_login::parse_pending(&i.email, &v) {
@@ -320,10 +358,12 @@ impl SdkBackend {
 }
 
 impl Inner {
+    /// Sends an event to subscribers.
     fn emit(&self, e: BackendEvent) {
         let _ = self.events.send(e);
     }
 
+    /// Changes the status page state.
     fn set_sync_state(&self, f: impl FnOnce(&mut SyncInfo)) {
         if let Ok(mut s) = self.sync_state.lock() {
             f(&mut s);
@@ -337,10 +377,12 @@ impl Inner {
         }
     }
 
+    /// Revision poll interval.
     fn poll_interval(&self) -> Duration {
         Duration::from_secs(self.poll_secs.load(Ordering::Relaxed))
     }
 
+    /// Records a sync error.
     fn note_error(&self, e: &BackendError, origin: SyncOrigin) {
         let msg = sanitize_error(&e.to_string());
         self.set_sync_state(|s| {
@@ -349,10 +391,12 @@ impl Inner {
         });
     }
 
+    /// SDK client of the unlocked account.
     fn sdk(&self) -> Result<Client> {
         self.sdk.read().map_err(|_| internal("poisoned"))?.clone().ok_or(BackendError::NotUnlocked)
     }
 
+    /// Fresh SDK client for the instance.
     fn new_sdk(&self) -> Client {
         Client::new(Some(ClientSettings {
             identity_url: self.http.identity(""),
@@ -368,14 +412,17 @@ impl Inner {
 
     // ---- tokens ----
 
+    /// The `SessionExpired` error of this account.
     fn expired(&self) -> BackendError {
         BackendError::SessionExpired(self.account.to_string())
     }
 
+    /// Whether the server refused the session.
     fn session_expired(&self) -> bool {
         self.sync_state.lock().is_ok_and(|s| s.session_expired)
     }
 
+    /// Takes over the tokens of a token response and keeps the remember token.
     async fn store_tokens(&self, t: &TokenResponse) -> Result<()> {
         *self.tokens.lock().await = Some(Tokens::from_response(t));
         self.set_sync_state(|s| s.session_expired = false);
@@ -411,6 +458,7 @@ impl Inner {
         }
     }
 
+    /// Valid bearer token, refreshed if it is about to expire.
     async fn access_token(&self) -> Result<SecretString> {
         let mut g = self.tokens.lock().await;
         if g.is_none() {
@@ -475,6 +523,7 @@ impl Inner {
         Err(BackendError::Auth("unauthorized".into()))
     }
 
+    /// [`Self::api`] that turns a non-2xx status into an error.
     async fn api_ok(&self, method: Method, path: &str, body: Option<&Value>) -> Result<String> {
         let (st, text) = self.api(method, path, body).await?;
         if (200..300).contains(&st) { Ok(text) } else { Err(map_api_error(st, &text, None)) }
@@ -482,6 +531,7 @@ impl Inner {
 
     // ---- restart (ADR 0042) ----
 
+    /// Puts the refresh token into the keyring for `ttl`; `false` if nothing was kept.
     async fn keep_session(&self, ttl: Duration) -> Result<bool> {
         if ttl.is_zero() {
             return Ok(false);
@@ -519,6 +569,7 @@ impl Inner {
         }
     }
 
+    /// Takes the kept refresh token back after a restart, or discards it.
     async fn resume_session(&self, resume: bool) -> Result<bool> {
         // A sign-in that arrives meanwhile waits and then finds the session.
         let _g = self.login_lock.lock().await;
@@ -534,12 +585,11 @@ impl Inner {
             )
             .await;
             device.set_restart_pending(false)?;
-            let value = match read {
-                Ok(Ok(Ok(v))) => v,
-                _ => {
-                    tracing::info!(account = %self.account, "the kept refresh token cannot be read from the keyring");
-                    None
-                }
+            let value = if let Ok(Ok(Ok(v))) = read {
+                v
+            } else {
+                tracing::info!(account = %self.account, "the kept refresh token cannot be read from the keyring");
+                None
             };
             (value, device.device_id())
         };
@@ -664,10 +714,12 @@ impl Inner {
         }
     }
 
+    /// Device fields of token requests.
     async fn device_fields(&self) -> Vec<(&'static str, String)> {
         auth::device_fields(self.device.lock().await.device_id())
     }
 
+    /// Password grant, hashing the password off the async threads.
     async fn password_login(&self, ui: &dyn LoginInteractor, pw: &SecretString) -> Result<()> {
         let kdf = auth::prelogin(&self.http, &self.email).await?;
         let (p, e) = (pw.clone(), self.email.clone());
@@ -685,6 +737,7 @@ impl Inner {
         self.token_flow(&self.http, ui, base, true).await
     }
 
+    /// SSO authorization code grant with PKCE.
     async fn sso_login(&self, ui: &dyn LoginInteractor) -> Result<()> {
         // A relayed login (remote approver) is answered by the approver's machine: no listener
         // here, the redirect URI only names the port the approver has to catch it on.
@@ -734,6 +787,10 @@ impl Inner {
         let text = self.api_ok(Method::GET, "/accounts/revision-date", None).await?;
         let v: Value = serde_json::from_str(text.trim())
             .map_err(|_| internal("revision date: malformed answer"))?;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "fallback for a float answer; the cast saturates"
+        )]
         let rev = v
             .as_i64()
             .or_else(|| v.as_f64().map(|f| f as i64))
@@ -755,6 +812,7 @@ impl Inner {
         Ok((v, rev))
     }
 
+    /// Initializes the SDK crypto with `key` from the profile of a sync answer.
     async fn unlock_crypto(&self, sdk: &Client, sync: &Value, key: UnlockKey) -> Result<()> {
         let p = &sync["profile"];
         let user_id =
@@ -818,6 +876,7 @@ impl Inner {
         Ok(())
     }
 
+    /// Loads the organization keys into the SDK.
     async fn load_org_keys(sdk: &Client, keys: &serde_json::Map<String, Value>) -> Result<()> {
         let organization_keys =
             serde_json::from_value(Value::Object(keys.clone())).map_err(internal)?;
@@ -832,7 +891,7 @@ impl Inner {
     /// names stay undecryptable until the next unlock). Failures are logged; the sync goes on.
     async fn refresh_org_keys(&self, sdk: &Client, sync: &Value) {
         let keys = org_keys_of(sync);
-        let changed = self.org_keys.lock().map(|k| *k != keys).unwrap_or(false);
+        let changed = self.org_keys.lock().is_ok_and(|k| *k != keys);
         if !changed || keys.is_empty() {
             return;
         }
@@ -894,6 +953,7 @@ impl Inner {
         Ok(UnlockKey::Device { private_key: req.private_key, protected_key: protected })
     }
 
+    /// Name lookup tables from a sync answer.
     fn build_ctx(sdk: &Client, sync: &Value) -> Ctx {
         let mut ctx = Ctx::default();
         for o in sync["profile"]["organizations"].as_array().into_iter().flatten() {
@@ -930,13 +990,13 @@ impl Inner {
             let name = serde_json::from_value::<Folder>(f.clone())
                 .ok()
                 .and_then(|fo| sdk.vault().folders().decrypt(fo).ok())
-                .map(|v| v.name)
-                .unwrap_or_else(|| id.to_string());
+                .map_or_else(|| id.to_string(), |v| v.name);
             ctx.folders.insert(id, name);
         }
         ctx
     }
 
+    /// Decrypts one cipher; `None` for trashed items.
     async fn decrypt_cipher(sdk: &Client, raw: &Value, ctx: &Ctx) -> Result<Option<ItemData>> {
         if !raw["deletedDate"].is_null() {
             return Ok(None);
@@ -1016,6 +1076,7 @@ impl Inner {
         }
     }
 
+    /// Decrypts a sync answer into the cache.
     async fn rebuild_cache(&self, sdk: &Client, sync: &Value, rev: Option<i64>) -> Result<()> {
         self.refresh_org_keys(sdk, sync).await;
         let mut ctx = Self::build_ctx(sdk, sync);
@@ -1028,7 +1089,7 @@ impl Inner {
                 }
                 Ok(None) => {}
                 Err(e) => {
-                    tracing::warn!(id = raw["id"].as_str().unwrap_or("?"), error = %e, "skipping undecryptable item")
+                    tracing::warn!(id = raw["id"].as_str().unwrap_or("?"), error = %e, "skipping undecryptable item");
                 }
             }
         }
@@ -1075,22 +1136,20 @@ impl Inner {
         // folders) must never see an empty context while this decrypt awaits.
         let ctx = self.cache.read().map_err(|_| internal("poisoned"))?.ctx.clone();
         let res = Self::decrypt_cipher(&sdk, &raw, &ctx).await;
-        match res? {
-            Some(item) => {
-                self.cache.write().map_err(|_| internal("poisoned"))?.items.insert(id, item);
-                self.set_sync_state(|s| {
-                    s.item_refreshes += 1;
-                    s.resolve_sync_error_of(SyncOrigin::Item(id));
-                });
-                Ok(BackendEvent::ItemChanged(id))
-            }
-            None => {
-                self.remove_item(id);
-                Ok(BackendEvent::ItemDeleted(id))
-            }
+        if let Some(item) = res? {
+            self.cache.write().map_err(|_| internal("poisoned"))?.items.insert(id, item);
+            self.set_sync_state(|s| {
+                s.item_refreshes += 1;
+                s.resolve_sync_error_of(SyncOrigin::Item(id));
+            });
+            Ok(BackendEvent::ItemChanged(id))
+        } else {
+            self.remove_item(id);
+            Ok(BackendEvent::ItemDeleted(id))
         }
     }
 
+    /// Removes an item from the cache.
     fn remove_item(&self, id: Uuid) {
         if let Ok(mut c) = self.cache.write() {
             c.items.remove(&id);
@@ -1134,6 +1193,7 @@ impl Inner {
 
     // ---- items ----
 
+    /// Calls `f` on the cached item `id` of the unlocked vault.
     fn with_item<T>(&self, id: Uuid, f: impl FnOnce(&ItemData) -> Result<T>) -> Result<T> {
         self.sdk()?;
         let c = self.cache.read().map_err(|_| internal("poisoned"))?;
@@ -1209,6 +1269,7 @@ impl Inner {
         Ok(u.to_string())
     }
 
+    /// Downloads and decrypts one attachment within `max_bytes`.
     async fn read_attachment(
         &self,
         item_id: Uuid,
@@ -1288,6 +1349,7 @@ impl Inner {
         Ok(plain)
     }
 
+    /// Encrypts and uploads an attachment, then removes older ones of the same name.
     async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
         use bitwarden_vault::AttachmentView;
         let sdk = self.sdk()?;
@@ -1485,6 +1547,11 @@ impl Inner {
         Ok(CreatedSend { id, access_id, url: SecretString::from(url) })
     }
 
+    /// Sends of the account with their server counters.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "access counts are small; keeps the conversion of the server value"
+    )]
     async fn send_statuses(&self) -> Result<Vec<SendStatus>> {
         let text = self.api_ok(Method::GET, "/sends", None).await?;
         let v: Value = serde_json::from_str(&text).map_err(internal)?;
@@ -1539,6 +1606,7 @@ impl Inner {
         Ok((raw, view))
     }
 
+    /// Read-modify-write of the custom fields.
     async fn mutate_fields(
         &self,
         id: Uuid,
@@ -1553,6 +1621,7 @@ impl Inner {
         .await
     }
 
+    /// [`Self::mutate_fields`] restricted to `agent_*` names.
     async fn mutate_agent_fields(
         &self,
         id: Uuid,
@@ -1585,7 +1654,8 @@ impl Inner {
         self.api_ok(method, path, Some(&wrap(body))).await
     }
 
-    fn meta_name(name: &str) -> Result<&'static str> {
+    /// The canonical name of a meta field; `Forbidden` for any other name.
+    const fn meta_name(name: &str) -> Result<&'static str> {
         if name.eq_ignore_ascii_case(sesa_core::secret::SECRET_ID_FIELD) {
             Ok(sesa_core::secret::SECRET_ID_FIELD)
         } else if name.eq_ignore_ascii_case(sesa_core::secret::INBOX_FIELD) {
@@ -1599,6 +1669,7 @@ impl Inner {
 
     // ---- watcher ----
 
+    /// Handles one notification; the result tells the hub session how to go on.
     async fn handle_action(self: &Arc<Self>, a: Action) -> bool {
         match a {
             // Collected for a moment, then refreshed one by one (or one full sync).
@@ -1662,7 +1733,7 @@ impl Inner {
         };
         ws.send(Message::text(watch::HANDSHAKE)).await.map_err(net)?;
         *connected = true;
-        let failures = self.sync_state.lock().map(|s| s.hub_failures).unwrap_or_default();
+        let failures = self.sync_state.lock().map_or_default(|s| s.hub_failures);
         if failures > 0 {
             tracing::info!(account = %self.account, "notification hub connected again after {failures} failures");
         } else {
@@ -1724,13 +1795,10 @@ impl SyncOps for Inner {
         self.resync().await
     }
     async fn refresh_one(&self, id: Uuid) -> Result<()> {
-        Inner::refresh_one(self, id).await
+        Self::refresh_one(self, id).await
     }
     fn hub_connected(&self) -> bool {
-        self.sync_state
-            .lock()
-            .map(|s| s.notifications == NotificationsState::Connected)
-            .unwrap_or(false)
+        self.sync_state.lock().is_ok_and(|s| s.notifications == NotificationsState::Connected)
     }
     fn announce_full_sync(&self) {
         self.emit(BackendEvent::FullSyncRequired);
@@ -1794,11 +1862,13 @@ enum SessionEnd {
     LoggedOut,
 }
 
+/// Why a notification hub session failed.
 #[derive(Debug)]
 enum WatchError {
     /// HTTP 404 on the hub path (apart from the backend errors, where a 404 of the token refresh
     /// means a restarting server and not a missing hub).
     NotFound(String),
+    /// Any other failure.
     Backend(BackendError),
 }
 
@@ -1808,6 +1878,7 @@ impl From<BackendError> for WatchError {
     }
 }
 
+/// Result of one hub session.
 type WatchResult = std::result::Result<SessionEnd, WatchError>;
 
 /// What the watcher does after a session or a failed attempt.
@@ -1818,10 +1889,14 @@ enum AfterWatch {
     /// An established session ended.
     Reconnect,
     /// The attempt failed.
-    Retry { not_found: bool },
+    Retry {
+        /// The hub path answered 404.
+        not_found: bool,
+    },
 }
 
-fn after_watch(res: &WatchResult) -> AfterWatch {
+/// Decides from a session result what the watcher does next.
+const fn after_watch(res: &WatchResult) -> AfterWatch {
     match res {
         Ok(SessionEnd::LoggedOut)
         | Err(WatchError::Backend(BackendError::NotUnlocked | BackendError::SessionExpired(_))) => {
@@ -1841,6 +1916,7 @@ fn failure_delay(failures: u32, not_found: bool) -> (Duration, bool) {
     if not_found && d >= HUB_RETRY_MAX { (NO_HUB_RETRY, true) } else { (d, false) }
 }
 
+/// Runs the notification hub with retries until the session ends for good.
 async fn watch_loop(inner: Arc<Inner>) {
     // Delay after a session that was connected and then ended.
     let mut backoff = Duration::from_secs(1);
@@ -1982,7 +2058,7 @@ impl VaultBackend for SdkBackend {
 
     async fn status(&self) -> BackendStatus {
         let i = &self.inner;
-        if i.sdk.read().map(|s| s.is_some()).unwrap_or(false) {
+        if i.sdk.read().is_ok_and(|s| s.is_some()) {
             BackendStatus::Unlocked
         } else if i.tokens.lock().await.is_some() {
             BackendStatus::Locked
@@ -2005,15 +2081,12 @@ impl VaultBackend for SdkBackend {
         // Reuse a refresh token kept across lock().
         let have_session = {
             let mut g = i.tokens.lock().await;
-            if g.as_ref().is_some_and(|t| t.refresh.is_some()) {
-                match i.refresh_locked(&mut g).await {
+            g.as_ref().is_some_and(|t| t.refresh.is_some())
+                && match i.refresh_locked(&mut g).await {
                     Ok(()) => true,
                     Err(BackendError::SessionExpired(_)) => false,
                     Err(e) => return Err(e),
                 }
-            } else {
-                false
-            }
         };
         let method = match i.unlock.as_slice() {
             [m] => *m,
@@ -2284,7 +2357,7 @@ impl VaultBackend for SdkBackend {
     }
 
     async fn sync_info(&self) -> SyncInfo {
-        let mut info = self.inner.sync_state.lock().map(|s| s.clone()).unwrap_or_default();
+        let mut info = self.inner.sync_state.lock().map_or_default(|s| s.clone());
         info.mode = match info.notifications {
             NotificationsState::Connected => SyncMode::Live,
             NotificationsState::Reconnecting => SyncMode::Polling,
@@ -2658,11 +2731,11 @@ impl VaultBackend for SdkBackend {
         sel: &FieldSelector,
         max_bytes: u64,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
-        self.inner.read_attachment(item_id, sel, max_bytes).await
+        Box::pin(self.inner.read_attachment(item_id, sel, max_bytes)).await
     }
 
     async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
-        self.inner.add_attachment(item_id, file_name, content).await
+        Box::pin(self.inner.add_attachment(item_id, file_name, content)).await
     }
 
     async fn create_send(&self, send: NewSend) -> Result<CreatedSend> {
@@ -3003,7 +3076,7 @@ mod tests {
         async fn open_browser(&self, url: &str) -> Result<()> {
             let url = url::Url::parse(url).map_err(internal)?;
             let state = url.query_pairs().find(|(k, _)| k == "state");
-            *self.state.lock().unwrap() = state.map(|(_, v)| v.into_owned()).unwrap_or_default();
+            *self.state.lock().unwrap() = state.map_or_default(|(_, v)| v.into_owned());
             Ok(())
         }
         fn sso_relay(&self) -> bool {
@@ -3066,7 +3139,7 @@ mod tests {
     }
 
     const KEY: &str = "restart-refresh-token:t:a";
-    const TTL: Duration = Duration::from_secs(900);
+    const TTL: Duration = Duration::from_mins(15);
 
     async fn signed_in(b: &SdkBackend) {
         let t: TokenResponse = serde_json::from_str(

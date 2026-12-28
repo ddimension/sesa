@@ -18,14 +18,18 @@ pub const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// PKCE verifier (kept secret until the token exchange) and S256 challenge.
 pub struct Pkce {
+    /// Secret kept for the token exchange.
     pub verifier: SecretString,
+    /// S256 challenge sent in the authorize URL.
     pub challenge: String,
 }
 
+/// S256 challenge of a verifier (RFC 7636).
 pub fn challenge_for(verifier: &str) -> String {
     URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()))
 }
 
+/// Fresh random verifier with its challenge.
 pub fn new_pkce() -> Pkce {
     let mut b = [0u8; 48];
     rand::rng().fill_bytes(&mut b);
@@ -34,17 +38,22 @@ pub fn new_pkce() -> Pkce {
     Pkce { verifier: verifier.into(), challenge }
 }
 
+/// Random `state` value against CSRF.
 pub fn new_state() -> String {
     let mut b = [0u8; 24];
     rand::rng().fill_bytes(&mut b);
     URL_SAFE_NO_PAD.encode(b)
 }
 
+/// Loopback redirect URI.
 pub fn redirect_uri(port: u16) -> String {
     format!("http://localhost:{port}")
 }
 
 /// `<base>/identity/connect/authorize?...` for the authorization code flow with PKCE.
+///
+/// # Errors
+/// `base` is not a valid URL.
 pub fn authorize_url(base: &str, redirect: &str, state: &str, challenge: &str) -> Result<String> {
     let mut u = Url::parse(&format!("{}/identity/connect/authorize", base.trim_end_matches('/')))
         .map_err(|e| BackendError::Internal(e.to_string()))?;
@@ -84,6 +93,9 @@ pub async fn wait_relayed(
 }
 
 /// Validates a relayed callback query (`code=..&state=..` or `error=..`).
+///
+/// # Errors
+/// Provider error, missing code or `state` mismatch.
 pub fn relayed_code(query: &str, expected_state: &str) -> Result<SecretString> {
     sesa_core::sso_callback::check(
         sesa_core::sso_callback::parse_query(query.trim_start_matches('?')),
@@ -95,12 +107,17 @@ pub fn relayed_code(query: &str, expected_state: &str) -> Result<SecretString> {
 
 /// Bound loopback listener.
 pub struct Loopback {
+    /// Socket bound to 127.0.0.1.
     listener: TcpListener,
+    /// Bound port.
     pub port: u16,
 }
 
 impl Loopback {
     /// Binds the first free port of [`PORTS`] on 127.0.0.1.
+    ///
+    /// # Errors
+    /// No port of the range is free.
     pub async fn bind() -> Result<Self> {
         for port in PORTS {
             if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
@@ -115,6 +132,9 @@ impl Loopback {
     }
 
     /// Waits for the redirect, validates `state` and returns the authorization code.
+    ///
+    /// # Errors
+    /// Timeout, provider error or `state` mismatch.
     pub async fn wait_for_code(
         &self,
         expected_state: &str,
@@ -125,6 +145,7 @@ impl Loopback {
             .map_err(|_| BackendError::Auth("SSO login timed out".into()))?
     }
 
+    /// Serves connections until one carries the callback.
     async fn accept_loop(&self, expected_state: &str) -> Result<SecretString> {
         loop {
             let Ok((mut s, _)) = self.listener.accept().await else {
@@ -159,6 +180,7 @@ impl Loopback {
     }
 }
 
+/// First request line, bounded in size (8 KiB) and time (5 s).
 async fn read_request_line(s: &mut TcpStream) -> Option<String> {
     let mut buf = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
@@ -183,12 +205,12 @@ mod tests {
 
     #[test]
     fn pkce_rfc7636_vector() {
+        use secrecy::ExposeSecret;
         assert_eq!(
             challenge_for("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
             "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
         );
         let p = new_pkce();
-        use secrecy::ExposeSecret;
         assert_eq!(p.challenge, challenge_for(p.verifier.expose_secret()));
         assert!(p.verifier.expose_secret().len() >= 43);
         assert_ne!(new_state(), new_state());
@@ -303,12 +325,18 @@ mod tests {
     #[tokio::test]
     async fn wait_relayed_validates_times_out_and_cancels() {
         use secrecy::ExposeSecret;
-        let ok = Relay { query: Some("code=A&state=s"), cancelled: Default::default() };
+        let ok = Relay {
+            query: Some("code=A&state=s"),
+            cancelled: std::sync::atomic::AtomicBool::default(),
+        };
         let r = wait_relayed(&ok, "s", Duration::from_secs(5)).await.unwrap();
         assert_eq!(r.expose_secret(), "A");
-        let bad = Relay { query: Some("code=A&state=other"), cancelled: Default::default() };
+        let bad = Relay {
+            query: Some("code=A&state=other"),
+            cancelled: std::sync::atomic::AtomicBool::default(),
+        };
         assert!(wait_relayed(&bad, "s", Duration::from_secs(5)).await.is_err());
-        let idle = Relay { query: None, cancelled: Default::default() };
+        let idle = Relay { query: None, cancelled: std::sync::atomic::AtomicBool::default() };
         let e = wait_relayed(&idle, "s", Duration::from_millis(50)).await.unwrap_err();
         assert!(e.to_string().contains("timed out"));
         let gone = Relay { query: None, cancelled: true.into() };

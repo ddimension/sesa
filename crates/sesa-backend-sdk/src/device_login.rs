@@ -26,6 +26,7 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 /// A created auth request of this device.
 pub struct NewRequest {
+    /// Server id of the request.
     pub id: Uuid,
     /// Fingerprint phrase the user compares on the approving device.
     pub fingerprint: String,
@@ -35,8 +36,10 @@ pub struct NewRequest {
     pub access_code: SecretString,
 }
 
+/// Reply to `POST /auth-requests`.
 #[derive(Deserialize)]
 struct Created {
+    /// Server id of the request.
     id: Uuid,
 }
 
@@ -77,7 +80,9 @@ pub async fn create(http: &Http, sdk: &Client, email: &str, device_id: Uuid) -> 
 
 /// State of a request as seen by the requester.
 pub enum Answer {
+    /// Not answered yet.
     Pending,
+    /// The approver refused.
     Denied,
     /// Vaultwarden deletes a request when it is denied or expires.
     Gone,
@@ -121,9 +126,13 @@ fn is_gone(status: u16, body: &str) -> bool {
 /// Pending request as listed to an approving device (no secrets).
 #[derive(Debug, Clone)]
 pub struct PendingRequest {
+    /// Request id.
     pub id: Uuid,
+    /// Key the approver encrypts the user key to.
     pub public_key: String,
+    /// Phrase the user compares.
     pub fingerprint: String,
+    /// Whether someone already answered.
     pub answered: bool,
 }
 

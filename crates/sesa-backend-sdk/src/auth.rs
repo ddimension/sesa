@@ -13,28 +13,37 @@ use crate::http::{DEVICE_NAME, DEVICE_TYPE, Http, extract_message};
 
 /// Two-factor provider ids used in `two_factor_provider`.
 pub const PROVIDER_TOTP: &str = "0";
+/// Provider id of the "remember this device" token.
 pub const PROVIDER_REMEMBER: &str = "5";
 
 /// Successful token response (secrets only as `SecretString`).
 #[derive(Deserialize)]
 pub struct TokenResponse {
+    /// API access token.
     pub access_token: SecretString,
+    /// Refresh token, if the grant issues one.
     #[serde(default)]
     pub refresh_token: Option<SecretString>,
+    /// Lifetime of the access token in seconds.
     #[serde(default)]
     pub expires_in: Option<u64>,
+    /// Remember token, issued after a two-factor login that asked for it.
     #[serde(default, rename = "TwoFactorToken")]
     pub two_factor_token: Option<SecretString>,
 }
 
 /// Access/refresh tokens of a session.
 pub struct Tokens {
+    /// Bearer token.
     pub access: SecretString,
+    /// Refresh token.
     pub refresh: Option<SecretString>,
+    /// When the access token expires.
     pub expires_at: Instant,
 }
 
 impl Tokens {
+    /// Takes the tokens over; assumes one hour if the server names no lifetime.
     pub fn from_response(r: &TokenResponse) -> Self {
         Self {
             access: r.access_token.clone(),
@@ -56,8 +65,11 @@ pub enum TokenFailure {
     TwoFactorRequired(Vec<String>),
     /// Wrong/reused TOTP code or rejected remember token.
     InvalidTwoFactor,
+    /// Wrong email or master password.
     InvalidCredentials,
+    /// HTTP 429.
     RateLimited,
+    /// Any other status with the server's message.
     Other(u16, String),
 }
 
@@ -69,15 +81,10 @@ pub fn classify_token_failure(status: u16, body: &Value) -> TokenFailure {
         return TokenFailure::RateLimited;
     }
     if lower.contains("two factor required") {
-        let providers = body
-            .get("TwoFactorProviders")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .map(|p| p.as_str().map(str::to_owned).unwrap_or_else(|| p.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let providers =
+            body.get("TwoFactorProviders").and_then(Value::as_array).map_or_default(|a| {
+                a.iter().map(|p| p.as_str().map_or_else(|| p.to_string(), str::to_owned)).collect()
+            });
         return TokenFailure::TwoFactorRequired(providers);
     }
     let msg = body.to_string();
@@ -96,6 +103,7 @@ pub fn classify_token_failure(status: u16, body: &Value) -> TokenFailure {
 }
 
 impl TokenFailure {
+    /// Maps to the backend error shown to the user.
     pub fn into_error(self) -> BackendError {
         match self {
             Self::TwoFactorRequired(_) => BackendError::TwoFactorRequired,
@@ -111,7 +119,9 @@ impl TokenFailure {
 
 /// Outcome of one token request.
 pub enum TokenResult {
+    /// Tokens were issued.
     Ok(TokenResponse),
+    /// The server rejected the request.
     Failed(TokenFailure),
 }
 
@@ -158,6 +168,10 @@ pub async fn token_request(http: &Http, form: Vec<(&'static str, String)>) -> Re
 
 /// Only an explicit refusal ends the session: a restarting server or proxy (404, 502, 503) must
 /// not cost the user the refresh token and with it a new sign-in with two-factor code.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "public signature; callers hand over the failure"
+)]
 pub fn refresh_failure(f: TokenFailure) -> BackendError {
     match f {
         TokenFailure::RateLimited => BackendError::RateLimited { retry_after: None },
@@ -199,6 +213,10 @@ pub fn kdf_from_json(v: &Value) -> Result<Kdf> {
     }
 }
 
+/// Fetches the KDF parameters of an account.
+///
+/// # Errors
+/// The request fails or the parameters are invalid.
 pub async fn prelogin(http: &Http, email: &str) -> Result<Kdf> {
     let url = http.identity("/accounts/prelogin");
     let body = json!({ "email": email });
@@ -276,7 +294,7 @@ mod tests {
 
     #[test]
     fn kdf_parsing() {
-        let k = kdf_from_json(&json!({"kdf":0,"kdfIterations":600000})).unwrap();
+        let k = kdf_from_json(&json!({"kdf":0,"kdfIterations":600_000})).unwrap();
         assert!(matches!(k, Kdf::PBKDF2 { iterations } if iterations.get() == 600_000));
         let k =
             kdf_from_json(&json!({"kdf":1,"kdfIterations":3,"kdfMemory":64,"kdfParallelism":4}))

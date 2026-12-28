@@ -16,12 +16,13 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Hard upper bound for the plaintext of one Send (the daemon applies `[limits]` first).
-pub(crate) const MAX_SEND_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_SEND_BYTES: usize = 16 * 1024 * 1024;
 /// PBKDF2 iterations for the access password hash (Bitwarden `SEND_ITERATIONS`).
 const SEND_ITERATIONS: u32 = 100_000;
 
 /// A Send ready for the server: request body and, for file sends, the encrypted bytes.
-pub(crate) struct BuiltSend {
+pub struct BuiltSend {
+    /// JSON request body.
     pub body: Value,
     /// Encrypted file bytes (file sends only); ciphertext, not secret.
     pub file_data: Option<Vec<u8>>,
@@ -30,18 +31,20 @@ pub(crate) struct BuiltSend {
 }
 
 impl BuiltSend {
-    pub fn is_file(&self) -> bool {
+    /// Whether this is a file send.
+    pub const fn is_file(&self) -> bool {
         self.file_data.is_some()
     }
 }
 
+/// Replaces a crypto error.
 fn crypto<E>(_: E) -> BackendError {
     // The underlying error is dropped on purpose: it could echo key material.
     BackendError::Internal("cannot encrypt send".into())
 }
 
 /// Refuses oversized content (`TooLarge`).
-pub(crate) fn check_size(send: &NewSend) -> Result<()> {
+pub fn check_size(send: &NewSend) -> Result<()> {
     let size = match &send.content {
         NewSendContent::Text(t) => t.expose_secret().len(),
         NewSendContent::File { content, .. } => content.len(),
@@ -57,10 +60,11 @@ pub(crate) fn check_size(send: &NewSend) -> Result<()> {
 }
 
 /// Fresh random send key.
-pub(crate) fn new_key() -> Zeroizing<[u8; 16]> {
+pub fn new_key() -> Zeroizing<[u8; 16]> {
     bitwarden_crypto::generate_random_bytes::<[u8; 16]>()
 }
 
+/// HMAC-SHA256 over the concatenation of `data`.
 fn hmac_sha256(key: &[u8], data: &[&[u8]]) -> [u8; 32] {
     let mut k = [0u8; 64];
     if key.len() > 64 {
@@ -96,7 +100,7 @@ fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
 }
 
 /// Server-side password value: base64(PBKDF2-HMAC-SHA256(password, salt = send key, 100000)).
-pub(crate) fn password_hash(password: &str, key: &[u8; 16]) -> String {
+pub fn password_hash(password: &str, key: &[u8; 16]) -> String {
     let mut h = pbkdf2_sha256(password.as_bytes(), key, SEND_ITERATIONS);
     let s = STANDARD.encode(h);
     h.zeroize();
@@ -104,10 +108,11 @@ pub(crate) fn password_hash(password: &str, key: &[u8; 16]) -> String {
 }
 
 /// Access URL `<web base>/#/send/<accessId>/<base64url(k)>`.
-pub(crate) fn access_url(web_base: &str, access_id: &str, key: &[u8; 16]) -> String {
+pub fn access_url(web_base: &str, access_id: &str, key: &[u8; 16]) -> String {
     format!("{}/#/send/{access_id}/{}", web_base.trim_end_matches('/'), URL_SAFE_NO_PAD.encode(key))
 }
 
+/// Encrypts a string to the `EncString` wire form.
 fn enc(
     ctx: &mut bitwarden_crypto::KeyStoreContext<KeySlotIds>,
     key: SymmetricKeySlotId,
@@ -118,7 +123,7 @@ fn enc(
 
 /// Builds the request model for `send` with the given send key (random in production).
 /// `store` must hold the user key in `SymmetricKeySlotId::User`.
-pub(crate) fn build(
+pub fn build(
     store: &KeyStore<KeySlotIds>,
     send: &NewSend,
     key: Zeroizing<[u8; 16]>,
@@ -282,6 +287,7 @@ mod tests {
     #[test]
     fn password_hash_vector() {
         // python3: base64(hashlib.pbkdf2_hmac('sha256', b'correct horse', bytes(range(16)), 100000))
+        #[expect(clippy::cast_possible_truncation, reason = "the index is below 16")]
         let k: [u8; 16] = std::array::from_fn(|i| i as u8);
         assert_eq!(
             password_hash("correct horse", &k),

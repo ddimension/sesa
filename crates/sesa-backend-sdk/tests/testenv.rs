@@ -5,6 +5,13 @@
 //! Config: `SESA_ENV_FILE` (default `.testenv/.env`); dummy credentials only.
 //! Few logins on purpose: Vaultwarden rate-limits `/identity/connect/token`.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
@@ -30,12 +37,13 @@ impl Env {
         let path = std::env::var("SESA_ENV_FILE")
             .unwrap_or_else(|_| format!("{}/../../.testenv/.env", env!("CARGO_MANIFEST_DIR")));
         let txt = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
-        Env(txt
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .filter_map(|l| l.split_once('='))
-            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-            .collect())
+        Self(
+            txt.lines()
+                .filter(|l| !l.starts_with('#'))
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
+                .collect(),
+        )
     }
     fn get(&self, k: &str) -> String {
         self.0.get(k).cloned().unwrap_or_else(|| panic!("{k} missing in env file"))
@@ -228,7 +236,12 @@ async fn drive_keycloak(
             .await
             .map_err(|e| e.to_string())?;
         posted = true;
-        next = r.headers().get("location").ok_or("login rejected")?.to_str().unwrap().to_owned();
+        r.headers()
+            .get("location")
+            .ok_or("login rejected")?
+            .to_str()
+            .unwrap()
+            .clone_into(&mut next);
     }
     Err("too many redirects".into())
 }
@@ -283,6 +296,7 @@ async fn api_key_is_unsupported() {
 /// Alice (SSO instance, password login): read, org item, write, conflict, websocket, lock.
 #[tokio::test]
 #[ignore = "needs the test environment"]
+#[expect(clippy::too_many_lines, reason = "one scenario over one login")]
 async fn alice_password_read_write_watch() {
     let env = Env::load();
     let d = tempfile::tempdir().unwrap();
@@ -311,10 +325,10 @@ async fn alice_password_read_write_watch() {
         a.resolve(&name_ref("alice", VaultScope::Personal, "nope")).await,
         Err(BackendError::NotFound)
     ));
-    assert!(!read(&a, db.id, FieldSelector::Username).await.is_empty());
+    assert_ne!(read(&a, db.id, FieldSelector::Username).await, "");
     let totp = read(&a, db.id, FieldSelector::Totp).await;
     assert!(totp.len() >= 6 && totp.chars().all(|c| c.is_ascii_digit()), "totp shape");
-    assert!(!read(&a, db.id, FieldSelector::Uri(0)).await.is_empty());
+    assert_ne!(read(&a, db.id, FieldSelector::Uri(0)).await, "");
     let all = a.read_fields(db.id, &[FieldSelector::All]).await.unwrap();
     assert!(all.iter().any(|(s, _)| *s == FieldSelector::Custom("api_secret".into())));
     assert!(all.iter().all(|(s, _)| !s.touches_agent_field()));
@@ -343,7 +357,7 @@ async fn alice_password_read_write_watch() {
         .await
         .unwrap();
     assert_eq!(r.id, org_item.id);
-    assert!(!read(&a, r.id, FieldSelector::Password).await.is_empty());
+    assert_ne!(read(&a, r.id, FieldSelector::Password).await, "");
     assert!(a.resolve(&name_ref("alice", VaultScope::Personal, "Org-Login (test)")).await.is_err());
 
     // writes: forbidden names, upsert, remove, password history untouched
@@ -428,7 +442,7 @@ async fn alice_password_read_write_watch() {
     assert!(matches!(a.login_and_unlock(&bad).await, Err(BackendError::Auth(_))));
     assert_eq!(a.status().await, BackendStatus::Locked);
     a.login_and_unlock(&ui).await.unwrap();
-    assert!(!a.list_items().await.unwrap().is_empty());
+    assert_ne!(a.list_items().await.unwrap(), [] as [sesa_backend::ItemSummary; 0]);
     a.lock().await.unwrap();
 
     // device state: stable id, private permissions
@@ -469,7 +483,7 @@ async fn bob_totp_and_remember_token() {
     b1.login_and_unlock(&ui).await.unwrap();
     assert_eq!(ui.totp_prompts.load(Ordering::SeqCst), 1);
     let svc = find(&b1, "bob", "Service API (test)").await;
-    assert!(!read(&b1, svc.id, FieldSelector::Password).await.is_empty());
+    assert_ne!(read(&b1, svc.id, FieldSelector::Password).await, "");
     let dev = d.path().join("devices/bob.json");
     assert!(std::fs::read_to_string(&dev).unwrap().contains("remember_token"));
     check_private(&dev);
@@ -545,7 +559,7 @@ async fn alice_sso_login() {
     let b = sdkb(&inst, &acct, d.path()).unwrap();
     b.login_and_unlock(&ui).await.unwrap();
     let db = find(&b, "alice-sso", "DB prod (test)").await;
-    assert!(!read(&b, db.id, FieldSelector::Password).await.is_empty());
+    assert_ne!(read(&b, db.id, FieldSelector::Password).await, "");
     b.lock().await.unwrap();
 }
 
@@ -615,6 +629,7 @@ async fn probe_grant_mirror() {
 /// Prints facts without values.
 #[tokio::test]
 #[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+#[expect(clippy::match_wildcard_for_single_variants, reason = "any other scope fails the probe")]
 async fn probe_secret_item() {
     let env = Env::load();
     let get = |k: &str| std::env::var(k).unwrap_or_default();
@@ -913,6 +928,7 @@ async fn alice_creates_folder_and_collection() {
 /// history, folder moves, permanent delete. One login only (Vaultwarden rate-limits logins).
 #[tokio::test]
 #[ignore = "needs the test environment"]
+#[expect(clippy::too_many_lines, reason = "one scenario over one login")]
 async fn alice_agent_secrets_create_place_delete() {
     use sesa_backend::{CreateItem, MoveItem, UpdateItem};
     use sesa_core::secret::{
@@ -1102,7 +1118,7 @@ async fn alice_agent_secrets_create_place_delete() {
     // merge on the server's current copy: sees chunk 1, appends to it, adds chunk 2
     a.merge_secret_fields(
         id,
-        names.iter().map(|n| n.to_string()).collect(),
+        names.iter().map(std::string::ToString::to_string).collect(),
         Box::new(|cur: &std::collections::HashMap<String, String>| {
             let one = cur.get("sesa_it_chunk_1").cloned().unwrap_or_default();
             vec![
@@ -1210,6 +1226,7 @@ fn unlock_account(
 /// Bob (no SSO, TOTP): does the device login skip two-factor?
 #[tokio::test]
 #[ignore = "needs the test environment (spike C)"]
+#[expect(clippy::items_after_statements, reason = "the interactor is only used by the last step")]
 async fn spike_c_device_login() {
     let env = Env::load();
     let pw = env.get("VW_ALICE_MASTER_PASSWORD");
@@ -1256,8 +1273,8 @@ async fn spike_c_device_login() {
     assert_eq!(answered.lock().unwrap().clone(), shown, "phone saw the same fingerprint");
     assert_eq!(shown[0].split('-').count(), 5, "five-word fingerprint phrase");
     let item = find(&a1, "alice-a", "DB prod (test)").await;
-    assert!(!read(&a1, item.id, FieldSelector::Password).await.is_empty());
-    assert!(!read(&a1, item.id, FieldSelector::Totp).await.is_empty());
+    assert_ne!(read(&a1, item.id, FieldSelector::Password).await, "");
+    assert_ne!(read(&a1, item.id, FieldSelector::Totp).await, "");
     a1.lock().await.unwrap();
     drop(a1);
 
@@ -1273,7 +1290,7 @@ async fn spike_c_device_login() {
     let a2 = sdkb(&inst, &acct_sso, da.path()).unwrap();
     a2.login_and_unlock(&ui_sso).await.expect("device login (SSO account)");
     assert_eq!(ui_sso.password_prompts.load(Ordering::SeqCst), 0);
-    assert!(!a2.list_items().await.unwrap().is_empty());
+    assert_ne!(a2.list_items().await.unwrap(), [] as [sesa_backend::ItemSummary; 0]);
     drop(a2);
 
     // denied on the phone
@@ -1371,7 +1388,7 @@ async fn spike_c_bob_device_login_2fa() {
     eprintln!("SPIKE-C bob: TOTP prompts during device login = {prompts}");
     assert_eq!(ui.password_prompts.load(Ordering::SeqCst), 0);
     let svc = find(&a1, "bob-a", "Service API (test)").await;
-    assert!(!read(&a1, svc.id, FieldSelector::Password).await.is_empty());
+    assert_ne!(read(&a1, svc.id, FieldSelector::Password).await, "");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1414,6 +1431,9 @@ fn probe_pbkdf2(password: &[u8], salt: &[u8]) -> [u8; 32] {
 /// be refused (exhausted, revoked or expired). Prints `PROBE-OK` on success; never prints content.
 #[tokio::test]
 #[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+#[expect(clippy::format_collect, reason = "short hex digest in a test")]
+#[expect(clippy::many_single_char_names, reason = "short-lived locals of one request sequence")]
+#[expect(clippy::too_many_lines, reason = "one probe from access to content check")]
 async fn probe_send_fetch() {
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
