@@ -1663,8 +1663,10 @@ fn privilege_word(words: &[String]) -> bool {
 
 /// The privilege switch (`su`, `sudo`, `doas`) a remote command starts with: the first word of
 /// any command segment (after the wrappers `env`, `timeout`, `nice`, `nohup`, `command`,
-/// `exec`, `xargs`, ...), also inside `sh -c '...'` strings. `ssh_exec` refuses those commands
-/// and points at `ssh_su_exec`. This is a usability rail, not a security boundary: `$S x`,
+/// `exec`, `xargs`, ...), also inside `sh -c '...'`, `script -c '...'` and `flock F -c '...'`
+/// strings, behind `chroot`, and as a quoted command argument of any other program except
+/// data programs like `echo` and `grep`. `ssh_exec` refuses those commands and points at
+/// `ssh_su_exec`. This is a usability rail, not a security boundary: `$S x`,
 /// `| sh`, here-document bodies (their words are scanned like commands, so a here-document
 /// that merely mentions `sudo` at the start of a line is refused too) and the like are out
 /// of scope.
@@ -1727,13 +1729,87 @@ pub fn remote_privilege_switch(command: &str) -> Option<&'static str> {
                         }
                         break;
                     }
-                    _ => break,
+                    // `script -qec 'su -c ...'`, `script --command=...`, `flock F -c '...'`:
+                    // a pty wrapper is the usual way to feed su a password by hand
+                    "script" | "flock" => {
+                        if let Some(inner) = dash_c_argument(&words[i + 1..])
+                            && let Some(p) = scan(&inner, depth + 1)
+                        {
+                            return Some(p);
+                        }
+                        break;
+                    }
+                    "chroot" => {
+                        // `chroot [options] NEWROOT cmd ...`
+                        i += 1;
+                        while words.get(i).is_some_and(|x| x.starts_with('-')) {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                    // data, not commands: `echo 'sudo is not supported'`
+                    "echo" | "printf" | "grep" | "egrep" | "fgrep" | "logger" | "git" => break,
+                    // any other program: a quoted argument that is itself a command starting
+                    // with a privilege switch (`unbuffer sh -c ...` is covered above,
+                    // `expect -c 'spawn su'`, `runner --exec "sudo id"` are covered here)
+                    _ => {
+                        if let Some(p) = words[i + 1..].iter().find_map(|a| quoted_switch(a)) {
+                            return Some(p);
+                        }
+                        break;
+                    }
                 }
             }
         }
         None
     }
     scan(command, 0)
+}
+
+/// Fallback of [`remote_privilege_switch`] for arguments of unknown programs: a multi-word
+/// argument whose first word (after `spawn`, the expect verb) is a privilege switch, or a
+/// shell or wrapper whose command line (scanned recursively; each level is shorter) starts one.
+fn quoted_switch(arg: &str) -> Option<&'static str> {
+    if !arg.trim().contains(char::is_whitespace) {
+        return None;
+    }
+    let first = shell_segments(arg).into_iter().next()?;
+    let w = match first.first().map(String::as_str) {
+        Some("spawn") => first.get(1)?,
+        _ => first.first()?,
+    };
+    match w.rsplit('/').next().unwrap_or(w) {
+        "su" => Some("su"),
+        "sudo" => Some("sudo"),
+        "doas" => Some("doas"),
+        "sh" | "bash" | "dash" | "ash" | "zsh" | "ksh" | "env" | "timeout" | "nice" | "script"
+        | "exec" | "command" | "nohup" | "setsid" | "flock" | "chroot" => {
+            remote_privilege_switch(arg)
+        }
+        _ => None,
+    }
+}
+
+/// The command argument of `script`/`flock` options: `-c CMD`, a short option cluster ending
+/// in `c` followed by CMD (`-qec CMD`), `-cCMD` / `-qcCMD`, `--command CMD`, `--command=CMD`.
+fn dash_c_argument(args: &[String]) -> Option<String> {
+    let mut it = args.iter();
+    while let Some(w) = it.next() {
+        if w == "--command" {
+            return it.next().cloned();
+        }
+        if let Some(v) = w.strip_prefix("--command=") {
+            return Some(v.to_owned());
+        }
+        if w.starts_with('-')
+            && !w.starts_with("--")
+            && let Some(p) = w.find('c')
+        {
+            let rest = &w[p + 1..];
+            return if rest.is_empty() { it.next().cloned() } else { Some(rest.to_owned()) };
+        }
+    }
+    None
 }
 
 /// Splits a shell command line into command segments of unquoted words. Separators
@@ -3796,6 +3872,77 @@ mod tests {
         assert!(e.contains("/usr/bin"), "{e}");
     }
 
+    /// Every way to start a privilege switch that `ssh_exec` must refuse, combined with every
+    /// switch: wrappers, shells, pty wrappers, quoting, pipes and absolute paths. A new wrapper
+    /// belongs into this matrix, not into a single example.
+    #[test]
+    fn privilege_switch_matrix() {
+        let forms = [
+            "{s} id",
+            "/usr/bin/{s} id",
+            "A=1 {s} id",
+            "true && {s} id",
+            "true; {s} id",
+            "echo x | {s} id",
+            "printf '%s\\n' \"$PW\" | {s} id",
+            "env {s} id",
+            "env -i PATH=/bin {s} id",
+            "timeout 30 {s} id",
+            "timeout -k 5 30 {s} id",
+            "nice -n 5 {s} id",
+            "ionice -c3 {s} id",
+            "nohup {s} id",
+            "setsid {s} id",
+            "stdbuf -oL {s} id",
+            "command {s} id",
+            "exec {s} id",
+            "xargs -n1 {s} id",
+            "chroot / {s} id",
+            "chroot --userspec=x / {s} id",
+            "sh -c '{s} id'",
+            "bash -lc \"{s} id\"",
+            "sh -ec 'cd /; {s} id'",
+            "/bin/sh -c '{s} id'",
+            "script -qec '{s} -c id root' /dev/null",
+            "printf '%s\\n' \"$PW\" | script -qec \"{s} -c /x.sh root\" /dev/null",
+            "script -c '{s} id' /dev/null",
+            "script -q -c '{s} id'",
+            "script --command '{s} id' /dev/null",
+            "script --command='{s} id' /dev/null",
+            "script -qc'{s} id' /dev/null",
+            "flock /tmp/l -c '{s} id'",
+            "flock -n /tmp/l -c '{s} id'",
+            "unbuffer sh -c '{s} id'",
+            "expect -c 'spawn {s} -c id'",
+            "runner --exec '{s} id'",
+            "sh -c \"script -qec '{s} id' /dev/null\"",
+            "echo \"$({s} id)\"",
+        ];
+        for s in ["su", "sudo", "doas"] {
+            for f in forms {
+                let c = f.replace("{s}", s);
+                assert_eq!(remote_privilege_switch(&c), Some(s), "not refused: {c}");
+            }
+        }
+        // data that merely mentions a switch stays allowed
+        for c in [
+            "echo 'sudo is not supported'",
+            "printf '%s\\n' 'su - root'",
+            "grep 'sudo -i' /var/log/auth.log",
+            "git commit -m 'sudo: fix docs'",
+            "logger 'su session opened'",
+            "script -qc 'ls -la' /dev/null",
+            "flock /tmp/l -c 'echo sudo'",
+            "cat /etc/sudoers",
+            "systemctl status sudo",
+            "journalctl -u ssh --grep 'su ' -n 5",
+            "find / -name 'su*'",
+            "awk '{print $1}' /etc/passwd",
+        ] {
+            assert_eq!(remote_privilege_switch(c), None, "refused by mistake: {c}");
+        }
+    }
+
     #[test]
     fn remote_commands_that_start_with_a_privilege_switch_are_found() {
         for (c, w) in [
@@ -3828,6 +3975,14 @@ mod tests {
             ("exec sudo id", "sudo"),
             ("ls | xargs sudo rm", "sudo"),
             ("ls | xargs -n1 -I{} sudo rm {}", "sudo"),
+            (
+                "printf '%s\\n' \"$ROOT_PW\" | script -qec \"su -c /home/t/x.sh root\" /dev/null",
+                "su",
+            ),
+            ("script -c 'sudo id' /dev/null", "sudo"),
+            ("script -q --command 'su - root' /dev/null", "su"),
+            ("script --command=\"su -c id\" /dev/null", "su"),
+            ("flock /tmp/l -c 'sudo id'", "sudo"),
         ] {
             assert_eq!(remote_privilege_switch(c), Some(w), "{c}");
         }
@@ -3844,6 +3999,8 @@ mod tests {
             "git commit -m 'x; su y'",
             "echo \"$(date) sudo\"",
             "ls 2>&1 | wc -l",
+            "script -qc 'ls -la' /dev/null",
+            "script typescript",
         ] {
             assert_eq!(remote_privilege_switch(c), None, "{c}");
         }

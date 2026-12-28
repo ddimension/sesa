@@ -756,6 +756,22 @@ async fn mcp_server_never_leaks_values() {
     assert!(txt.contains("-end"), "token file env must be cleared, rest intact: {txt}");
     assert!(!txt.contains(&t));
 
+    // ssh_exec refuses a hand-built su fed with a vault password (pty wrapper `script`) before
+    // any approval request exists, and points to ssh_su_exec
+    m.call(
+        40,
+        "ssh_exec",
+        serde_json::json!({
+        "host":"web1.example.invalid","item":"demo-login","mapping":"ROOT_PW=password",
+        "reason":"install as root",
+        "command":"printf '%s\\n' \"$ROOT_PW\" | script -qec \"su -c /home/t/x.sh root\" /dev/null"}),
+    )
+    .await;
+    let r = m.recv().await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let txt = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(txt.contains("ssh_su_exec") && txt.contains("`su`"), "{txt}");
+
     // list_access shows handles only
     m.call(4, "list_access", serde_json::json!({})).await;
     let r = m.recv().await;

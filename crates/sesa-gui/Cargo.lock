@@ -3921,7 +3921,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-backend"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3936,7 +3936,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-client"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -3968,7 +3968,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-core"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -3991,7 +3991,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-gui"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "chrono",
  "secrecy",
@@ -4015,7 +4015,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-ipc"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-platform"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "libc",
  "windows-sys 0.101.0",
@@ -4045,7 +4045,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-pty"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "libc",
  "tokio",
@@ -4054,7 +4054,7 @@ dependencies = [
 
 [[package]]
 name = "sesa-render"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "libc",
  "rand",
@@ -4065,7 +4065,7 @@ dependencies = [
 
 [[package]]
 name = "sesad"
-version = "0.4.4"
+version = "0.4.5"
 dependencies = [
  "argon2",
  "async-trait",

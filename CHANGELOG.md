@@ -4,6 +4,12 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-28
+
+### Fixed
+
+- `ssh_exec` now also refuses a hand-built `su`/`sudo`/`doas` behind `script -c` (`-qec`, `--command`), `flock -c`, `chroot` and in a quoted command argument of any other program (`expect -c 'spawn su'`), and points to `ssh_su_exec`. An agent could pipe the su password from a vault item into `script -qec "su -c ..."` and so expose it on the remote terminal instead of letting `ssh_su_exec` type it into the su prompt. A test matrix now combines every known wrapper with `su`, `sudo` and `doas`, and an MCP test checks that the request is refused before any approval.
+
 ## [0.4.4] - 2026-12-28
 
 v0.4.1, v0.4.2 and v0.4.3 were tagged but never published; their changes are part of this release: see [0.4.3](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#043---2026-12-28) (new updater signing key, podman, Svelte, rustfmt, markdown and lint rules, release fixes), [0.4.2](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#042---2026-12-28) (Rust 1.101 and all dependencies, 10-digit TOTP, host dialog and approval dialog fixes) and [0.4.1](https://github.com/ddimension/sesa/blob/main/CHANGELOG.md#041---2026-12-28) (Windows remote hosts for `ssh_exec`, Vaultwarden 1.38, update notifications and signed updates, refresh token across restarts, SSO with two-factor, live updates retried).
