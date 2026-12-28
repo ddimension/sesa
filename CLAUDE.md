@@ -29,7 +29,7 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 - **Dependencies:** the latest version; an older one only with a comment that names the reason. A new crate needs a clear advantage over std or a crate already in the tree. Dependency tables stay sorted. The same goes for npm packages, container images and GitHub Actions.
 - **Formatting** follows `.rustfmt.toml` (`cargo fmt`; the GUI crate and the spike are their own workspaces, run it there too). Tests that read source text must not depend on line breaks.
 - **Markdown** follows `.markdownlint-cli2.jsonc` (`npx markdownlint-cli2`): write `\<host>` or a code span for placeholders, otherwise GitHub hides them, and `\|` for a pipe inside a table cell.
-- The workspace lint tables, `.clippy.toml` (reference: the rust-style kit, clippy `pedantic` + `cargo` + stricter picks) are introduced as their own package (lints per crate), not mixed into feature work. Until then new code is written so that it would pass them.
+- **Lints:** `[workspace.lints]` and `.clippy.toml` (clippy `pedantic` + `cargo` + stricter picks, [ADR 0044](docs/adr/0044-lint-rules.md)); `crates/sesa-gui/Cargo.toml` carries a copy of the tables, change both together. Check lint fixes for Linux and Windows (`scripts/check-windows.sh --clippy`, also with `--gui`). markdownlint is introduced as its own package.
 
 ## Way of working
 

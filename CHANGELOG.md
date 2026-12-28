@@ -8,6 +8,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - The GUI frontend no longer uses deprecated Svelte syntax (declaration tags, `class` attribute and attachments instead of `{@const}`, `class:` and `use:`); behavior is unchanged.
 - The Rust code is formatted with fixed rules (`.rustfmt.toml`); no change in behavior.
+- Stricter compiler and clippy lints for all crates ([ADR 0044](docs/adr/0044-lint-rules.md)); no change in behavior.
 
 ### Fixed
 
