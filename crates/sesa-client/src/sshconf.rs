@@ -5,8 +5,10 @@
 //! delimited by marker comments). The user's `~/.ssh/config` only gets one `Include` line as its
 //! first line (an `Include` inside a `Host` block would be conditional, so it must come first).
 
+use std::fmt::Write as _;
 use std::path::Path;
 
+/// Explains the managed file to whoever opens it.
 const HEADER: &str = "\
 # Managed by `sesa remote add|remove|upgrade` and `sesa hub attach|detach`. Do not edit the marked blocks by hand:
 # they are rewritten (and removed) by sesa. Everything outside the markers is kept.
@@ -30,13 +32,15 @@ pub struct Block {
 /// `ControlPersist` of the managed blocks: the master (and the forward) outlives the last terminal.
 pub const CONTROL_PERSIST: &str = "10m";
 
-/// Longest `ControlPath` the Unix socket address allows (sun_path is 108; ssh appends a suffix
+/// Longest `ControlPath` the Unix socket address allows (`sun_path` is 108; ssh appends a suffix
 /// while binding); `%C` expands to 40 hex characters.
 pub const MAX_CONTROL_DIR: usize = 50;
 
+/// Start marker of a remote's block.
 fn begin(host: &str) -> String {
     format!("# BEGIN sesa remote {host}")
 }
+/// End marker of a remote's block.
 fn end(host: &str) -> String {
     format!("# END sesa remote {host}")
 }
@@ -69,6 +73,7 @@ pub fn render_block(b: &Block) -> String {
 }
 
 /// Hosts that have a managed block in `content`.
+#[must_use]
 pub fn hosts(content: &str) -> Vec<String> {
     content
         .lines()
@@ -78,10 +83,12 @@ pub fn hosts(content: &str) -> Vec<String> {
 }
 
 /// Removes the block of `host`; returns the new text and whether a block was removed.
+#[must_use]
 pub fn remove(content: &str, host: &str) -> (String, bool) {
     remove_between(content, &begin(host), &end(host))
 }
 
+/// Drops the lines from marker `b` through marker `e`.
 fn remove_between(content: &str, b: &str, e: &str) -> (String, bool) {
     let mut out = String::new();
     let mut skipping = false;
@@ -105,6 +112,7 @@ fn remove_between(content: &str, b: &str, e: &str) -> (String, bool) {
 }
 
 /// Inserts or replaces the block of `b.host`. A new file gets the header comment.
+#[must_use]
 pub fn upsert(content: &str, b: &Block) -> String {
     let block = render_block(b);
     let (mut base, found) = remove(content, &b.host);
@@ -113,7 +121,7 @@ pub fn upsert(content: &str, b: &Block) -> String {
         // blocks are independent, so appending is equivalent for ssh.
     }
     if base.trim().is_empty() {
-        base = HEADER.to_owned();
+        HEADER.clone_into(&mut base);
     }
     if !base.ends_with('\n') {
         base.push('\n');
@@ -126,6 +134,7 @@ pub fn upsert(content: &str, b: &Block) -> String {
 }
 
 /// True when no block is left in `content` (the managed file can be deleted).
+#[must_use]
 pub fn is_empty(content: &str) -> bool {
     hosts(content).is_empty() && hub_names(content).is_empty()
 }
@@ -137,9 +146,11 @@ pub fn is_empty(content: &str) -> bool {
 /// to a local Unix socket (`ssh -L`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HubBlock {
+    /// Hub name.
     pub name: String,
     /// Host name or address as ssh connects to it (`HostName`).
     pub host: String,
+    /// Remote user.
     pub user: Option<String>,
     /// More `Key=Value` options from the allow-list of `sesa_core::hub::valid_ssh_option`.
     pub options: Vec<String>,
@@ -153,18 +164,22 @@ pub struct HubBlock {
 }
 
 /// The `Host` alias of a hub block (what `ssh` and the daemon connect to).
+#[must_use]
 pub fn hub_alias(name: &str) -> String {
     format!("sesa-hub-{name}")
 }
 
+/// Start marker of a hub block.
 fn hub_begin(name: &str) -> String {
     format!("# BEGIN sesa hub {name}")
 }
+/// End marker of a hub block.
 fn hub_end(name: &str) -> String {
     format!("# END sesa hub {name}")
 }
 
 /// Splits a destination `[user@]host`.
+#[must_use]
 pub fn split_destination(dest: &str) -> (Option<String>, String) {
     match dest.rsplit_once('@') {
         Some((u, h)) => (Some(u.to_owned()), h.to_owned()),
@@ -173,31 +188,34 @@ pub fn split_destination(dest: &str) -> (Option<String>, String) {
 }
 
 /// The text of one hub block, including the markers and a final newline.
+#[must_use]
 pub fn render_hub_block(b: &HubBlock) -> String {
     let mut t =
         format!("{}\nHost {}\n    HostName {}\n", hub_begin(&b.name), hub_alias(&b.name), b.host);
     if let Some(u) = &b.user {
-        t.push_str(&format!("    User {u}\n"));
+        let _ = writeln!(t, "    User {u}");
     }
     for o in &b.options {
         if let Some((k, v)) = o.split_once('=') {
-            t.push_str(&format!("    {k} {}\n", quote_arg(v)));
+            let _ = writeln!(t, "    {k} {}", quote_arg(v));
         }
     }
     if let Some(local) = &b.local_socket {
-        t.push_str(&format!(
+        let _ = write!(
+            t,
             "    # The hub's approver socket, reachable only through this forward (no TCP port).\n    LocalForward {} {}\n    StreamLocalBindUnlink yes\n    ExitOnForwardFailure yes\n",
             quote_arg(local),
             quote_arg(&b.remote_socket)
-        ));
+        );
     }
     t.push_str("    ServerAliveInterval 15\n    ServerAliveCountMax 3\n");
     if let Some(c) = &b.control_path {
-        t.push_str(&format!(
+        let _ = write!(
+            t,
             "    # Interactive `ssh {}` shares one connection (host key confirmation, tests). The daemon's link\n    # never uses it: it needs non-interactive authentication (key in an ssh-agent, no 2FA).\n    ControlMaster auto\n    ControlPath {}\n    ControlPersist {CONTROL_PERSIST}\n",
             hub_alias(&b.name),
             quote_arg(c)
-        ));
+        );
     }
     t.push_str(&hub_end(&b.name));
     t.push('\n');
@@ -205,6 +223,7 @@ pub fn render_hub_block(b: &HubBlock) -> String {
 }
 
 /// Names of the hubs that have a block in `content`.
+#[must_use]
 pub fn hub_names(content: &str) -> Vec<String> {
     content
         .lines()
@@ -214,19 +233,22 @@ pub fn hub_names(content: &str) -> Vec<String> {
 }
 
 /// Removes the block of hub `name`; returns the new text and whether a block was removed.
+#[must_use]
 pub fn remove_hub(content: &str, name: &str) -> (String, bool) {
     remove_between(content, &hub_begin(name), &hub_end(name))
 }
 
 /// Inserts or replaces the block of `b.name`. A new file gets the header comment.
+#[must_use]
 pub fn upsert_hub(content: &str, b: &HubBlock) -> String {
     let (base, _) = remove_hub(content, &b.name);
     append_block(base, &render_hub_block(b))
 }
 
+/// Appends a block, adding the header to an empty file.
 fn append_block(mut base: String, block: &str) -> String {
     if base.trim().is_empty() {
-        base = HEADER.to_owned();
+        HEADER.clone_into(&mut base);
     }
     if !base.ends_with('\n') {
         base.push('\n');
@@ -241,6 +263,7 @@ fn append_block(mut base: String, block: &str) -> String {
 /// The `Include` line for the managed file. `~/.ssh/config` uses the path relative to `~/.ssh`
 /// (`config.d/sesa`); any other configuration file (`--ssh-config`) gets the absolute path,
 /// because relative includes are always resolved against `~/.ssh`.
+#[must_use]
 pub fn include_line(managed: &Path, default_config: bool) -> String {
     if default_config {
         "Include config.d/sesa".to_owned()
@@ -249,12 +272,14 @@ pub fn include_line(managed: &Path, default_config: bool) -> String {
     }
 }
 
+/// Compares ignoring differences in whitespace.
 fn is_include_of(line: &str, include: &str) -> bool {
     let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     norm(line) == norm(include)
 }
 
 /// Makes `include` the first line of `content`. `None` when it already is.
+#[must_use]
 pub fn ensure_include(content: &str, include: &str) -> Option<String> {
     if content.lines().next().is_some_and(|l| is_include_of(l, include)) {
         return None;
@@ -270,6 +295,7 @@ pub fn ensure_include(content: &str, include: &str) -> Option<String> {
 }
 
 /// ssh pattern matching for `Host` lines: `*`, `?`, and `!` negation.
+#[must_use]
 pub fn host_matches(patterns: &[&str], host: &str) -> bool {
     fn glob(p: &[u8], s: &[u8]) -> bool {
         match (p.first(), s.first()) {
@@ -322,6 +348,7 @@ fn find_user_line(content: &str, host: &str, f: impl Fn(&str, &str) -> bool) -> 
 
 /// A `RemoteForward` line of the user's own configuration that already forwards the sesa daemon
 /// socket for `host`.
+#[must_use]
 pub fn find_user_forward(content: &str, host: &str) -> Option<String> {
     find_user_line(content, host, |k, rest| {
         let l = rest.to_ascii_lowercase();
@@ -331,6 +358,7 @@ pub fn find_user_forward(content: &str, host: &str) -> Option<String> {
 
 /// A `ControlMaster`/`ControlPath`/`ControlPersist` line of the user's own configuration for
 /// `host`: sesa then leaves multiplexing to the user and does not override it.
+#[must_use]
 pub fn find_user_control(content: &str, host: &str) -> Option<String> {
     find_user_line(content, host, |k, _| {
         matches!(k, "controlmaster" | "controlpath" | "controlpersist")

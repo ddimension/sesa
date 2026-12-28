@@ -11,13 +11,17 @@ use sesa_core::version::{is_newer, release_key};
 /// Manifest of the latest release, in the format of the Tauri updater.
 pub const LATEST_URL: &str =
     "https://github.com/ddimension/sesa/releases/latest/download/latest.json";
+/// File in the state directory holding [`State`].
 const STATE_FILE: &str = "update.json";
+/// Manifest size limit in bytes.
 const MAX_MANIFEST: usize = 256 * 1024;
 
 /// A release as announced by the manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Release {
+    /// Version as `x.y.z`.
     pub version: String,
+    /// Release notes, may be empty.
     #[serde(default)]
     pub notes: String,
 }
@@ -26,7 +30,9 @@ pub struct Release {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct State {
+    /// Newest version seen in the manifest.
     pub latest: Option<String>,
+    /// Release notes of that version.
     pub notes: String,
     /// Version the user was notified about, so each one is announced once.
     pub notified: Option<String>,
@@ -34,6 +40,7 @@ pub struct State {
 
 /// `[update] check`, read from the file each time so that an opt-out applies at once. A missing
 /// file means the default (on); a file that cannot be read means off.
+#[must_use]
 pub fn enabled(config_file: &Path) -> bool {
     match Config::load(config_file) {
         Ok(c) => c.update.check,
@@ -42,6 +49,8 @@ pub fn enabled(config_file: &Path) -> bool {
     }
 }
 
+/// The default state if the file is missing or unreadable.
+#[must_use]
 pub fn load_state(state_dir: &Path) -> State {
     std::fs::read(state_dir.join(STATE_FILE))
         .ok()
@@ -49,12 +58,16 @@ pub fn load_state(state_dir: &Path) -> State {
         .unwrap_or_default()
 }
 
+/// # Errors
+///
+/// Fails if the file cannot be written.
 pub fn save_state(state_dir: &Path, state: &State) -> std::io::Result<()> {
     let data = serde_json::to_vec(state)?;
     crate::fsutil::write_private(&state_dir.join(STATE_FILE), &data)
 }
 
 /// The known release that is newer than `current`, unless the check is switched off.
+#[must_use]
 pub fn available(config_file: &Path, state_dir: &Path, current: &str) -> Option<Release> {
     if !enabled(config_file) {
         return None;
@@ -65,6 +78,10 @@ pub fn available(config_file: &Path, state_dir: &Path, current: &str) -> Option<
 }
 
 /// Parses the manifest; the version must be `x.y.z` (it becomes part of the release link).
+///
+/// # Errors
+///
+/// Returns a message for invalid JSON or a version that is not `x.y.z`.
 pub fn parse_latest(body: &[u8]) -> Result<Release, String> {
     let r: Release = serde_json::from_slice(body).map_err(|e| format!("bad manifest: {e}"))?;
     if release_key(&r.version).is_none() {
@@ -74,6 +91,10 @@ pub fn parse_latest(body: &[u8]) -> Result<Release, String> {
 }
 
 /// One GET of [`LATEST_URL`], without any identification beyond the program name.
+///
+/// # Errors
+///
+/// Returns a message for a failed request, an oversized or an invalid manifest.
 pub async fn fetch_latest() -> Result<Release, String> {
     let err = |e: reqwest::Error| e.to_string();
     let tls = sesa_core::tls::http_client_config().map_err(|e| e.to_string())?;

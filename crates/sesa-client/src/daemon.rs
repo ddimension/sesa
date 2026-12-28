@@ -49,6 +49,7 @@ pub async fn reachable(socket: &Path) -> bool {
 }
 
 /// `sesad` binary: `override_path`, else next to `current_exe`, else in `path`.
+#[must_use]
 pub fn find_sesad(
     override_path: Option<&str>,
     current_exe: Option<PathBuf>,
@@ -69,6 +70,10 @@ pub fn find_sesad(
 }
 
 /// Moves `log` to `log.1` (replacing an older one) if it is larger than `max` bytes.
+///
+/// # Errors
+///
+/// Fails if the rename fails.
 pub fn rotate_log(log: &Path, max: u64) -> std::io::Result<bool> {
     match std::fs::metadata(log) {
         Ok(m) if m.len() > max => {
@@ -82,16 +87,25 @@ pub fn rotate_log(log: &Path, max: u64) -> std::io::Result<bool> {
 }
 
 /// Path of the daemon log.
+#[must_use]
 pub fn log_path(state_dir: &Path) -> PathBuf {
     state_dir.join("sesad.log")
 }
 
 /// Starts the daemon if autostart is enabled and none is running.
+///
+/// # Errors
+///
+/// Fails if the daemon cannot be started in time.
 pub async fn ensure_running(r: &Resolved) -> Result<Autostart> {
     ensure_running_with(r, std::env::var(ENV_SESAD_BIN).ok().as_deref()).await
 }
 
 /// [`ensure_running`] with an explicit `sesad` binary (`None`: next to the executable / `PATH`).
+///
+/// # Errors
+///
+/// Fails if the daemon cannot be started in time.
 pub async fn ensure_running_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
     if !r.autostart {
         return Ok(Autostart::Disabled);
@@ -104,11 +118,19 @@ pub async fn ensure_running_with(r: &Resolved, sesad_bin: Option<&str>) -> Resul
 
 /// Starts the daemon unless one answers (ignores the autostart switches; for `sesa daemon
 /// start|restart`).
+///
+/// # Errors
+///
+/// Fails if the daemon cannot be started in time.
 pub async fn start(r: &Resolved) -> Result<Autostart> {
     start_with(r, std::env::var(ENV_SESAD_BIN).ok().as_deref()).await
 }
 
 /// [`start`] with an explicit `sesad` binary.
+///
+/// # Errors
+///
+/// Fails if the daemon cannot be started in time.
 pub async fn start_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
     if reachable(&r.socket).await {
         return Ok(Autostart::AlreadyRunning);
@@ -116,6 +138,7 @@ pub async fn start_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autosta
     start_locked(r, sesad_bin).await
 }
 
+/// Spawns under a file lock so concurrent clients start only one daemon.
 async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
     // A Windows socket may be given as a pipe name, which has no usable parent directory.
     let dir = if cfg!(windows) && r.socket.starts_with(r"\\.\pipe") {
@@ -145,6 +168,7 @@ fn private_options() -> OpenOptions {
     o
 }
 
+/// Polls instead of blocking so the async runtime stays free.
 async fn acquire_lock(path: &Path) -> Result<sys::FileLock> {
     if let Some(dir) = path.parent() {
         sesa_platform::fs::create_private_dir_all(dir)?;
@@ -186,7 +210,7 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
         .arg("--config")
         .arg(&r.config_file);
     // `[relay]` in the config: this host forwards to the laptop daemon (ADR 0016).
-    if r.config.as_ref().is_some_and(|c| c.is_relay()) {
+    if r.config.as_ref().is_some_and(sesa_core::config::Config::is_relay) {
         cmd.arg("--relay");
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::from(out)).stderr(Stdio::from(err));

@@ -7,6 +7,7 @@ use sesa_core::config::{Config, Dirs};
 
 use crate::error::{Error, Result};
 
+/// Overrides the daemon socket path.
 pub const ENV_SOCKET: &str = "SESA_SOCKET";
 /// Overrides the state directory (where `approver.key` lives).
 pub const ENV_STATE_DIR: &str = "SESA_STATE_DIR";
@@ -14,8 +15,11 @@ pub const ENV_STATE_DIR: &str = "SESA_STATE_DIR";
 /// Resolved locations.
 #[derive(Debug, Clone)]
 pub struct Resolved {
+    /// `config.toml` in use.
     pub config_file: PathBuf,
+    /// Daemon socket.
     pub socket: PathBuf,
+    /// Directory with `approver.key`.
     pub state_dir: PathBuf,
     /// Parsed configuration if the file exists and is valid.
     pub config: Option<Config>,
@@ -25,6 +29,10 @@ pub struct Resolved {
 
 /// Precedence for the socket: explicit argument, `SESA_SOCKET`, `[paths].socket`, XDG default.
 /// State dir: `SESA_STATE_DIR`, `[paths].state_dir`, XDG default.
+///
+/// # Errors
+///
+/// Fails if the default directories cannot be determined.
 pub fn resolve(
     socket: Option<PathBuf>,
     config: Option<PathBuf>,
@@ -50,6 +58,10 @@ pub fn resolve(
 }
 
 /// Reads `state_dir/approver.key` (refuses files accessible by group/others).
+///
+/// # Errors
+///
+/// Fails if the key is missing, unreadable or accessible by group or others.
 pub fn read_approver_secret(state_dir: &Path) -> Result<SecretString> {
     let path = state_dir.join("approver.key");
     #[cfg(unix)]

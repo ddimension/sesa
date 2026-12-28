@@ -7,38 +7,45 @@
 //!   Verified against the Vaultwarden 1.37.5 source (`src/api/identity.rs`, route
 //!   `/sso/prevalidate`, mounted under `/identity`).
 
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use serde::Serialize;
 
+/// Result of probing a server URL.
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 pub struct Probe {
+    /// Probed base URL.
     pub url: String,
+    /// The server answered over HTTP(S).
     pub reachable: bool,
+    /// `/api/alive` succeeded.
     pub alive: bool,
+    /// Server version, if reported.
     pub version: Option<String>,
+    /// Server software name, if reported.
     pub server_name: Option<String>,
     /// `None` if it could not be determined.
     pub sso: Option<bool>,
+    /// Root cause of a failed probe.
     pub error: Option<String>,
 }
 
 impl Probe {
+    /// One-line human-readable summary.
+    #[must_use]
     pub fn describe(&self) -> String {
         let mut s = format!("{}: ", self.url);
         if !self.reachable {
-            s.push_str(&format!(
-                "NOT reachable ({})",
-                self.error.as_deref().unwrap_or("no answer")
-            ));
+            let _ = write!(s, "NOT reachable ({})", self.error.as_deref().unwrap_or("no answer"));
             return s;
         }
         s.push_str("reachable");
         if let Some(n) = &self.server_name {
-            s.push_str(&format!(", server {n}"));
+            let _ = write!(s, ", server {n}");
         }
         if let Some(v) = &self.version {
-            s.push_str(&format!(" {v}"));
+            let _ = write!(s, " {v}");
         }
         s.push_str(if self.alive { ", alive" } else { ", /api/alive failed" });
         s.push_str(match self.sso {
@@ -51,6 +58,7 @@ impl Probe {
 }
 
 /// Normalizes a user-entered URL: adds `https://`, strips trailing slashes.
+#[must_use]
 pub fn normalize_url(input: &str) -> String {
     let t = input.trim().trim_end_matches('/');
     if t.contains("://") { t.to_owned() } else { format!("https://{t}") }
@@ -118,6 +126,7 @@ pub async fn probe(url: &str) -> Probe {
     p
 }
 
+/// The innermost cause; reqwest's own message hides it.
 fn root_cause(e: &reqwest::Error) -> String {
     use std::error::Error;
     let mut s = e.to_string();
@@ -130,6 +139,7 @@ fn root_cause(e: &reqwest::Error) -> String {
 }
 
 /// Suggests an instance id from a URL (first label, skipping generic ones like `vault`).
+#[must_use]
 pub fn suggest_id(url: &str) -> String {
     let host = url.split("://").last().unwrap_or(url).split(['/', ':']).next().unwrap_or("");
     let generic = ["vault", "vaultwarden", "bitwarden", "bw", "vw", "pw", "passwords", "www"];

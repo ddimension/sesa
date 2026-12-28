@@ -30,6 +30,7 @@ pub const NESTED_MSG: &str =
 /// Default cap per captured stream.
 pub const DEFAULT_MAX_OUTPUT: usize = 32 * 1024;
 
+/// Command of a run.
 #[derive(Debug, Clone)]
 pub enum ExecCommand {
     /// Program and arguments, executed directly.
@@ -40,6 +41,7 @@ pub enum ExecCommand {
 
 impl ExecCommand {
     /// The command line as sent to the daemon (argv is shell-quoted and joined).
+    #[must_use]
     pub fn display(&self) -> String {
         match self {
             Self::Argv(a) => shell_join(a),
@@ -49,6 +51,7 @@ impl ExecCommand {
 }
 
 /// Quotes one word for a POSIX shell.
+#[must_use]
 pub fn shell_quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c)) {
         return s.to_owned();
@@ -56,6 +59,8 @@ pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Shell-quotes and joins the words.
+#[must_use]
 pub fn shell_join(argv: &[String]) -> String {
     argv.iter().map(|a| shell_quote(a)).collect::<Vec<_>>().join(" ")
 }
@@ -75,19 +80,26 @@ pub enum Extract {
 /// streamed; the value is stored through the daemon and masked from all output.
 #[derive(Debug, Clone)]
 pub struct CaptureSpec {
+    /// Where the value is stored.
     pub target: SecretTarget,
+    /// Which part of stdout is the value.
     pub extract: Extract,
+    /// Shown to the user.
     pub purpose: String,
 }
 
 /// A stored captured secret (ids only).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedSecret {
+    /// Id of the new secret.
     pub secret_id: SecretId,
     /// `None` when `[inbox] auto_grant = "off"` (ADR 0032).
     pub grant_id: Option<GrantId>,
+    /// Inbox state.
     pub status: SecretStatus,
+    /// Selector to request it with.
     pub selector: String,
+    /// Name of the vault item.
     pub item_name: String,
 }
 
@@ -96,6 +108,7 @@ pub const MAX_CAPTURE_STDOUT: usize = 64 * 1024;
 
 /// Extracts the value; `None` = failure (no match, empty, not UTF-8, too short to mask).
 /// Never includes the value in an error.
+#[must_use]
 pub fn extract_value(how: &Extract, stdout: &[u8]) -> Option<String> {
     let text = std::str::from_utf8(stdout).ok()?;
     let v = match how {
@@ -110,6 +123,8 @@ pub fn extract_value(how: &Extract, stdout: &[u8]) -> Option<String> {
     (v.len() >= crate::masker::MIN_LEN).then_some(v)
 }
 
+/// A run with injected secrets.
+#[expect(clippy::struct_excessive_bools, reason = "independent request options")]
 #[derive(Debug, Clone)]
 pub struct ExecSpec {
     /// `None` with a `grant` handle or for an item-less request.
@@ -120,8 +135,11 @@ pub struct ExecSpec {
     pub grant: Option<GrantId>,
     /// Item-less requests: what the item is about (shown to the approver).
     pub hint: Option<String>,
+    /// Why the access is needed; shown to the approver.
     pub reason: String,
+    /// What to run.
     pub command: ExecCommand,
+    /// Working directory of the child.
     pub cwd: Option<PathBuf>,
     /// Remove `SESA_TOKEN` / `SESA_TOKEN_FILE` / `SESA_AGENT` from the child environment.
     pub env_clear_tokens: bool,
@@ -169,7 +187,9 @@ pub struct ExecSpec {
 }
 
 impl ExecSpec {
-    pub fn new(item: String, mapping: String, reason: String, command: ExecCommand) -> Self {
+    /// Masked, waiting run of one item with default limits.
+    #[must_use]
+    pub const fn new(item: String, mapping: String, reason: String, command: ExecCommand) -> Self {
         Self {
             item: Some(item),
             mapping,
@@ -199,6 +219,7 @@ impl ExecSpec {
     }
 
     /// Several parts in one request (each: item + mapping, grant, or item-less targets).
+    #[must_use]
     pub fn multi(parts: Vec<AccessPart>, reason: String, command: ExecCommand) -> Self {
         let mut s = Self::new(String::new(), String::new(), reason, command);
         s.item = None;
@@ -215,6 +236,7 @@ impl ExecSpec {
 
     /// Capture-only run: no secret is injected; the command's output is stored as new secrets
     /// (add them to `capture_secrets`). Needs a human approval of the command.
+    #[must_use]
     pub fn capture_only(reason: String, command: ExecCommand) -> Self {
         let mut s = Self::new(String::new(), String::new(), reason, command);
         s.item = None;
@@ -223,6 +245,7 @@ impl ExecSpec {
 
     /// True for a [`ExecSpec::capture_only`] request: captures but no item, grant, parts,
     /// targets or rendered files.
+    #[must_use]
     pub fn is_capture_only(&self) -> bool {
         self.item.is_none()
             && self.grant.is_none()
@@ -234,6 +257,7 @@ impl ExecSpec {
     }
 
     /// Uses an existing grant handle.
+    #[must_use]
     pub fn for_grant(grant: GrantId, reason: String, command: ExecCommand) -> Self {
         let mut s = Self::new(String::new(), String::new(), reason, command);
         s.item = None;
@@ -243,6 +267,7 @@ impl ExecSpec {
 
     /// Item-less request: `targets` like `DB_USER,DB_PASS=password`; the approver picks the
     /// item.
+    #[must_use]
     pub fn itemless(
         targets: String,
         hint: Option<String>,
@@ -256,6 +281,7 @@ impl ExecSpec {
     }
 }
 
+/// Result of an executed command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecOutcome {
     /// The (first) grant that served the request.
@@ -274,10 +300,13 @@ pub struct ExecOutcome {
     pub unmasked_exit_code: i32,
     /// Masked output (capture mode and [`OutputMode::Masked`] only; otherwise empty).
     pub stdout: String,
+    /// Masked, like `stdout`.
     pub stderr: String,
     /// Output was cut at `max_output`.
     pub truncated: bool,
+    /// Killed because the timeout expired.
     pub timed_out: bool,
+    /// Output handling of the grant.
     pub output_mode: OutputMode,
     /// Values shorter than the masker minimum, which are not masked.
     pub unmasked_short: usize,
@@ -289,29 +318,46 @@ pub struct ExecOutcome {
     pub su_staged: bool,
 }
 
+/// Outcome of [`run_with_secrets`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExecResult {
+    /// The command ran.
     Ran(Box<ExecOutcome>),
+    /// Not decided yet (`wait` off).
     Pending {
+        /// Request to wait on.
         request_id: RequestId,
     },
+    /// Refused.
     Denied {
+        /// Why it was refused.
         reason: String,
     },
     /// The grant handle cannot be used (`unknown_grant`, `revoked`, `expired`, `consumed`):
     /// request access again.
     GrantRejected {
+        /// Why the handle is unusable.
         code: sesa_core::policy::GrantRejection,
+        /// Human-readable reason.
         reason: String,
     },
 }
 
+/// Failure of a run.
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
+    /// Daemon connection or request failed.
     #[error(transparent)]
     Client(#[from] crate::Error),
+    /// The command could not be started.
     #[error("cannot run `{program}`: {source}")]
-    Spawn { program: String, source: std::io::Error },
+    Spawn {
+        /// Program that failed to start.
+        program: String,
+        /// Why the spawn failed.
+        source: std::io::Error,
+    },
+    /// Local I/O failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     /// Invalid combination or refused command line (exit code 2 in the CLI); never contains
@@ -323,10 +369,13 @@ pub enum ExecError {
 impl ExecError {
     /// Shell-style exit code for spawn failures (127 not found, 126 otherwise).
     /// True for errors caused by the request itself (shown as usage errors, exit code 2).
-    pub fn is_usage(&self) -> bool {
+    #[must_use]
+    pub const fn is_usage(&self) -> bool {
         matches!(self, Self::Usage(_))
     }
 
+    /// `None` for other errors.
+    #[must_use]
     pub fn spawn_exit_code(&self) -> Option<u8> {
         match self {
             Self::Spawn { source, .. } => {
@@ -339,6 +388,7 @@ impl ExecError {
 
 /// True when `argv`/`shell` runs `sshpass` with `-p` (the password would show up in the process
 /// list). Looks at every word, including words of `sh -c '...'` strings.
+#[must_use]
 pub fn sshpass_password_argument(command: &ExecCommand) -> bool {
     fn words_of(s: &str) -> Vec<String> {
         s.split(|c: char| c.is_whitespace() || ";|&()".contains(c))
@@ -437,6 +487,14 @@ fn preflight(spec: &ExecSpec) -> Result<(), ExecError> {
 
 /// Requests access (waiting for approval if `spec.wait`), runs the command with the values in
 /// its environment and returns the outcome limited to what the grant's output mode allows.
+///
+/// # Errors
+///
+/// Fails if the request is invalid, refused or expired, the daemon call fails or the command cannot be started.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 pub async fn run_with_secrets(
     client: &Client,
     mut spec: ExecSpec,
@@ -958,6 +1016,7 @@ fn substitute_command(
     }
 }
 
+/// The process to spawn and the program name for error messages.
 fn make_command(spec: &ExecSpec) -> Result<(tokio::process::Command, String), ExecError> {
     let (mut cmd, name) = match &spec.command {
         ExecCommand::Argv(a) => {
@@ -1002,6 +1061,7 @@ pub(crate) fn apply_spawn_env(cmd: &mut tokio::process::Command, spec: &ExecSpec
     }
 }
 
+/// Runs the command with `inj` and collects or streams its output.
 async fn execute(
     spec: &ExecSpec,
     grant_id: GrantId,
@@ -1074,8 +1134,7 @@ async fn execute(
             bufs.push(Vec::new());
         }
     }
-    let text =
-        |i: usize| bufs.get(i).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let text = |i: usize| bufs.get(i).map_or_default(|b| String::from_utf8_lossy(b).into_owned());
     let raw = exit_code(status);
     let exit_code = if mode == OutputMode::None { i32::from(raw != 0) } else { raw };
     Ok(ExecOutcome {
@@ -1100,6 +1159,7 @@ async fn execute(
 /// `ssh_su_exec` (ADR 0038, S1): ssh with a remote pty; the su password prompt is answered from
 /// the vault once ([`crate::su`]), everything else is output like in [`execute`] (stdout and
 /// stderr of the remote command arrive merged on stdout; ssh's own messages on stderr).
+#[expect(clippy::similar_names, reason = "names follow the domain terms")]
 async fn execute_su(
     spec: &ExecSpec,
     grant_id: GrantId,
@@ -1170,8 +1230,7 @@ async fn execute_su(
     if let Some(f) = driven.failure {
         return Err(ExecError::Usage(f.message(&su.user)));
     }
-    let text =
-        |i: usize| bufs.get(i).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+    let text = |i: usize| bufs.get(i).map_or_default(|b| String::from_utf8_lossy(b).into_owned());
     let raw = exit_code(status);
     Ok(ExecOutcome {
         grant_id,
@@ -1195,6 +1254,10 @@ async fn execute_su(
 /// Runs the command with raw (unmasked, in-memory) output, stores the captured secrets and only
 /// then masks the output with the granted AND the captured values. Nothing is stored when the
 /// command fails or an extraction fails.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 async fn execute_capturing(
     client: &Client,
     spec: &ExecSpec,
@@ -1260,16 +1323,15 @@ async fn execute_capturing(
         capture_error = Some("the command output is too large; nothing was stored".into());
     } else {
         for (i, c) in spec.capture_secrets.iter().enumerate() {
-            match extract_value(&c.extract, &out_raw) {
-                Some(v) => captured_values.push(v),
-                None => {
-                    capture_error = Some(format!(
-                        "could not extract the value for capture #{} (no match, empty, or shorter than {} bytes); nothing was stored",
-                        i + 1,
-                        crate::masker::MIN_LEN
-                    ));
-                    break;
-                }
+            if let Some(v) = extract_value(&c.extract, &out_raw) {
+                captured_values.push(v);
+            } else {
+                capture_error = Some(format!(
+                    "could not extract the value for capture #{} (no match, empty, or shorter than {} bytes); nothing was stored",
+                    i + 1,
+                    crate::masker::MIN_LEN
+                ));
+                break;
             }
         }
     }
@@ -1400,10 +1462,10 @@ async fn execute_pty(
         },
         &mut sigs.s,
         move |chunk, out| {
-            m1.lock().unwrap_or_else(|e| e.into_inner()).feed_into(chunk, out);
+            m1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).feed_into(chunk, out);
         },
         move |out| {
-            m2.lock().unwrap_or_else(|e| e.into_inner()).finish_into(out);
+            m2.lock().unwrap_or_else(std::sync::PoisonError::into_inner).finish_into(out);
         },
     )
     .await
@@ -1434,6 +1496,7 @@ async fn execute_pty(
 }
 
 /// Descriptors the command must inherit (Unix memfds; Windows delivers real files).
+#[cfg_attr(windows, expect(clippy::missing_const_for_fn, reason = "not const on Unix"))]
 fn inherit_fds(inj: &Injection) -> Vec<sesa_pty::RawFd> {
     #[cfg(unix)]
     {
@@ -1446,14 +1509,20 @@ fn inherit_fds(inj: &Injection) -> Vec<sesa_pty::RawFd> {
     }
 }
 
+/// Destination of one output stream.
 enum Sink {
+    /// Keep for the result.
     Capture,
+    /// Forward to stdout.
     Stdout,
+    /// Forward to stderr.
     Stderr,
+    /// Drain without showing.
     Discard,
 }
 
-fn sink(spec: &ExecSpec, show: bool, stderr: bool) -> Sink {
+/// `show` is false when the output mode hides output.
+const fn sink(spec: &ExecSpec, show: bool, stderr: bool) -> Sink {
     match (spec.capture, show, stderr) {
         (_, false, _) => Sink::Discard,
         (true, true, _) => Sink::Capture,
@@ -1464,6 +1533,8 @@ fn sink(spec: &ExecSpec, show: bool, stderr: bool) -> Sink {
 
 /// Windows: the low byte of the exit code, never turning a failure into success; a Ctrl+C exit
 /// is 130 as on Unix.
+#[expect(clippy::cast_possible_wrap, reason = "the NTSTATUS bit pattern, as std reports it")]
+#[expect(clippy::verbose_bit_mask, reason = "the mask names the low byte that is kept")]
 #[cfg(windows)]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     const STATUS_CONTROL_C_EXIT: i32 = 0xC000_013Au32 as i32;
@@ -1476,6 +1547,7 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
     }
 }
 
+/// Exit code like a shell: `128+n` after a signal.
 #[cfg(unix)]
 fn exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -1491,7 +1563,9 @@ fn exit_code(status: std::process::ExitStatus) -> i32 {
 /// signal stops the command's whole process group, sesa removes its files and then ends itself
 /// with the signal ([`Signals::finish`]) instead of dying in the middle of the run.
 pub(crate) struct Signals {
+    /// Installed signal handlers.
     s: sesa_pty::PtySignals,
+    /// Signals go to the command's process group.
     group: bool,
     /// First signal that was handled for this run.
     fired: Option<i32>,
@@ -1520,6 +1594,7 @@ pub fn raise_pending_signal() {
 }
 
 impl Signals {
+    /// Installs the handlers; `group` also watches for a signal after the run.
     pub(crate) fn install(group: bool) -> std::io::Result<Self> {
         let s = sesa_pty::PtySignals::install()?;
         ACTIVE_RUNS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1637,7 +1712,7 @@ fn watch_after_run() {
 }
 
 /// Outcome of a run that was interrupted by a signal before the command was spawned.
-fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOutcome {
+const fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOutcome {
     ExecOutcome {
         grant_id,
         grants: Vec::new(),
@@ -1657,6 +1732,7 @@ fn interrupted_outcome(grant_id: GrantId, mode: OutputMode, sig: i32) -> ExecOut
     }
 }
 
+/// Waits for the child, forwarding signals and enforcing the timeout.
 async fn wait_child(
     child: &mut tokio::process::Child,
     pid: Option<u32>,
@@ -1766,12 +1842,17 @@ async fn pump<R: AsyncRead + Unpin>(
     pump_with(r, sink, &mut m, cap).await
 }
 
+/// Open writer of a [`Sink`].
 enum Dest {
+    /// Collect in memory.
     Capture,
+    /// sesa's stdout.
     Stdout(tokio::io::Stdout),
+    /// sesa's stderr.
     Stderr(tokio::io::Stderr),
 }
 
+/// Masks and forwards one stream; returns captured bytes and whether they were cut.
 async fn pump_with<R: AsyncRead + Unpin>(
     mut r: R,
     sink: Sink,
@@ -1817,6 +1898,7 @@ async fn pump_with<R: AsyncRead + Unpin>(
     Ok((kept, truncated))
 }
 
+/// Writes or keeps masked bytes, up to `cap`.
 async fn emit(
     dest: &mut Dest,
     out: &[u8],
@@ -1898,6 +1980,7 @@ mod pump_tests {
     }
 
     /// `cargo test -p sesa-client --release --lib pump_throughput -- --ignored --nocapture`
+    #[expect(clippy::cast_precision_loss, reason = "throughput figure for humans")]
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "benchmark"]
     async fn pump_throughput() {
@@ -1922,6 +2005,10 @@ mod pump_tests {
 /// Refuses to run inside another `sesa run` / `sesa mcp`: `SESA_RUN_DEPTH` is set, or an
 /// ancestor process is a `sesa run` / `sesa mcp`. Several secrets belong into ONE `sesa run`
 /// (`--grant` / `--item` repeated).
+///
+/// # Errors
+///
+/// Fails with [`NESTED_MSG`] when already inside a run.
 pub fn check_not_nested() -> Result<(), String> {
     if std::env::var_os(ENV_RUN_DEPTH).is_some_and(|v| !v.is_empty()) {
         return Err(NESTED_MSG.to_owned());
@@ -1932,6 +2019,7 @@ pub fn check_not_nested() -> Result<(), String> {
     Ok(())
 }
 
+/// Walks up the parent processes looking for a `sesa run` or `sesa mcp`.
 #[cfg(unix)]
 fn ancestor_is_sesa_run_or_mcp() -> bool {
     let mut pid = std::os::unix::process::parent_id();
@@ -1957,6 +2045,7 @@ fn ancestor_is_sesa_run_or_mcp() -> bool {
         .any(|p| p.exe.as_deref().is_some_and(is_sesa_binary) && runs_commands(&p.cmdline))
 }
 
+/// Whether the executable is `sesa.exe`.
 #[cfg(windows)]
 fn is_sesa_binary(exe: &std::path::Path) -> bool {
     exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("sesa.exe"))
@@ -1968,6 +2057,7 @@ fn runs_commands(cmdline: &[String]) -> bool {
     cmdline.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| a == "run" || a == "mcp")
 }
 
+/// Parent pid from `/proc/<pid>/stat`.
 #[cfg(unix)]
 fn parent_pid(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -1976,6 +2066,7 @@ fn parent_pid(pid: u32) -> Option<u32> {
     rest.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// Whether the process is a `sesa run` or `sesa mcp`.
 #[cfg(unix)]
 fn is_sesa_run_or_mcp(pid: u32) -> bool {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
@@ -2047,6 +2138,7 @@ mod job_tests {
         spec
     }
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     async fn run(spec: ExecSpec) -> ExecOutcome {
         let inj = Injection::prepare(&spec, Vec::new(), &[]).unwrap();
         let mut sigs = Signals::install(true).unwrap();
@@ -2120,6 +2212,7 @@ mod signal_tests {
 
     /// A signal that arrives after the handlers exist but before the command is spawned is
     /// reported by `pending` (and consumed), so the run can stop instead of spawning.
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn signal_before_spawn_is_pending() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2143,6 +2236,7 @@ mod signal_tests {
     }
 
     /// `group` runs stop the whole process group of the command on a signal.
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn group_run_kills_the_process_group() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2176,7 +2270,7 @@ mod signal_tests {
             sshpass_id: None,
             sshpass: None,
             copy: None,
-            shell: Default::default(),
+            shell: crate::ssh_exec::RemoteShell::default(),
             su: Some(crate::ssh_exec::SuPlan {
                 user: "root".into(),
                 marker: "SESA-SU-READY-t".into(),
@@ -2191,6 +2285,7 @@ mod signal_tests {
 
     /// `ssh_su_exec` runs ssh in its own process group, which a terminal's Ctrl-C does not
     /// reach: the signals are forwarded to that group (also without `group`/capture mode).
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn su_runs_forward_sigint_to_their_process_group() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2248,6 +2343,7 @@ mod signal_tests {
 
     /// A signal between the exit of the command and the end of the run is not swallowed:
     /// `finish` polls first and records it for the top level.
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn finish_polls_and_records_the_signal() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2265,6 +2361,7 @@ mod signal_tests {
     }
 
     /// An early return that never calls `finish` still records a queued signal (Drop).
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn drop_records_a_queued_signal() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2279,6 +2376,7 @@ mod signal_tests {
     }
 
     /// With two concurrent runs the first one to finish does not end the process.
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn only_the_last_run_raises() {
         let _g = SIGNAL_TESTS.lock().await;
@@ -2297,7 +2395,7 @@ mod signal_tests {
         PENDING_SIGNAL.store(0, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// An inherited SIG_IGN is neither overridden by the handlers nor turned into a kill. Runs in
+    /// An inherited `SIG_IGN` is neither overridden by the handlers nor turned into a kill. Runs in
     /// a child process (the disposition is process-wide and tokio installs its handler once).
     #[test]
     fn ignored_signals_stay_ignored() {
@@ -2310,6 +2408,7 @@ mod signal_tests {
         assert!(st.success(), "child: {st}");
     }
 
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     #[tokio::test]
     async fn ignored_child() {
         if std::env::var_os("SESA_TEST_SIGHUP_IGNORED").is_none() {

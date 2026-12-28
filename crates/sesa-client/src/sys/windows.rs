@@ -30,8 +30,10 @@ use windows_sys::Win32::System::Threading::{
     ResumeThread, THREAD_SUSPEND_RESUME, TerminateProcess, WaitForSingleObject,
 };
 
+/// Unix number of `SIGKILL`, used by callers on both platforms.
 const SIGKILL: i32 = 9;
 
+/// Turns a `BOOL` result into the last OS error.
 fn check(ok: i32) -> io::Result<()> {
     if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
@@ -49,6 +51,7 @@ fn owned(h: HANDLE) -> io::Result<OwnedHandle> {
 /// Jobs of the running commands by the pid of their first process.
 static JOBS: Mutex<Vec<(u32, OwnedHandle)>> = Mutex::new(Vec::new());
 
+/// The locked job list; a poisoned lock is still usable.
 fn jobs() -> MutexGuard<'static, Vec<(u32, OwnedHandle)>> {
     JOBS.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -64,6 +67,8 @@ impl Drop for Group {
     }
 }
 
+/// A job that kills its processes when its handle is closed.
+#[expect(clippy::cast_possible_truncation, reason = "a struct size fits u32")]
 fn new_job() -> io::Result<OwnedHandle> {
     // SAFETY: no name, default security.
     let job = owned(unsafe { CreateJobObjectW(null(), null()) })?;
@@ -82,6 +87,8 @@ fn new_job() -> io::Result<OwnedHandle> {
 }
 
 /// Resumes the (only) thread of a process that was created suspended.
+#[expect(clippy::cast_possible_truncation, reason = "a struct size fits u32")]
+#[expect(clippy::borrow_as_ptr, reason = "the reference is valid for the whole call")]
 fn resume(pid: u32) -> io::Result<()> {
     // SAFETY: plain call.
     let snapshot = owned(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) })?;
@@ -148,6 +155,10 @@ fn clear_std_inherit() {
 /// Spawns `cmd` suspended, puts it into its own job and resumes it, so that no grandchild can
 /// escape. With `new_group` it also gets its own console process group (our Ctrl+C does not
 /// reach it).
+///
+/// # Errors
+///
+/// Fails if the job or process cannot be set up; the child is killed then.
 pub fn spawn(
     cmd: &mut tokio::process::Command,
     new_group: bool,
@@ -179,6 +190,7 @@ pub fn spawn(
     Ok((child, Group(pid)))
 }
 
+/// `128 + sig`, as a Unix shell reports it.
 fn exit_code_for(sig: i32) -> u32 {
     128 + u32::try_from(sig).unwrap_or(0)
 }
@@ -195,6 +207,10 @@ fn terminate_job(pid: u32, sig: i32) -> io::Result<bool> {
 }
 
 /// Ends process `pid` (the whole job if it is a command of ours); Windows has no signals.
+///
+/// # Errors
+///
+/// Fails for pid 0 or if the process cannot be terminated.
 pub fn signal_process(pid: u32, sig: i32) -> io::Result<()> {
     if pid == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to signal pid 0"));
@@ -209,6 +225,10 @@ pub fn signal_process(pid: u32, sig: i32) -> io::Result<()> {
 }
 
 /// Ends every process of the job of the command `pgid` (see [`spawn`]).
+///
+/// # Errors
+///
+/// Fails if there is no job for the process or it cannot be terminated.
 pub fn signal_group(pgid: u32, sig: i32) -> io::Result<()> {
     if terminate_job(pgid, sig)? {
         Ok(())
@@ -226,9 +246,14 @@ pub fn raise_default(sig: i32) {
 }
 
 /// Advisory exclusive lock (`LockFileEx`) on a file; released when dropped.
+#[derive(Debug)]
 pub struct FileLock(#[allow(dead_code)] std::fs::File);
 
 /// Tries to take an exclusive lock on `file` without blocking. `Ok(None)` if held elsewhere.
+///
+/// # Errors
+///
+/// Fails if locking fails for another reason than a held lock.
 pub fn try_lock_exclusive(file: std::fs::File) -> io::Result<Option<FileLock>> {
     match file.try_lock() {
         Ok(()) => Ok(Some(FileLock(file))),
@@ -245,6 +270,8 @@ pub fn detach_child(cmd: &mut std::process::Command) {
 }
 
 /// True if process `pid` exists and has not exited.
+#[must_use]
+#[expect(clippy::cast_possible_wrap, reason = "Win32 error codes are small")]
 pub fn process_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;

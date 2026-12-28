@@ -24,19 +24,20 @@ pub const MAX_SCRIPT: usize = 1 << 20;
 /// Longest command for `cmd`: `cmd.exe` takes 8191 characters including `/d /s /c`.
 pub const MAX_CMD_COMMAND: usize = 8000;
 
+/// Fixed `powershell` options before the encoded script.
 const POWERSHELL_ARGS: &str =
     "-NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ";
 
 /// The constant bootstrap: runs the script of the first stdin line in this process (`exit` in
 /// it ends the process with that code). Other characters than base64 (a byte order mark of the
 /// writing side) are dropped.
-const BOOTSTRAP: &str = r#"$ProgressPreference='SilentlyContinue'
+const BOOTSTRAP: &str = r"$ProgressPreference='SilentlyContinue'
 try{$l=[Console]::In.ReadLine() -replace '[^A-Za-z0-9+/=]'
 if(!$l){throw 'no script'}
 $s=[scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($l)))
 }catch{[Console]::Error.WriteLine('sesa: cannot read the wrapper script');exit 125}
 & $s
-"#;
+";
 
 /// The arguments of `powershell` for [`BOOTSTRAP`].
 fn bootstrap_args() -> String {
@@ -45,6 +46,7 @@ fn bootstrap_args() -> String {
 }
 
 /// The remote command line, the same for every run.
+#[must_use]
 pub fn bootstrap_line() -> String {
     format!("powershell {}", bootstrap_args())
 }
@@ -60,52 +62,57 @@ try{
 "#;
 
 /// The private directory for the files.
-const MAKE_DIR: &str = r#"$d=Join-Path $env:TEMP ('sesa-'+[guid]::NewGuid().ToString('N'))
+const MAKE_DIR: &str = r"$d=Join-Path $env:TEMP ('sesa-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $d
 $a=New-Object Security.AccessControl.DirectorySecurity
 $a.SetAccessRuleProtection($true,$false)
 $a.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule([Security.Principal.WindowsIdentity]::GetCurrent().User,'FullControl','ContainerInherit,ObjectInherit','None','Allow')))
 (Get-Item -LiteralPath $d).SetAccessControl($a)
 [Environment]::SetEnvironmentVariable('SESA_FILES',$d)
-"#;
+";
 
-const READ_HEAD: &str = r#"while($true){
+/// Start of the loop that reads `name=base64` lines from stdin until `.`.
+const READ_HEAD: &str = r"while($true){
 $l=[Console]::In.ReadLine()
 if($null -eq $l){f 'input ended early'}
 if($l -ceq '.'){break}
 $i=$l.IndexOf('=')
 $n=$l.Substring(0,$i)
 $v=[Convert]::FromBase64String($l.Substring($i+1))
-"#;
+";
 
 /// A `@NAME` line: a file (Windows device names and trailing dots are refused too).
-const READ_FILE: &str = r#"if($n.StartsWith('@')){$n=$n.Substring(1)
+const READ_FILE: &str = r"if($n.StartsWith('@')){$n=$n.Substring(1)
 if($n -cnotmatch '^[A-Za-z0-9._-]+\z' -or $n -match '^-|\.\z|^(con|prn|aux|nul|com\d|lpt\d)(\.|\z)'){f 'invalid file name'}
 [IO.File]::WriteAllBytes((Join-Path $d $n),$v)
 continue}
-"#;
+";
 
-const READ_VAR: &str = r#"if($n -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z'){f 'invalid variable name'}
+/// Sets a variable line as environment variable and closes the loop body.
+const READ_VAR: &str = r"if($n -cnotmatch '^[A-Za-z_][A-Za-z0-9_]*\z'){f 'invalid variable name'}
 [Environment]::SetEnvironmentVariable($n,[Text.Encoding]::UTF8.GetString($v))
 }
-"#;
+";
 
-const START: &str = r#"$p=New-Object Diagnostics.ProcessStartInfo
+/// Prepares the child process with redirected stdin.
+const START: &str = r"$p=New-Object Diagnostics.ProcessStartInfo
 $p.UseShellExecute=$false
 $p.RedirectStandardInput=$true
-"#;
+";
 
-const TAIL: &str = r#"$c=[Diagnostics.Process]::Start($p)
+/// Starts the child, hands on the exit code and removes the private directory.
+const TAIL: &str = r"$c=[Diagnostics.Process]::Start($p)
 if($child){$c.StandardInput.WriteLine($child)}
 $c.StandardInput.Close()
 $c.WaitForExit()
 exit $c.ExitCode
 }catch{f $_.Exception.Message}
 finally{if($d){Remove-Item -LiteralPath $d -Recurse -Force -ErrorAction SilentlyContinue}}
-"#;
+";
 
 /// `s` as a PowerShell single-quoted literal. PowerShell takes the typographic single quotes
 /// for quote characters too, so they are doubled like `'`.
+#[must_use]
 pub fn ps_literal(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -121,6 +128,10 @@ pub fn ps_literal(s: &str) -> String {
 
 /// The script for `command` (file placeholders already substituted). `files`: the run has
 /// files, so the private directory is made and `@NAME` lines are accepted.
+///
+/// # Errors
+///
+/// Returns a message for a POSIX shell or a command that `cmd` cannot take.
 pub fn script(shell: RemoteShell, command: &str, files: bool) -> Result<String, String> {
     let start = match shell {
         RemoteShell::Posix => {
@@ -164,6 +175,10 @@ pub fn script(shell: RemoteShell, command: &str, files: bool) -> Result<String, 
 
 /// [`script`] as the first stdin line of [`bootstrap_line`] (base64 of UTF-8, without the line
 /// break); fails when the script is longer than [`MAX_SCRIPT`].
+///
+/// # Errors
+///
+/// Like [`script`], or when the script is too long.
 pub fn script_line(shell: RemoteShell, command: &str, files: bool) -> Result<String, String> {
     let script = script(shell, command, files)?;
     if script.len() > MAX_SCRIPT {

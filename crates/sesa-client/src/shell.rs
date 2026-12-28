@@ -28,13 +28,16 @@ pub enum ShellKind {
     Pwsh,
     /// Windows PowerShell 5.1.
     WindowsPowerShell,
+    /// `cmd.exe`.
     Cmd,
 }
 
 /// A resolved shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
+    /// Syntax family.
     pub kind: ShellKind,
+    /// Executable to start.
     pub program: PathBuf,
 }
 
@@ -44,6 +47,7 @@ const PS_EXIT: &str = "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE 
 
 impl Shell {
     /// Short name for messages (`sh`, `bash`, ...).
+    #[must_use]
     pub fn name(&self) -> String {
         match self.kind {
             ShellKind::Sh => "sh",
@@ -56,7 +60,8 @@ impl Shell {
     }
 
     /// What an agent must know to write a command string.
-    pub fn describe(&self) -> &'static str {
+    #[must_use]
+    pub const fn describe(&self) -> &'static str {
         match self.kind {
             ShellKind::Sh => "sh (`sh -c <command>`, POSIX syntax, variables are $NAME)",
             ShellKind::Bash => {
@@ -74,7 +79,8 @@ impl Shell {
         }
     }
 
-    fn flags(&self) -> &'static [&'static str] {
+    /// Options that precede the command string.
+    const fn flags(&self) -> &'static [&'static str] {
         match self.kind {
             ShellKind::Sh | ShellKind::Bash => &["-c"],
             ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
@@ -84,6 +90,7 @@ impl Shell {
         }
     }
 
+    /// The command string as passed to the shell.
     fn script(&self, s: &str) -> String {
         match self.kind {
             ShellKind::Pwsh | ShellKind::WindowsPowerShell => format!("{s}{PS_EXIT}"),
@@ -92,6 +99,7 @@ impl Shell {
     }
 
     /// The command that runs the string `s`.
+    #[must_use]
     pub fn command(&self, s: &str) -> tokio::process::Command {
         let mut c = tokio::process::Command::new(&self.program);
         #[cfg(windows)]
@@ -114,6 +122,10 @@ impl Shell {
 
     /// The argument vector for a pseudo terminal. `cmd.exe` cannot undo the quoting of an
     /// argument vector, so it takes no strings with quotes.
+    ///
+    /// # Errors
+    ///
+    /// Returns a message for a `cmd` string with quotes.
     pub fn argv(&self, s: &str) -> Result<Vec<String>, String> {
         if self.kind == ShellKind::Cmd && s.contains('"') {
             return Err(
@@ -128,6 +140,7 @@ impl Shell {
     }
 
     /// A file path as one word of a command string (`{{file:NAME}}`).
+    #[must_use]
     pub fn quote_path(&self, path: &str) -> String {
         match self.kind {
             ShellKind::Sh => crate::exec::shell_quote(path),
@@ -188,7 +201,18 @@ pub struct WindowsProbe<'a> {
     pub trusted: &'a dyn Fn(&Path) -> Result<(), String>,
 }
 
+impl std::fmt::Debug for WindowsProbe<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowsProbe")
+            .field("git_dirs", &self.git_dirs)
+            .field("program_files", &self.program_files)
+            .field("system32", &self.system32)
+            .finish_non_exhaustive()
+    }
+}
+
 impl WindowsProbe<'_> {
+    /// First trusted candidate; the error says why the last one was rejected.
     fn first(&self, candidates: impl Iterator<Item = PathBuf>) -> Result<PathBuf, String> {
         let mut why = "not installed".to_owned();
         for p in candidates {
@@ -200,6 +224,7 @@ impl WindowsProbe<'_> {
         Err(why)
     }
 
+    /// The shell `bash`, `pwsh` or `powershell`; any other name means `cmd`.
     fn named(&self, name: &str) -> Result<Shell, String> {
         let (kind, found) = match name {
             "bash" => (
@@ -231,6 +256,10 @@ impl WindowsProbe<'_> {
 
 /// The Windows choice for the setting. A path is taken as it is: `setting` must be the value the
 /// daemon accepted.
+///
+/// # Errors
+///
+/// Returns a message if the named shell is not installed or not trusted.
 pub fn resolve_windows(setting: &str, probe: &WindowsProbe<'_>) -> Result<Shell, String> {
     if setting == "auto" {
         return probe
@@ -253,6 +282,7 @@ pub fn resolve_windows(setting: &str, probe: &WindowsProbe<'_>) -> Result<Shell,
 }
 
 /// Resolves `setting` on this machine. Unix ignores it.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the Windows function")]
 #[cfg(unix)]
 fn resolve(_setting: &str) -> Result<Shell, String> {
     Ok(Shell { kind: ShellKind::Sh, program: PathBuf::from("sh") })
@@ -289,16 +319,28 @@ fn resolve(setting: &str) -> Result<Shell, String> {
 }
 
 /// The shell without a configuration (`auto`).
+///
+/// # Errors
+///
+/// Returns a message if no usable shell is found (Windows only).
 pub fn default_shell() -> Result<Shell, String> {
     resolve("auto")
 }
 
 /// The shell for the setting a daemon reported (`None`: older daemon or not connected, `auto`).
+///
+/// # Errors
+///
+/// Returns a message if the shell cannot be resolved (Windows only).
 pub fn accepted_shell(daemon_value: Option<&str>) -> Result<Shell, String> {
     resolve(daemon_value.unwrap_or("auto"))
 }
 
 /// The shell the daemon of `client` accepted. Unix always uses `sh` and does not ask.
+///
+/// # Errors
+///
+/// Returns a message if the shell cannot be resolved (Windows only).
 pub async fn from_daemon(client: &Client) -> Result<Shell, String> {
     if cfg!(unix) {
         return default_shell();
@@ -310,7 +352,7 @@ pub async fn from_daemon(client: &Client) -> Result<Shell, String> {
 mod tests {
     use super::*;
 
-    fn probe<'a>(trusted: &'a dyn Fn(&Path) -> Result<(), String>) -> WindowsProbe<'a> {
+    fn probe(trusted: &dyn Fn(&Path) -> Result<(), String>) -> WindowsProbe<'_> {
         WindowsProbe {
             git_dirs: vec![PathBuf::from("/reg/Git"), PathBuf::from("/pf/Git")],
             program_files: vec![PathBuf::from("/pf")],

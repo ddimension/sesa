@@ -14,6 +14,7 @@ pub mod config_edit;
 pub mod conntest;
 pub mod daemon;
 pub mod doctor;
+/// Errors of this crate.
 pub mod error;
 pub mod exec;
 pub mod fsutil;

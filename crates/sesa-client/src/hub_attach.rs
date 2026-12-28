@@ -25,13 +25,16 @@ pub struct SshFiles {
 
 impl SshFiles {
     /// Resolves the files: `explicit` (`--ssh-config`) or `$HOME/.ssh/config`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if neither `explicit` nor `home` is given.
     pub fn resolve(explicit: Option<&Path>, home: Option<&Path>) -> Result<Self> {
-        let (config, default_config) = match explicit {
-            Some(p) => (p.to_path_buf(), false),
-            None => {
-                let home = home.ok_or_else(|| Error::Other("HOME is not set".into()))?;
-                (home.join(".ssh/config"), true)
-            }
+        let (config, default_config) = if let Some(p) = explicit {
+            (p.to_path_buf(), false)
+        } else {
+            let home = home.ok_or_else(|| Error::Other("HOME is not set".into()))?;
+            (home.join(".ssh/config"), true)
         };
         let config = sesa_platform::fs::canonicalize(&config).unwrap_or(config);
         let dir = config.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
@@ -40,6 +43,7 @@ impl SshFiles {
 
     /// Private directory for the multiplexing sockets; the whole `ControlPath` must fit a Unix
     /// socket address, so a long ssh dir falls back to `$XDG_RUNTIME_DIR/sesa-cm`.
+    #[must_use]
     pub fn control_dir(&self, runtime_dir: Option<&Path>) -> Option<PathBuf> {
         let fits = |p: &PathBuf| p.as_os_str().len() <= sshconf::MAX_CONTROL_DIR;
         let near = self.config.parent()?.join("sesa-cm");
@@ -54,6 +58,7 @@ impl SshFiles {
 /// What to attach.
 #[derive(Debug, Clone)]
 pub struct AttachSpec {
+    /// Hub name.
     pub name: String,
     /// `[user@]host`.
     pub destination: String,
@@ -71,16 +76,23 @@ pub struct AttachSpec {
 /// The parts of `ssh -G <destination>` that the managed block needs (see [`parse_ssh_g`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resolved {
+    /// `HostName` of the block.
     pub hostname: String,
     /// Only when not 22.
     pub port: Option<u16>,
+    /// Remote user.
     pub user: Option<String>,
+    /// Jump host specification.
     pub proxy_jump: Option<String>,
 }
 
 /// The ssh client to run for `program` (normally `ssh`): on Windows the verified OpenSSH of
 /// Windows ([`crate::ssh_exec::local_program`], ADR 0040 point 8), never `%SystemRoot%` or the
 /// first `ssh` in `PATH`; an error if it cannot be trusted. Elsewhere `program` as it is.
+///
+/// # Errors
+///
+/// Returns a message if the OpenSSH of Windows cannot be trusted.
 pub fn system_ssh(program: std::ffi::OsString) -> std::result::Result<std::ffi::OsString, String> {
     if cfg!(windows) && program == "ssh" {
         return crate::ssh_exec::local_program("ssh").map(Into::into);
@@ -90,6 +102,7 @@ pub fn system_ssh(program: std::ffi::OsString) -> std::result::Result<std::ffi::
 
 /// Parses the output of `ssh -G`: `hostname`, `port` (not 22), `user`, `proxyjump` (not `none`).
 /// `local_user` (the current user) is not copied: ssh uses it anyway.
+#[must_use]
 pub fn parse_ssh_g(out: &str, local_user: Option<&str>) -> Option<Resolved> {
     let mut r = Resolved::default();
     for line in out.lines() {
@@ -98,7 +111,7 @@ pub fn parse_ssh_g(out: &str, local_user: Option<&str>) -> Option<Resolved> {
         };
         let v = v.trim();
         match k.to_ascii_lowercase().as_str() {
-            "hostname" if r.hostname.is_empty() => r.hostname = v.to_owned(),
+            "hostname" if r.hostname.is_empty() => v.clone_into(&mut r.hostname),
             "port" if r.port.is_none() => {
                 r.port = v.parse::<u16>().ok().filter(|p| *p != 22);
             }
@@ -118,6 +131,7 @@ pub fn parse_ssh_g(out: &str, local_user: Option<&str>) -> Option<Resolved> {
 
 /// Resolves `destination` with `ssh -G` (no connection is made). `None` if ssh fails or prints
 /// nothing usable; the caller then keeps the destination as it is.
+#[must_use]
 pub fn resolve_destination(
     ssh_program: &std::ffi::OsStr,
     destination: &str,
@@ -155,6 +169,7 @@ pub fn parse_probe(out: &str) -> Option<String> {
 }
 
 /// Asks the hub over ssh (non-interactive, no multiplexing) which approver socket exists.
+#[must_use]
 pub fn probe_remote_socket(
     ssh_program: &std::ffi::OsStr,
     destination: &str,
@@ -196,6 +211,8 @@ pub fn probe_remote_socket(
 
 /// `ssh-ed25519 AAAA...` with an optional comment, single line, nothing a shell could use
 /// inside single quotes (`^ssh-ed25519 [A-Za-z0-9+/=]+( [^'"\\$`]*)?$`).
+#[expect(clippy::doc_markdown, reason = "the pattern itself contains a backtick")]
+#[must_use]
 pub fn valid_enroll_pubkey(key: &str) -> bool {
     let Some(rest) = key.strip_prefix("ssh-ed25519 ") else {
         return false;
@@ -214,6 +231,10 @@ pub fn valid_enroll_pubkey(key: &str) -> bool {
 /// The one-line command that enrolls this desktop on the hub (`sesa hub approver add ... &&
 /// sesa config accept`), to run there (`ssh -t DEST <this>`). Everything from outside is
 /// validated first and single-quoted.
+///
+/// # Errors
+///
+/// Fails if the approver name or public key is invalid.
 pub fn enroll_command(approver: &str, pubkey: &str, can_unlock: bool) -> Result<String> {
     if approver.is_empty()
         || approver.len() > 64
@@ -235,6 +256,10 @@ pub fn enroll_command(approver: &str, pubkey: &str, can_unlock: bool) -> Result<
 /// The ssh argument vector (after the program name) that runs [`enroll_command`] interactively
 /// (`-t`: polkit asks through pkttyagent in this terminal). `destination` and `options` are
 /// checked like in the attach plan.
+///
+/// # Errors
+///
+/// Fails if the destination or an option is not allowed.
 pub fn enroll_ssh_args(
     destination: &str,
     options: &[String],
@@ -261,6 +286,7 @@ pub fn enroll_ssh_args(
 
 /// Whether two resolved ssh destinations are the same endpoint (host name case-insensitive and
 /// port; the user does not matter). Used to find an old `sesa remote` relay entry of the hub.
+#[must_use]
 pub fn same_endpoint(a: &Resolved, b: &Resolved) -> bool {
     a.hostname.eq_ignore_ascii_case(&b.hostname) && a.port.unwrap_or(22) == b.port.unwrap_or(22)
 }
@@ -268,16 +294,23 @@ pub fn same_endpoint(a: &Resolved, b: &Resolved) -> bool {
 /// The planned changes of the ssh files.
 #[derive(Debug, Clone)]
 pub struct AttachPlan {
+    /// Host alias of the managed block.
     pub alias: String,
     /// The block as written to the managed file.
     pub block: String,
+    /// sesa's own ssh config file.
     pub managed_path: PathBuf,
+    /// Its content before the change.
     pub managed_old: Option<String>,
+    /// Its new content; `None` leaves it as is.
     pub managed_new: Option<String>,
+    /// The user's main ssh config.
     pub config_path: PathBuf,
+    /// Its content before the change.
     pub config_old: Option<String>,
     /// New content of the main config (only the `Include` line is added or moved).
     pub config_new: Option<String>,
+    /// `Include` line for the managed file.
     pub include_line: String,
     /// The user's own ssh config sets multiplexing for the alias (sesa does not override it).
     pub user_control: Option<String>,
@@ -285,6 +318,7 @@ pub struct AttachPlan {
     pub control_dir: Option<PathBuf>,
 }
 
+/// `None` if the file does not exist.
 fn read_opt(p: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(p) {
         Ok(s) => Ok(Some(s)),
@@ -336,6 +370,10 @@ fn write_local(p: &Path, content: &str, new_mode: u32) -> Result<Option<PathBuf>
 }
 
 /// Plans the managed block of `spec`.
+///
+/// # Errors
+///
+/// Fails if the spec is invalid or the ssh files cannot be read.
 pub fn plan_attach(
     files: &SshFiles,
     spec: &AttachSpec,
@@ -413,11 +451,16 @@ pub fn plan_attach(
 
 impl AttachPlan {
     /// True if the main ssh config has to change (the caller asks the user first).
-    pub fn modifies_config(&self) -> bool {
+    #[must_use]
+    pub const fn modifies_config(&self) -> bool {
         self.config_new.is_some()
     }
 
     /// Writes the managed file and, if needed, the `Include` line. Returns the backups made.
+    ///
+    /// # Errors
+    ///
+    /// Fails if a directory or file cannot be written.
     pub fn apply(&self) -> Result<Vec<PathBuf>> {
         let mut backups = Vec::new();
         if let Some(d) = &self.control_dir {
@@ -435,6 +478,10 @@ impl AttachPlan {
 
 /// Removes the block of hub `name` from the managed file (the file goes when it was the last
 /// block; the `Include` line stays, it is harmless). Returns whether a block existed.
+///
+/// # Errors
+///
+/// Fails if the managed file cannot be read or written.
 pub fn detach(files: &SshFiles, name: &str) -> Result<bool> {
     let Some(text) = read_opt(&files.managed)? else {
         return Ok(false);

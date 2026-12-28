@@ -14,6 +14,7 @@ use sesa_ipc::transport::LocalStream;
 use crate::agent_key::AgentKey;
 use crate::client::Client;
 
+/// A dead forward must not hang the caller.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `(desktop id, name)` of the daemon behind a forward; `None` if nothing sesa answers.
@@ -34,7 +35,12 @@ pub async fn desktop_of(forward: &Path) -> Option<(String, String)> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
     /// The laptop accepted the key. `legacy` = the pairing predates trust levels.
-    Accepted { trust: RelayTrust, legacy: bool },
+    Accepted {
+        /// Trust level of the pairing.
+        trust: RelayTrust,
+        /// Paired without a trust level.
+        legacy: bool,
+    },
     /// The laptop refused (revoked or unknown key).
     Refused,
     /// No usable answer (forward down, daemon not running, timeout).

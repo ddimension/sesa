@@ -1,8 +1,16 @@
 //! Windows: an inheritable handle of sesa (an agent harness pipe) must not reach a child once
 //! [`sesa_client::sys::seal_inherited_handles`] ran. One test only: the function acts on every
 //! handle of the process.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 #![cfg(windows)]
 #![allow(unsafe_code)]
+#![expect(clippy::assert_is_empty, reason = "the failure output shows nothing more here")]
 
 use std::io::{Read, Write};
 use std::mem::ManuallyDrop;

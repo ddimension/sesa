@@ -74,14 +74,14 @@ fn binaries_missing() {
 #[cfg(unix)]
 #[test]
 fn path_search_dedups_directories() {
+    use std::os::unix::fs::PermissionsExt;
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("tool");
     std::fs::write(&f, "#!/bin/sh\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
     let p = format!("{0}:{0}:/nonexistent", d.path().display());
     assert_eq!(find_in_path("tool", Some(&p)), vec![f]);
-    assert!(find_in_path("nothing", Some(&p)).is_empty());
+    assert_eq!(find_in_path("nothing", Some(&p)), [] as [std::path::PathBuf; 0]);
 }
 
 #[test]
@@ -99,7 +99,10 @@ fn systemctl_show_and_sandbox() {
     assert_eq!(u.fragment, Some(PathBuf::from("/usr/lib/systemd/user/sesad.service")));
     let unit = "[Service]\n# PrivateTmp=yes\nNoNewPrivileges=yes\nProtectHome=read-only\nPrivateTmp=no\nProtectSystem=strict\n";
     assert_eq!(sandbox_directives(unit), vec!["ProtectHome=read-only", "ProtectSystem=strict"]);
-    assert!(sandbox_directives("[Service]\nNoNewPrivileges=yes\n").is_empty());
+    assert_eq!(
+        sandbox_directives("[Service]\nNoNewPrivileges=yes\n"),
+        [] as [std::string::String; 0]
+    );
 }
 
 fn unit(load: &str, file: &str, active: &str) -> UnitState {
@@ -315,7 +318,7 @@ fn version_relations() {
 #[test]
 fn hub_side_cases() {
     let none = SelfCheckInfo::default();
-    assert!(hub_side_checks(&none, false, false).is_empty());
+    assert_eq!(hub_side_checks(&none, false, false), [] as [Check; 0]);
     // configured but the daemon started before
     let c = hub_side_checks(&none, true, true);
     assert_eq!(c[0].status, Status::Warn);

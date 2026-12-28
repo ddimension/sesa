@@ -8,6 +8,7 @@
 //! project: <path>         (project pairings, `sesa mcp --agent auto`)
 //! ```
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -26,8 +27,11 @@ pub const ENV_AGENT: &str = "SESA_AGENT";
 
 /// Ed25519 identity of an agent. The seed is zeroized on drop (by `ed25519-dalek`).
 pub struct AgentKey {
+    /// Private half of the identity; never leaves the key file.
     signing: SigningKey,
+    /// Set once pairing assigned an id.
     agent_id: Option<AgentId>,
+    /// Project root of a per-project agent key.
     project: Option<PathBuf>,
 }
 
@@ -39,6 +43,7 @@ impl std::fmt::Debug for AgentKey {
 
 impl AgentKey {
     /// New random key (OS-seeded CSPRNG), not yet bound to an agent id.
+    #[must_use]
     pub fn generate() -> Self {
         let mut seed = [0u8; 32];
         rand::rng().fill_bytes(&mut seed);
@@ -47,35 +52,49 @@ impl AgentKey {
         k
     }
 
+    /// Key from a stored 32-byte seed, without agent id or project.
+    #[must_use]
     pub fn from_seed(seed: [u8; 32]) -> Self {
         Self { signing: SigningKey::from_bytes(&seed), agent_id: None, project: None }
     }
 
     /// Records the project root this key was created for.
+    #[must_use]
     pub fn with_project(mut self, project: PathBuf) -> Self {
         self.project = Some(project);
         self
     }
 
+    /// Project root recorded in the key file, if any.
+    #[must_use]
     pub fn project(&self) -> Option<&Path> {
         self.project.as_deref()
     }
 
-    pub fn with_agent_id(mut self, id: AgentId) -> Self {
+    /// Binds the key to the id the daemon assigned at pairing.
+    #[must_use]
+    pub const fn with_agent_id(mut self, id: AgentId) -> Self {
         self.agent_id = Some(id);
         self
     }
 
-    pub fn agent_id(&self) -> Option<AgentId> {
+    /// `None` before pairing.
+    #[must_use]
+    pub const fn agent_id(&self) -> Option<AgentId> {
         self.agent_id
     }
 
     /// Base64 public key as sent in `PairStart`.
+    #[must_use]
     pub fn public_key_b64(&self) -> String {
         B64.encode(self.signing.verifying_key().to_bytes())
     }
 
     /// Signs the auth message for a base64 `challenge` of the daemon whose socket has `inode`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `challenge_b64` is not valid base64.
     pub fn sign_challenge(&self, challenge_b64: &str, inode: u64) -> Result<String> {
         let ch =
             B64.decode(challenge_b64).map_err(|_| Error::Other("malformed challenge".into()))?;
@@ -84,6 +103,10 @@ impl AgentKey {
     }
 
     /// Signs a relay hello (ADR 0016) for a base64 `challenge` of the upstream.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `challenge_b64` is not valid base64.
     pub fn sign_relay(
         &self,
         challenge_b64: &str,
@@ -95,25 +118,34 @@ impl AgentKey {
         Ok(B64.encode(sig.to_bytes()))
     }
 
+    /// Key file text; it contains the private seed, hence a `SecretString`.
     fn render(&self) -> SecretString {
         let mut s = B64.encode(self.signing.to_bytes());
         s.push('\n');
         if let Some(id) = self.agent_id {
-            s.push_str(&format!("agent_id: {id}\n"));
+            let _ = writeln!(s, "agent_id: {id}");
         }
         if let Some(p) = &self.project {
-            s.push_str(&format!("project: {}\n", p.display()));
+            let _ = writeln!(s, "project: {}", p.display());
         }
         SecretString::from(s)
     }
 
     /// Writes the key file atomically with mode 0600.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file cannot be written.
     pub fn save(&self, path: &Path) -> Result<()> {
         write_private(path, self.render().expose_secret().as_bytes())?;
         Ok(())
     }
 
     /// Reads a key file (refuses files accessible by group/others).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the file is unreadable, accessible by group or others, or malformed.
     pub fn load(path: &Path) -> Result<Self> {
         let meta = std::fs::metadata(path)
             .map_err(|e| Error::Config(format!("cannot read key file {}: {e}", path.display())))?;
@@ -166,11 +198,16 @@ impl AgentKey {
 }
 
 /// `<config dir>/agents`.
+#[must_use]
 pub fn agents_dir(config_dir: &Path) -> PathBuf {
     config_dir.join("agents")
 }
 
 /// Key file of the agent `name`.
+///
+/// # Errors
+///
+/// Fails if `name` is not usable as a file name.
 pub fn key_path(config_dir: &Path, name: &str) -> Result<PathBuf> {
     // `@` is allowed for project agents (`claude-code@myproj`).
     if !crate::profile::valid_name(&name.replace('@', "-")) {
@@ -183,8 +220,11 @@ pub fn key_path(config_dir: &Path, name: &str) -> Result<PathBuf> {
 
 /// Resolved agent credentials.
 #[allow(clippy::large_enum_variant)]
+#[derive(Debug)]
 pub enum AgentCreds {
+    /// Bearer token of the agent.
     Token(SecretString),
+    /// Ed25519 key that signs the daemon's challenge.
     Key(AgentKey),
     /// An OIDC token of a CI job (ADR 0029): a workload identity without a stored secret.
     Oidc(SecretString),
@@ -195,7 +235,9 @@ pub enum AgentCreds {
 pub struct CredSources {
     /// Agent name: key file `<config dir>/agents/<name>.key`.
     pub agent: Option<String>,
+    /// Explicit key file.
     pub key_file: Option<PathBuf>,
+    /// File that holds a bearer token.
     pub token_file: Option<PathBuf>,
     /// Name of an environment variable that holds an OIDC token (`--oidc-token-env`).
     pub oidc_env: Option<String>,
@@ -205,6 +247,10 @@ pub struct CredSources {
 
 /// Reads an OIDC token from the named environment variable or from a file; surrounding
 /// whitespace is removed, an empty value is an error. The token is never taken from argv.
+///
+/// # Errors
+///
+/// Fails if no source is given, it cannot be read, or the token is empty.
 pub fn load_oidc_token(
     env_name: Option<&str>,
     file: Option<&Path>,
@@ -228,6 +274,10 @@ pub fn load_oidc_token(
 
 /// Precedence: `--oidc-token-env` / `--oidc-token-file` (a CI job), `--key-file`, `--agent`, `--token-file`, then `SESA_AGENT`, then the bearer
 /// sources of [`crate::load_token`] (`SESA_TOKEN_FILE`, `SESA_TOKEN`, default token file).
+///
+/// # Errors
+///
+/// Fails if the selected source is missing, unreadable or invalid.
 pub fn load_creds(
     src: &CredSources,
     config_file: &Path,

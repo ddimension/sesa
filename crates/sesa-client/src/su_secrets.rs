@@ -88,6 +88,7 @@ IFS= read -r l
 exit 0"#;
 
 /// The remote command line of the stage call. `su_user` `root` needs no ACL.
+#[must_use]
 pub fn stage_command(su_user: &str) -> String {
     let acl_user = if su_user == "root" { "" } else { su_user };
     format!("sh -c {} sesa-stage {}", shell_quote(STAGE_SCRIPT), shell_quote(acl_user))
@@ -95,6 +96,10 @@ pub fn stage_command(su_user: &str) -> String {
 
 /// The env file: one `NAME='value'` line per value (POSIX single-quote quoting), for
 /// `set -a; . FILE`.
+///
+/// # Errors
+///
+/// Returns a message for an invalid or reserved variable name.
 pub fn env_file(env: &[(String, String)]) -> Result<Zeroizing<Vec<u8>>, String> {
     let mut out = Zeroizing::new(Vec::new());
     for (n, v) in env {
@@ -116,6 +121,10 @@ pub fn env_file(env: &[(String, String)]) -> Result<Zeroizing<Vec<u8>>, String> 
 
 /// The stdin payload of the stage call: the env file and the files as `@NAME=<base64>` lines,
 /// closed by a line `.`.
+///
+/// # Errors
+///
+/// Returns a message for a bad file name or files over the size limits.
 pub fn stage_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<Payload, String> {
     let mut payload = Zeroizing::new(Vec::new());
     let mut total = 0usize;
@@ -162,6 +171,10 @@ pub fn stage_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<P
 
 /// The directory printed by the stage call, validated: absolute, plain characters only (so it
 /// needs no quoting in the env file), no `..`, at least two components (never `/` or `/tmp`).
+///
+/// # Errors
+///
+/// Returns a message if the directory name is unsafe.
 pub fn parse_stage_output(out: &str) -> Result<String, String> {
     let d = out.trim_end_matches('\n');
     let ok = d.starts_with('/')
@@ -179,6 +192,7 @@ pub fn parse_stage_output(out: &str) -> Result<String, String> {
 
 /// The command inside su: sources the env file, then runs `command` with `{{file:NAME}}`
 /// replaced by the remote path.
+#[must_use]
 pub fn inner_command(dir: &str, command: &str, files: &[RemoteFile]) -> String {
     let mut c = command.to_owned();
     for f in files {
@@ -190,6 +204,7 @@ pub fn inner_command(dir: &str, command: &str, files: &[RemoteFile]) -> String {
     format!("set -a; . {} || exit 126; set +a; {c}", shell_quote(&format!("{dir}/{ENV_FILE}")))
 }
 
+/// Last non-blank line without control characters, capped for messages.
 fn last_line(s: &str) -> String {
     s.lines()
         .rev()
@@ -213,7 +228,9 @@ const SIGNAL_GRACE: Duration = Duration::from_secs(3);
 /// Result of [`stage`]: the open session, or the signal that arrived while staging (the
 /// connection is closed, the remote script removes the directory).
 pub(crate) enum Staged {
+    /// The session is open.
     Ready(Box<StageSession>),
+    /// A signal arrived; the number is kept for the exit code.
     Interrupted(i32),
 }
 
@@ -239,16 +256,27 @@ async fn wait_or_signal<F: std::future::Future>(
 /// Dropping it without [`StageSession::finish`] kills ssh; the remote script then sees the end
 /// of its input and removes the directory itself.
 pub struct StageSession {
+    /// Non-PTY ssh running the stage script.
     child: tokio::process::Child,
+    /// Writing `done` or closing it triggers the cleanup.
     stdin: Option<tokio::process::ChildStdin>,
+    /// Collects stderr for error messages.
     stderr: tokio::task::JoinHandle<String>,
+    /// Validated remote directory.
     dir: String,
     /// Windows: the job of the ssh process; dropping it ends what is left of it.
     _group: crate::sys::Group,
 }
 
+impl std::fmt::Debug for StageSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StageSession").field("dir", &self.dir).finish_non_exhaustive()
+    }
+}
+
 impl StageSession {
     /// The remote directory (validated).
+    #[must_use]
     pub fn dir(&self) -> &str {
         &self.dir
     }
@@ -392,8 +420,7 @@ pub(crate) async fn stage(
                 .await
                 .ok()
                 .and_then(Result::ok)
-                .map(|e| last_line(&e))
-                .unwrap_or_default();
+                .map_or_default(|e| last_line(&e));
             return Err(ExecError::Usage(format!(
                 "cannot deliver the secrets to the remote host (exit {}): {}",
                 code.map_or_else(|| "signal".to_owned(), |c| c.to_string()),
@@ -555,6 +582,7 @@ mod tests {
 
     /// Starts the stage script with `payload` written (stdin stays open); `path` is the PATH of
     /// the script.
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn start_stage(user: &str, payload: &[u8], path: &str, tmp: &std::path::Path) -> Run {
         use std::io::Write;
         let mut child = std::process::Command::new("/bin/sh")
@@ -582,6 +610,7 @@ mod tests {
 
     impl Run {
         /// The first stdout line (the directory), empty when the script ended without one.
+        #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
         fn dir_line(&mut self) -> String {
             use std::io::BufRead;
             let mut l = String::new();
@@ -590,6 +619,7 @@ mod tests {
         }
 
         /// Ends the script: `done` line, end of input (`done` false), or a signal.
+        #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
         fn end(mut self, how: &str) -> (i32, String) {
             use std::io::{Read, Write};
             match how {
@@ -628,6 +658,7 @@ mod tests {
         (code, out, err)
     }
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn tool_dir(with_setfacl: Option<&str>) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for t in ["base64", "mktemp", "rm", "find"] {
@@ -648,17 +679,20 @@ mod tests {
     }
 
     /// The su user must be able to traverse the temporary directory's parents.
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn open_dir(p: &std::path::Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn entries(tmp: &std::path::Path) -> usize {
         std::fs::read_dir(tmp).unwrap().count()
     }
 
     #[test]
     fn the_stage_script_refuses_without_setfacl_and_leaves_nothing_behind() {
+        use std::os::unix::fs::PermissionsExt;
         let tools = tool_dir(None);
         let tmp = tempfile::tempdir().unwrap();
         open_dir(tmp.path());
@@ -666,7 +700,7 @@ mod tests {
         let payload = stage_payload(&[("K".into(), "v".into())], &[rf("f", "x")]).unwrap();
         let (code, out, err) = run_stage_failing("postgres", &payload, &path, tmp.path());
         assert_eq!(code, 126, "{err}");
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(err.contains("setfacl") && err.contains("postgres"), "{err}");
         assert_eq!(entries(tmp.path()), 0, "the directory is removed again");
         // root needs no ACL: works without setfacl
@@ -677,7 +711,6 @@ mod tests {
         assert!(std::path::Path::new(&dir).join("f").exists());
         let env = std::fs::read_to_string(format!("{dir}/.sesa-env")).unwrap();
         assert_eq!(env, format!("K='v'\nSESA_FILES='{dir}'\n"));
-        use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(
             std::fs::metadata(format!("{dir}/f")).unwrap().permissions().mode() & 0o777,
@@ -726,7 +759,7 @@ mod tests {
             let (code, out, err) = run_stage_failing("root", &c, &path, tmp.path());
             assert_eq!(code, 125, "{err}");
             assert!(out.is_empty(), "no directory is reported: {out:?}");
-            assert!(!err.is_empty());
+            assert_ne!(err, "");
             assert_eq!(entries(tmp.path()), 0, "{err}");
         }
     }
@@ -755,12 +788,13 @@ mod tests {
         let (code, out, err) =
             run_stage_failing("dbu", &payload, &tools.path().display().to_string(), tmp.path());
         assert_eq!(code, 126, "{err}");
-        assert!(out.is_empty());
+        assert_eq!(out, "");
         assert!(err.contains("not traversable") && err.contains("TMPDIR"), "{err}");
         assert_eq!(entries(tmp.path()), 0);
     }
 
     #[test]
+    #[allow(unsafe_code, reason = "libc calls to send or observe signals in a test")]
     fn a_waiting_stage_notices_a_signal_promptly() {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {

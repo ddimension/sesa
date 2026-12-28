@@ -3,9 +3,23 @@
 //! command locally with `sh`, standing in for the remote side; the stub `ssh-keyscan` prints
 //! the host keys listed in `$STUB_DIR/scan-keys`. Proves the approval/command binding, argv,
 //! secret delivery over stdin (never argv or environment), the one-shot agent socket lifecycle
-//! and the host inventory (first contact, managed known_hosts, changed keys, facts).
+//! and the host inventory (first contact, managed `known_hosts`, changed keys, facts).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: needs a running `sesad`, Unix sockets and `/bin` programs.
 #![cfg(unix)]
+#![expect(
+    clippy::many_single_char_names,
+    clippy::similar_names,
+    clippy::large_futures,
+    clippy::assert_is_empty,
+    reason = "short fixture names; future size and assert style do not matter in tests"
+)]
 #![allow(unsafe_code)]
 
 use std::path::PathBuf;
@@ -50,6 +64,7 @@ cli_presence = "off"
 
 /// A stub `ssh` first on PATH; its log is `$STUB_DIR/log`.
 fn stub() -> &'static PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let dir = std::env::temp_dir().join(format!("sesa-ssh-stub-{}", std::process::id()));
@@ -178,7 +193,6 @@ exec sh -c "$last"
 "##;
         let path = dir.join("ssh");
         std::fs::write(&path, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         for n in ["ssh-keyscan", "sshpass", "scp"] {
             let _ = std::fs::remove_file(dir.join(n));
@@ -205,7 +219,7 @@ sys.exit(1)
 "#;
         // a stand-in for `su` (S1): prompts `Password:` on stdout (the real one uses the tty),
         // reads one line, compares it with $dir/su-pw (no file: no prompt, like su from root)
-        let su = r##"#!/bin/sh
+        let su = r#"#!/bin/sh
 dir="$(dirname "$0")"
 printf '%s
 ' "$@" > "$dir/su-argv"
@@ -226,14 +240,14 @@ Password: '
 fi
 [ "$1" = -c ] && shift
 exec sh -c "$1"
-"##;
+"#;
         // a stand-in for `setfacl` (S1b): records its arguments, fails when asked to
-        let acl = r##"#!/bin/sh
+        let acl = r#"#!/bin/sh
 dir="$(dirname "$0")"
 printf '%s\n' "$*" >> "$dir/setfacl-log"
 [ -e "$dir/setfacl-fail" ] && { echo "setfacl: Operation not supported" >&2; exit 1; }
 exit 0
-"##;
+"#;
         let ap = dir.join("setfacl");
         std::fs::write(&ap, acl).unwrap();
         std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -629,6 +643,7 @@ async fn run_once(
     p
 }
 
+#[expect(clippy::match_same_arms, reason = "one arm per request kind")]
 fn context_of(p: &sesa_client::proto::PendingApproval) -> String {
     match &p.kind {
         PendingKind::CaptureCommand { context, .. } => context.clone().unwrap_or_default(),
@@ -699,7 +714,7 @@ async fn first_contact_is_approved_then_recorded_with_facts_and_a_managed_known_
     assert!(ev.iter().any(|e| e.kind == sesa_core::model::AuditKind::SshFactsCollected));
 }
 
-fn sesa_ipc_facts_command() -> &'static str {
+const fn sesa_ipc_facts_command() -> &'static str {
     sesa_client::proto::hosts::FACTS_COMMAND
 }
 
@@ -937,6 +952,7 @@ fn run_file(suffix: &str) -> Option<String> {
     v.last().and_then(|(_, p)| std::fs::read_to_string(p).ok())
 }
 
+#[expect(clippy::unused_async, reason = "awaited like the other helpers")]
 async fn spawn_exec(
     agent: &Client,
     opts: SshOptions,
@@ -2038,6 +2054,7 @@ fn su_spec() -> ExecSpec {
     spec_plain()
 }
 
+#[expect(clippy::unused_async, reason = "awaited like the other helpers")]
 async fn spawn_su(
     agent: &Client,
     spec: ExecSpec,
@@ -3012,6 +3029,10 @@ async fn a_hop_has_its_own_askpass_socket_that_answers_only_for_its_own_host() {
 
 // ---------------------------------------------------------------- agent forwarding (F1)
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "sesa creates the socket with exactly this suffix"
+)]
 #[tokio::test]
 async fn forward_agent_puts_the_daemons_socket_on_the_destination_only() {
     stub();
