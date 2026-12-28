@@ -41,7 +41,7 @@ pub use windows::{
 };
 
 /// What to run.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct PtyCommand {
     /// Program and arguments (executed directly, no shell).
     pub argv: Vec<String>,
@@ -59,6 +59,17 @@ pub struct PtyCommand {
     /// Descriptors (close-on-exec in this process) that the child inherits (`sesa run --file`
     /// memfds). Windows has no memfds: a non-empty list is rejected.
     pub inherit_fds: Vec<RawFd>,
+}
+
+// `env` holds injected secrets and the arguments in `argv` can contain one, so both are omitted.
+impl std::fmt::Debug for PtyCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtyCommand")
+            .field("program", &self.argv.first())
+            .field("cwd", &self.cwd)
+            .field("timeout", &self.timeout)
+            .finish_non_exhaustive()
+    }
 }
 
 /// How a PTY run ended.
@@ -126,4 +137,22 @@ fn program_of(cmd: &PtyCommand) -> Result<String, PtyError> {
         .first()
         .cloned()
         .ok_or_else(|| PtyError::Io(io::Error::new(io::ErrorKind::InvalidInput, "empty command")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PtyCommand;
+
+    #[test]
+    fn debug_omits_arguments_and_environment() {
+        let cmd = PtyCommand {
+            argv: vec!["env".to_owned(), "dummy-arg-value".to_owned()],
+            env: vec![("DB_PASSWORD".to_owned(), "dummy-env-value".to_owned())],
+            ..PtyCommand::default()
+        };
+        let out = format!("{cmd:?}");
+        assert!(out.contains(r#"program: Some("env")"#), "{out}");
+        assert!(!out.contains("dummy-arg-value"), "{out}");
+        assert!(!out.contains("dummy-env-value"), "{out}");
+    }
 }
