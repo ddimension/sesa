@@ -1,6 +1,7 @@
 //! Tool definitions and implementations. Nothing in here ever holds a secret value; results
 //! are built from handles, statuses and the already masked output of `sesa_client::exec`.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -37,18 +38,28 @@ use sesa_client::valuefile::Trim;
 
 /// Built-in `[mcp]` exec timeouts, used until (or unless) the daemon reports the configured ones.
 const BUILTIN_LIMITS: ExecLimits = ExecLimits { default_secs: 120, max_secs: 900 };
+/// Error when the server has no agent credentials.
 const NO_TOKEN: &str = "No sesa agent token is configured for this MCP server. Tell the USER to run \
 `sesa pair --name <agent>` (and approve the pairing), then start the MCP server again with \
 `--agent <agent>` (or `--key-file <file>`, `--token-file <file>`, SESA_AGENT, SESA_TOKEN_FILE). Do not look for credentials yourself.";
+/// Hint for an `--agent auto` project that is not paired.
 const UNPAIRED: &str =
     "This project is not paired with sesa. Call pair_project (the user must approve it in sesa).";
+/// Asks the agent to document its usage after pairing.
 const DOC_HINT: &str = "After the user approved: add or update a short section \"Credentials via sesa\" in this project's CLAUDE.md (Claude Code) or AGENTS.md (other agents; create it only if no instruction file exists), listing item names, environment variable names and their purpose. Never write values, ids or keys there. Do not commit the .sesa/ directory.";
+/// Follow-up for a new secret that has an automatic grant.
 const SECRET_HINT: &str = "Remember only the secret_id (and grant_id), never values. The secret is in the user's sesa inbox until the user places it; you can use it at once: run_with_secrets { secret: \"<secret_id>\", mapping: \"ENV_NAME\", command } or { grant: \"<grant_id>\", command }. Your access may end when the user places the secret (or need an approval from then on): if a call is refused, request access with the secret_id you got (request_access { item: \"<secret_id>\" }) and never search for the secret again. Never print the value.";
+/// Follow-up for a new secret without an automatic grant.
 const NO_GRANT_HINT: &str = "No automatic grant was created (the user's setting [inbox] auto_grant = off): every use of the secret needs an approval. Request access with the secret_id you got (request_access { item: \"<secret_id>\", ... } or run_with_secrets { secret: \"<secret_id>\", ... }) and wait; never search for the secret again. Remember only the secret_id, never values. Never print the value.";
+/// Follow-up when a grant handle is returned.
 const HANDLE_HINT: &str = "Remember only the grant_id: reuse it with run_with_secrets { grant, command } while it is valid. Values were not stored.";
+/// Follow-up when a grant is rejected.
 const REJECT_HINT: &str = "The grant cannot be used (any more): call request_access again, with the item or with targets and a hint. Do not look for other sources of the secret.";
+/// Follow-up for a compare result; discourages guessing by repeated compares.
 const VERIFY_HINT: &str = "Only match / no_match was returned; the stored value was not revealed and nothing else about it is known. Do not try to learn it by repeated compares (they are rate limited and need a fresh approval).";
+/// Added when the user replaced a stale remembered id.
 const STALE_HINT: &str = "The remembered id is no longer valid; the user picked a replacement. Update your notes with the new secret_id.";
+/// What the model is told to do while an approval is pending.
 const WAIT_HINT: &str = if cfg!(windows) {
     "Tell the user that approval is needed (in the sesa GUI) and wait. \
      Do not look for other sources of the secret and do not ask the user to paste it into the chat."
@@ -56,24 +67,31 @@ const WAIT_HINT: &str = if cfg!(windows) {
     "Tell the user that approval is needed (they can run `sesa approve`) and wait. \
      Do not look for other sources of the secret and do not ask the user to paste it into the chat."
 };
+/// Follow-up after a denial or expiry.
 const DENIED_HINT: &str = "Tell the user the access was denied or has expired. Do not work around it: \
 do not look for other sources of the secret and do not ask for it in the chat.";
 
 /// A tool result: text for the model plus structured content, never any secret value.
 pub struct ToolOut {
+    /// Text shown to the model.
     text: String,
+    /// `structuredContent` of the reply.
     data: Value,
+    /// Becomes `isError`.
     is_error: bool,
 }
 
 impl ToolOut {
+    /// A successful result.
     fn ok(text: impl Into<String>, data: Value) -> Self {
         Self { text: text.into(), data, is_error: false }
     }
+    /// An error result.
     fn err(text: impl Into<String>) -> Self {
         let text = text.into();
         Self { data: json!({"status": "error", "message": text}), text, is_error: true }
     }
+    /// MCP `CallToolResult` form.
     fn into_json(self) -> Value {
         json!({
             "content": [{"type": "text", "text": self.text}],
@@ -84,17 +102,23 @@ impl ToolOut {
 }
 
 /// The tool list with the built-in exec timeouts.
+#[must_use]
 pub fn tool_definitions() -> Value {
     tool_definitions_with(BUILTIN_LIMITS)
 }
 
 /// The tool list with the effective exec timeouts of this machine (`[mcp]`): they appear in
 /// the `timeout_secs` schema (`maximum`) and description of `run_with_secrets`.
+#[must_use]
 pub fn tool_definitions_with(limits: ExecLimits) -> Value {
     tool_definitions_for(limits, &shell::default_shell())
 }
 
 /// [`tool_definitions_with`] for the given shell of command strings (only named on Windows).
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Value {
     let max_secs = limits.max_secs;
     let timeout_help = format!(
@@ -393,7 +417,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
 }
 
 /// The shell sentence for agents on Windows.
-pub(crate) fn windows_shell_note(shell: &Result<Shell, String>) -> String {
+pub fn windows_shell_note(shell: &Result<Shell, String>) -> String {
     match shell {
         Ok(s) => format!(
             "command strings of run_with_secrets run in {}: write its syntax.",
@@ -406,6 +430,7 @@ pub(crate) fn windows_shell_note(shell: &Result<Shell, String>) -> String {
 /// What the agent must know on Windows: the shell of `run_with_secrets`.
 const WINDOWS_FILE_MODE: &str = "How `file_mapping` content is handed over. Windows: a private (owner-only) file below %LOCALAPPDATA%\\sesa\\tmp, removed after the command ended; `memfd` falls back to this, `fifo` is not available.";
 
+/// Rewrites the tool descriptions for the Windows shell.
 fn adjust_for_windows(tools: &mut Value, shell: &Result<Shell, String>) {
     for t in tools.as_array_mut().into_iter().flatten() {
         // only the GUI approves by default there
@@ -430,263 +455,421 @@ fn adjust_for_windows(tools: &mut Value, shell: &Result<Shell, String>) {
     }
 }
 
+/// Arguments of `list_hosts`.
 #[derive(Deserialize, Default)]
 struct ListHostsArgs {
+    /// Search string.
     query: Option<String>,
 }
 
+/// Arguments of `list_items`.
 #[derive(Deserialize, Default)]
 struct ListItemsArgs {
+    /// Search string.
     query: Option<String>,
+    /// Item type filter.
     #[serde(rename = "type")]
     kind: Option<String>,
+    /// Folder or collection path filter.
     path: Option<String>,
+    /// URL or host filter.
     uri: Option<String>,
+    /// Page size.
     limit: Option<usize>,
+    /// Cursor of the previous page.
     cursor: Option<String>,
 }
 
+/// Arguments of `request_access`.
 #[derive(Deserialize)]
 struct RequestArgs {
+    /// Item reference.
     item: Option<String>,
+    /// Secret id from `create_secret` / `capture`.
     secret: Option<String>,
+    /// `ENV=field` mapping.
     mapping: Option<String>,
+    /// Saved profile name.
     profile: Option<String>,
+    /// Grant id to reuse.
     grant: Option<String>,
+    /// Wanted environment variables of an item-less request.
     targets: Option<Vec<String>>,
+    /// What the wanted item is about (item-less request).
     hint: Option<String>,
+    /// Shown to the approver.
     reason: String,
+    /// Command line.
     command: Option<String>,
+    /// Wait for the decision (default true).
     wait: Option<bool>,
 }
 
+/// Arguments of `verify_secret`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VerifyArgs {
+    /// Item reference.
     item: Option<String>,
+    /// Secret id of the item.
     secret_id: Option<String>,
+    /// Grant id to reuse.
     #[serde(alias = "grant_id")]
     grant: Option<String>,
+    /// Field selector.
     field: String,
+    /// Value to compare with.
     candidate: CandidateArgs,
+    /// Shown to the approver.
     reason: String,
+    /// Wait for the decision (default true).
     wait: Option<bool>,
 }
 
+/// Candidate source of `verify_secret`; exactly one is expected.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct CandidateArgs {
+    /// Project file holding the candidate.
     file: Option<CandidateFile>,
+    /// Command printing the candidate.
     command: Option<CandidateCommand>,
+    /// Candidate passed through the model.
     literal: Option<String>,
 }
 
+/// Candidate read from a project file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CandidateFile {
+    /// Path inside the project.
     path: String,
+    /// Extraction rule.
     extract: Option<String>,
 }
 
+/// Candidate taken from a command's stdout.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CandidateCommand {
+    /// Shell command line.
     command: Option<String>,
+    /// Program and arguments, instead of `command`.
     argv: Option<Vec<String>>,
+    /// Extraction rule.
     extract: Option<String>,
+    /// Working directory.
     cwd: Option<String>,
 }
 
+/// Arguments of `share_via_send`.
 #[derive(Deserialize)]
 struct ShareArgs {
+    /// Item to share.
     item: String,
+    /// Fields to share.
     #[serde(default)]
     fields: Vec<String>,
+    /// Attachment to share.
     attachment: Option<String>,
+    /// Who receives the Send (shown to the approver).
     recipient_hint: String,
+    /// Shown to the approver.
     reason: String,
+    /// Number of accesses allowed.
     max_access_count: Option<u32>,
+    /// Lifetime of the Send.
     expires_in: Option<String>,
+    /// Protect the Send with a password.
     #[serde(default)]
     password_protect: bool,
+    /// Who gets the URL.
     deliver: Option<String>,
 }
 
+/// Arguments of `run_with_secrets`.
 #[derive(Deserialize)]
 struct RunArgs {
+    /// Grant id to reuse.
     #[serde(alias = "grant_id")]
     grant: Option<String>,
+    /// Further grant ids.
     #[serde(default)]
     grants: Vec<String>,
+    /// Further items with mappings.
     #[serde(default)]
     items: Vec<ItemArg>,
+    /// Templates to render.
     #[serde(default)]
     files: Vec<FileArg>,
+    /// Outputs to store as new secrets.
     #[serde(default)]
     capture: Vec<CaptureArg>,
+    /// Saved profile name.
     profile: Option<String>,
+    /// Item reference.
     item: Option<String>,
+    /// Secret id from `create_secret` / `capture`.
     secret: Option<String>,
+    /// `ENV=field` mapping.
     mapping: Option<String>,
+    /// Wanted environment variables of an item-less request.
     targets: Option<Vec<String>>,
+    /// What the wanted item is about (item-less request).
     hint: Option<String>,
+    /// Command line.
     command: String,
+    /// Working directory.
     cwd: Option<String>,
+    /// Shown to the approver.
     reason: String,
+    /// Requested timeout in seconds.
     timeout_secs: Option<i64>,
     /// `NAME=selector` pairs delivered as FILES (`{{file:NAME}}`, env var NAME = path).
     file_mapping: Option<String>,
+    /// `memfd`, `fifo` or `tmpfs`.
     file_mode: Option<String>,
 }
 
 /// Appended to a failed login of `ssh_exec` / `ssh_su_exec` when the agent named the user.
 const USER_LOGIN_NOTE: &str = "Login failed and you named the remote user: a vault password login is only used when its user name matches. If you do not need that user, omit `user` and retry.";
 
+/// Arguments of `ssh_exec`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SshArgs {
+    /// Destination host.
     host: String,
+    /// Command line.
     command: String,
+    /// Login user.
     user: Option<String>,
+    /// ssh port.
     port: Option<u16>,
+    /// Vault key item to log in with.
     key: Option<String>,
+    /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// Forward sesa's agent to the destination.
     #[serde(default)]
     forward_agent: bool,
+    /// Login shell of the remote host, overrides detection.
     shell: Option<String>,
+    /// Grant id to reuse.
     #[serde(alias = "grant_id")]
     grant: Option<String>,
+    /// Further grant ids.
     #[serde(default)]
     grants: Vec<String>,
+    /// Further items with mappings.
     #[serde(default)]
     items: Vec<ItemArg>,
+    /// Saved profile name.
     profile: Option<String>,
+    /// Item reference.
     item: Option<String>,
+    /// Secret id from `create_secret` / `capture`.
     secret: Option<String>,
+    /// `ENV=field` mapping.
     mapping: Option<String>,
+    /// Wanted environment variables of an item-less request.
     targets: Option<Vec<String>>,
+    /// What the wanted item is about (item-less request).
     hint: Option<String>,
+    /// Templates to render.
     #[serde(default)]
     files: Vec<FileArg>,
+    /// Shown to the approver.
     reason: String,
+    /// Requested timeout in seconds.
     timeout_secs: Option<i64>,
 }
 
+/// Arguments of `ssh_su_exec`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SuArgs {
+    /// Destination host.
     host: String,
+    /// User to switch to with `su`.
     su_user: String,
+    /// Command line.
     command: String,
+    /// Login user.
     user: Option<String>,
+    /// ssh port.
     port: Option<u16>,
+    /// Vault key item to log in with.
     key: Option<String>,
+    /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// Forward sesa's agent to the destination.
     #[serde(default)]
     forward_agent: bool,
+    /// Grant id to reuse.
     #[serde(alias = "grant_id")]
     grant: Option<String>,
+    /// Further grant ids.
     #[serde(default)]
     grants: Vec<String>,
+    /// Further items with mappings.
     #[serde(default)]
     items: Vec<ItemArg>,
+    /// Saved profile name.
     profile: Option<String>,
+    /// Item reference.
     item: Option<String>,
+    /// Secret id from `create_secret` / `capture`.
     secret: Option<String>,
+    /// `ENV=field` mapping.
     mapping: Option<String>,
+    /// Wanted environment variables of an item-less request.
     targets: Option<Vec<String>>,
+    /// What the wanted item is about (item-less request).
     hint: Option<String>,
+    /// Templates to render.
     #[serde(default)]
     files: Vec<FileArg>,
+    /// Shown to the approver.
     reason: String,
+    /// Requested timeout in seconds.
     timeout_secs: Option<i64>,
 }
 
+/// Arguments of `ssh_copy`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CopyArgs {
+    /// Destination host.
     host: String,
+    /// `upload` or `download`.
     direction: String,
+    /// Path inside the project.
     local_path: String,
+    /// Literal remote path.
     remote_path: String,
+    /// Copy directories.
     #[serde(default)]
     recursive: bool,
+    /// Login user.
     user: Option<String>,
+    /// ssh port.
     port: Option<u16>,
+    /// Vault key item to log in with.
     key: Option<String>,
+    /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// Shown to the approver.
     reason: String,
+    /// Requested timeout in seconds.
     timeout_secs: Option<i64>,
 }
 
+/// One entry of `items`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemArg {
+    /// Item reference.
     item: Option<String>,
+    /// Secret id from `create_secret` / `capture`.
     secret: Option<String>,
+    /// `ENV=field` mapping.
     mapping: String,
 }
 
+/// URI of a new item.
 #[derive(Deserialize, Default, Clone)]
 struct UriArg {
+    /// The URI.
     uri: String,
+    /// Bitwarden URI match type.
     #[serde(rename = "match")]
     match_type: Option<UriMatch>,
 }
 
+/// Custom field of a new item.
 #[derive(Deserialize, Clone)]
 struct FieldArg {
+    /// Field name.
     name: String,
+    /// Field value.
     value: String,
+    /// Text or boolean.
     #[serde(rename = "type", default)]
     kind: CustomFieldKind,
 }
 
+/// Placement hints; the user decides.
 #[derive(Deserialize, Default, Clone)]
 struct PlacementArg {
+    /// Account hint.
     account: Option<String>,
+    /// Organization hint.
     org: Option<String>,
+    /// Collection hints.
     #[serde(default)]
     collections: Vec<String>,
+    /// Folder hint.
     folder: Option<String>,
 }
 
+/// Field of an existing item as the target.
 #[derive(Deserialize, Clone)]
 struct ExistingArg {
+    /// Item reference.
     item: String,
+    /// Field to add or overwrite.
     field: String,
 }
 
 /// Target of a new secret (shared by `create_secret` and `capture`).
 #[derive(Deserialize, Default, Clone)]
 struct SecretSpecArgs {
+    /// Name of the new item.
     name: Option<String>,
+    /// `login` or `secure_note`.
     item_type: Option<String>,
+    /// Login user name (not secret).
     username: Option<String>,
+    /// Login URIs.
     #[serde(default)]
     uris: Vec<UriArg>,
+    /// Notes (not secret).
     notes: Option<String>,
+    /// Fields to share.
     #[serde(default)]
     fields: Vec<FieldArg>,
+    /// Placement hints.
     placement: Option<PlacementArg>,
+    /// Field that receives the value.
     field: Option<String>,
+    /// Existing item instead of a new one.
     existing: Option<ExistingArg>,
+    /// What the secret is for.
     purpose: Option<String>,
 }
 
+/// Arguments of `create_secret`.
 #[derive(Deserialize)]
 struct CreateArgs {
+    /// Target of the new secret.
     #[serde(flatten)]
     spec: SecretSpecArgs,
+    /// Generator for the value.
     generate: Option<GenSpec>,
+    /// Caller supplied value; flagged as seen by the model.
     value: Option<String>,
+    /// Project file to import.
     value_file: Option<String>,
+    /// Newline handling of `value_file`.
     trim: Option<String>,
+    /// Delete the imported file afterward.
     #[serde(default)]
     remove_source: bool,
+    /// Store the secret as an attachment.
     attachment: Option<AttachmentArg>,
 }
 
@@ -694,24 +877,37 @@ struct CreateArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AttachmentArg {
+    /// Attachment name.
     file_name: String,
+    /// Project file to import.
     value_file: Option<String>,
+    /// Generator for the content.
     generate: Option<GenSpec>,
+    /// Delete the imported file afterward.
     #[serde(default)]
     remove_source: bool,
 }
 
+/// Which part of the output `capture` stores.
 #[derive(Deserialize, Clone)]
 #[serde(untagged)]
 enum ExtractArg {
+    /// Built-in extractor, e.g. `whole`.
     Name(String),
-    Regex { regex: String },
+    /// Regular expression extractor.
+    Regex {
+        /// Pattern with the value in its group.
+        regex: String,
+    },
 }
 
+/// One entry of `capture`.
 #[derive(Deserialize, Clone)]
 struct CaptureArg {
+    /// Target of the new secret.
     #[serde(flatten)]
     spec: SecretSpecArgs,
+    /// Extraction rule.
     extract: Option<ExtractArg>,
 }
 
@@ -760,6 +956,7 @@ fn build_target(a: &SecretSpecArgs) -> Result<SecretTarget, String> {
     Ok(SecretTarget::New { item, field })
 }
 
+/// Turns a `secret` id into its item reference; it wins over `item`.
 fn secret_item(secret: Option<&str>, item: Option<String>) -> Option<String> {
     match (secret, item) {
         (Some(s), _) => Some(format!("{}{}", secret::SECRET_REF_PREFIX, s.trim())),
@@ -767,15 +964,20 @@ fn secret_item(secret: Option<&str>, item: Option<String>) -> Option<String> {
     }
 }
 
+/// Template to render into a private file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileArg {
+    /// Template file.
     template: String,
+    /// Symlink path for the rendered file.
     target: Option<String>,
 }
 
+/// Arguments of `pair_project`.
 #[derive(Deserialize, Default)]
 struct PairArgs {
+    /// Shown to the approver.
     #[allow(dead_code)]
     reason: Option<String>,
 }
@@ -785,20 +987,31 @@ struct PairArgs {
 enum Identity {
     /// No usable project directory (`/`, `$HOME`, unknown).
     NoProject(String),
+    /// Project without a usable key.
     Unpaired {
+        /// Project directory.
         root: PathBuf,
+        /// Agent kind of this session.
         agent_type: &'static str,
+        /// Agent name.
         name: String,
+        /// Why pairing is needed again.
         note: Option<String>,
     },
+    /// Project with a stored agent key.
     Paired {
+        /// Project directory.
         root: PathBuf,
+        /// Agent kind of this session.
         agent_type: &'static str,
+        /// Agent name.
         name: String,
+        /// Key of the paired agent.
         key_file: PathBuf,
     },
 }
 
+/// Mutable state of `--agent auto`.
 #[derive(Default)]
 struct Auto {
     /// First `file://` root of the MCP client.
@@ -811,19 +1024,28 @@ struct Auto {
 
 /// Session state: the lazily opened daemon connection.
 pub struct State {
+    /// Startup options.
     opts: McpOptions,
+    /// Daemon connection, opened on first use.
     client: Mutex<Option<Client>>,
+    /// Whether `--agent auto` is active.
     auto: bool,
+    /// State of the automatic identity.
     ident: std::sync::Mutex<Auto>,
+    /// False while a `roots/list` answer is awaited.
     roots_ready: watch::Sender<bool>,
+    /// Process the project detection starts from.
     anchor: OnceLock<AnchorInfo>,
+    /// Working directory at startup.
     own_cwd: Option<PathBuf>,
+    /// Serializes `pair_project` calls.
     pair_lock: Mutex<()>,
     /// Exec timeouts of the last daemon connection (`None`: not connected yet or older daemon).
     limits: std::sync::Mutex<Option<ExecLimits>>,
 }
 
 impl State {
+    /// Reads the environment; connects later.
     pub fn new(opts: McpOptions) -> Self {
         let env_agent = std::env::var(sesa_client::ENV_AGENT).ok();
         let explicit_creds = opts.key_file.is_some()
@@ -851,14 +1073,17 @@ impl State {
     /// Effective exec timeouts: the daemon's `[mcp]` values of the current connection, else the
     /// built-in ones.
     fn limits(&self) -> ExecLimits {
-        self.limits.lock().unwrap_or_else(|e| e.into_inner()).unwrap_or(BUILTIN_LIMITS)
+        self.limits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or(BUILTIN_LIMITS)
     }
 
     /// The tool list for `tools/list`. The schema shows the exec timeouts of this machine; when
     /// no daemon connection exists yet one is tried (bounded, failures are ignored) so that the
     /// daemon's values are known, otherwise the built-in ones are shown.
     pub async fn tool_list(&self) -> Value {
-        let known = self.limits.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        let known = self.limits.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
         if !known {
             let _ = tokio::time::timeout(Duration::from_secs(3), self.client()).await;
         }
@@ -866,7 +1091,7 @@ impl State {
     }
 
     /// True for `--agent auto`.
-    pub fn is_auto(&self) -> bool {
+    pub const fn is_auto(&self) -> bool {
         self.auto
     }
 
@@ -884,14 +1109,17 @@ impl State {
         self.roots_ready.send_replace(true);
     }
 
+    /// How long to wait for `roots/list`.
     pub fn roots_timeout(&self) -> Duration {
         self.opts.roots_timeout.unwrap_or(Duration::from_secs(2))
     }
 
+    /// Locks the auto state, ignoring poisoning.
     fn auto(&self) -> std::sync::MutexGuard<'_, Auto> {
-        self.ident.lock().unwrap_or_else(|e| e.into_inner())
+        self.ident.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Waits (bounded) for the `roots/list` answer.
     async fn wait_roots(&self) {
         let mut rx = self.roots_ready.subscribe();
         let _ = tokio::time::timeout(
@@ -901,6 +1129,7 @@ impl State {
         .await;
     }
 
+    /// Directory of the config file.
     fn config_dir(&self) -> Result<PathBuf, ToolOut> {
         let p = self.paths()?;
         Ok(p.config_file.parent().map_or_else(|| PathBuf::from("."), PathBuf::from))
@@ -989,6 +1218,8 @@ impl State {
         Ok(ident)
     }
 
+    /// Usage hints for the model.
+    #[expect(clippy::unused_self, reason = "a method like the other tool handlers")]
     fn guidance(&self, ident: &Identity) -> ToolOut {
         match ident {
             Identity::NoProject(why) => ToolOut::ok(
@@ -1006,6 +1237,7 @@ impl State {
         }
     }
 
+    /// `pair_project` of `--agent auto`.
     async fn pair_project(&self, _a: PairArgs) -> ToolOut {
         if !self.auto {
             return ToolOut::ok(
@@ -1090,10 +1322,10 @@ impl State {
         };
         let mut warn = String::new();
         if let Err(e) = pf.save(&root) {
-            warn.push_str(&format!(" (could not write .sesa/agent.toml: {e})"));
+            let _ = write!(warn, " (could not write .sesa/agent.toml: {e})");
         }
         if let Err(e) = ensure_gitignore(&root) {
-            warn.push_str(&format!(" (could not update .gitignore: {e})"));
+            let _ = write!(warn, " (could not update .gitignore: {e})");
         }
         self.auto().stale.retain(|n| *n != name);
         // Next identity() sees the key and switches to authenticated mode.
@@ -1112,9 +1344,8 @@ impl State {
         if !self.auto {
             return;
         }
-        let root = match self.auto().connected_as.clone() {
-            Some((r, _)) => r,
-            None => return,
+        let Some((root, _)) = self.auto().connected_as.clone() else {
+            return;
         };
         let Ok(grants) = c.list_grants().await else {
             return;
@@ -1190,6 +1421,7 @@ impl State {
         client_err(e)
     }
 
+    /// Runs one tool; `None` for an unknown name.
     pub async fn call(&self, name: &str, args: Value) -> Option<Value> {
         if self.auto
             && matches!(
@@ -1242,19 +1474,19 @@ impl State {
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "ssh_exec" => match serde_json::from_value::<SshArgs>(args) {
-                Ok(a) => self.ssh_exec(a).await,
+                Ok(a) => Box::pin(self.ssh_exec(a)).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "ssh_su_exec" => match serde_json::from_value::<SuArgs>(args) {
-                Ok(a) => self.ssh_su_exec(a).await,
+                Ok(a) => Box::pin(self.ssh_su_exec(a)).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "ssh_copy" => match serde_json::from_value::<CopyArgs>(args) {
-                Ok(a) => self.ssh_copy(a).await,
+                Ok(a) => Box::pin(self.ssh_copy(a)).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "list_hosts" => match serde_json::from_value::<ListHostsArgs>(args) {
-                Ok(a) => self.list_hosts(a).await,
+                Ok(a) => Box::pin(self.list_hosts(a)).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             _ => return None,
@@ -1262,6 +1494,7 @@ impl State {
         Some(out.into_json())
     }
 
+    /// Socket and config paths.
     fn paths(&self) -> Result<sesa_client::Resolved, ToolOut> {
         sesa_client::resolve(self.opts.socket.clone(), self.opts.config.clone(), |k| {
             std::env::var(k).ok()
@@ -1308,6 +1541,7 @@ impl State {
             .map_err(|e| ToolOut::err(format!("local paths need a project directory: {e}")))
     }
 
+    /// Connected client; reconnects if the connection dropped.
     async fn client(&self) -> Result<Client, ToolOut> {
         let auto_key = if self.auto {
             match self.identity().await? {
@@ -1343,11 +1577,13 @@ impl State {
             .await
             .map_err(|e| self.cerr(e))?;
         warn_version(&c);
-        *self.limits.lock().unwrap_or_else(|e| e.into_inner()) = c.mcp_exec_limits();
+        *self.limits.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            c.mcp_exec_limits();
         *g = Some(c.clone());
         Ok(c)
     }
 
+    /// Loads a saved profile.
     fn resolve_profile(&self, name: &str) -> Result<sesa_client::profile::Profile, ToolOut> {
         let paths = self.paths()?;
         let dir: PathBuf =
@@ -1355,6 +1591,7 @@ impl State {
         sesa_client::profile::load(&dir, name).map_err(|e| ToolOut::err(e.to_string()))
     }
 
+    /// `list_access`: grants and secrets without values.
     async fn list_access(&self) -> ToolOut {
         let c = match self.client().await {
             Ok(c) => c,
@@ -1377,7 +1614,7 @@ impl State {
                     "field": x.selector,
                     "item": x.item_name,
                     "status": match x.status { sesa_client::proto::SecretStatus::Inbox => "inbox", sesa_client::proto::SecretStatus::Placed => "placed" },
-                    "origin": x.origin.map(|o| o.label()),
+                    "origin": x.origin.map(sesa_core::secret::SecretOrigin::label),
                     "purpose": x.purpose,
                     "grant_id": x.grant_id,
                 })
@@ -1444,6 +1681,7 @@ impl State {
         )
     }
 
+    /// `list_items`: metadata search in the assigned scope.
     async fn list_items(&self, a: ListItemsArgs) -> ToolOut {
         let c = match self.client().await {
             Ok(c) => c,
@@ -1500,6 +1738,11 @@ impl State {
         )
     }
 
+    /// `create_secret`: sesa stores a secret the model does not see.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "linear sequence of one operation; splitting would scatter its state"
+    )]
     async fn create_secret(&self, a: CreateArgs) -> ToolOut {
         let mut a = a;
         // Attachment secrets: the field is `attachment:<file name>`, the content comes from a
@@ -1523,14 +1766,13 @@ impl State {
             }
             let field =
                 sesa_core::selector::FieldSelector::Attachment(att.file_name.clone()).to_string();
-            match &mut a.spec.existing {
-                Some(e) => e.field = field,
-                None => {
-                    if a.spec.field.is_some() {
-                        return ToolOut::err("`field` and `attachment` exclude each other");
-                    }
-                    a.spec.field = Some(field);
+            if let Some(e) = &mut a.spec.existing {
+                e.field = field;
+            } else {
+                if a.spec.field.is_some() {
+                    return ToolOut::err("`field` and `attachment` exclude each other");
                 }
+                a.spec.field = Some(field);
             }
             match (att.value_file, att.generate) {
                 (Some(rel), None) => {
@@ -1710,6 +1952,7 @@ impl State {
         Ok(Target::Pick { targets: wanted, hint })
     }
 
+    /// `request_access`: approval without reading values.
     async fn request_access(&self, a: RequestArgs) -> ToolOut {
         let mapping = secret_mapping(a.secret.as_deref(), a.mapping);
         let target = match self.target(
@@ -1778,9 +2021,9 @@ impl State {
                 ToolOut::ok(
                     format!(
                         "Access granted (grant_id {grant_id}{}, output mode {output_mode}). Use run_with_secrets {{ grant: \"{grant_id}\", command }} to use it. {HANDLE_HINT}{}{}",
-                        item_name.as_deref().map(|n| format!(", item \"{n}\"")).unwrap_or_default(),
-                        remember.as_deref().map(|r| format!(" {r}")).unwrap_or_default(),
-                        stale.map(|n| format!(" {n}")).unwrap_or_default(),
+                        item_name.as_deref().map_or_default(|n| format!(", item \"{n}\"")),
+                        remember.as_deref().map_or_default(|r| format!(" {r}")),
+                        stale.map_or_default(|n| format!(" {n}")),
                     ),
                     data,
                 )
@@ -1792,6 +2035,11 @@ impl State {
         }
     }
 
+    /// `verify_secret`: compare only, match or no match.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "linear sequence of one operation; splitting would scatter its state"
+    )]
     async fn verify_secret(&self, a: VerifyArgs) -> ToolOut {
         let field = a.field.trim().to_owned();
         if field.is_empty() {
@@ -1904,11 +2152,8 @@ impl State {
                     format!(
                         "Result: {}{}. {VERIFY_HINT}{}",
                         result.as_str(),
-                        item_name
-                            .as_deref()
-                            .map(|n| format!(" (item \"{n}\")"))
-                            .unwrap_or_default(),
-                        remember.as_deref().map(|r| format!(" {r}")).unwrap_or_default(),
+                        item_name.as_deref().map_or_default(|n| format!(" (item \"{n}\")")),
+                        remember.as_deref().map_or_default(|r| format!(" {r}")),
                     ),
                     json!({
                         "status": "verified",
@@ -1928,6 +2173,7 @@ impl State {
         }
     }
 
+    /// `share_via_send`: the daemon creates a Send after approval.
     async fn share_via_send(&self, a: ShareArgs) -> ToolOut {
         let params = match share_params(a) {
             Ok(p) => p,
@@ -1943,8 +2189,9 @@ impl State {
         }
     }
 
+    /// `run_with_secrets`.
     async fn run(&self, a: RunArgs) -> ToolOut {
-        self.run_inner(a, None).await
+        Box::pin(self.run_inner(a, None)).await
     }
 
     /// `ssh_exec` (ADR 0038): the same machinery as `run_with_secrets`, with the remote command
@@ -1982,7 +2229,7 @@ impl State {
             file_mapping: None,
             file_mode: None,
         };
-        self.run_inner(run, Some((target, None))).await
+        Box::pin(self.run_inner(run, Some((target, None)))).await
     }
 
     /// `ssh_su_exec` (ADR 0038, S1/S1b): a command as another user through ssh + `su`; the
@@ -2017,7 +2264,7 @@ impl State {
             file_mapping: None,
             file_mode: None,
         };
-        let mut out = self.run_inner(run, Some((target, Some(su_user.clone())))).await;
+        let mut out = Box::pin(self.run_inner(run, Some((target, Some(su_user.clone()))))).await;
         if !out.is_error && out.data.is_object() {
             out.data["host"] = json!(a.host);
             out.data["su_user"] = json!(su_user);
@@ -2064,7 +2311,7 @@ impl State {
             remote_path: a.remote_path.clone(),
             recursive: a.recursive,
         };
-        match sesa_client::ssh_copy::ssh_copy(&c, spec, &scope, req).await {
+        match Box::pin(sesa_client::ssh_copy::ssh_copy(&c, spec, &scope, req)).await {
             Ok(out) => match out.result {
                 ExecResult::Ran(o) => {
                     let mut r = ran_result(&o);
@@ -2104,6 +2351,11 @@ impl State {
         }
     }
 
+    /// Shared by `run_with_secrets` and the ssh tools.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "linear sequence of one operation; splitting would scatter its state"
+    )]
     async fn run_inner(
         &self,
         a: RunArgs,
@@ -2280,9 +2532,12 @@ impl State {
         let user_named =
             ssh.as_ref().is_some_and(|(t, _)| t.user.is_some() || t.host.contains('@'));
         let res = match ssh {
-            Some((t, None)) => sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command).await,
+            Some((t, None)) => {
+                Box::pin(sesa_client::ssh_exec::ssh_exec(&c, spec, t, remote_command)).await
+            }
             Some((t, Some(su_user))) => {
-                sesa_client::ssh_exec::ssh_su_exec(&c, spec, t, su_user, remote_command).await
+                Box::pin(sesa_client::ssh_exec::ssh_su_exec(&c, spec, t, su_user, remote_command))
+                    .await
             }
             None => run_with_secrets(&c, spec).await,
         };
@@ -2371,7 +2626,7 @@ fn remember_line(
     let why: String = reason.chars().filter(|c| !c.is_control()).take(100).collect();
     Some(format!(
         "remember: secret_id {id}{} for {}; pass the secret_id as `item` next time instead of searching again.",
-        grant_id.map(|g| format!(" (grant_id {g})")).unwrap_or_default(),
+        grant_id.map_or_default(|g| format!(" (grant_id {g})")),
         why.trim()
     ))
 }
@@ -2400,6 +2655,7 @@ fn stale_note(requested: Option<&str>, got: Option<&str>) -> Option<&'static str
     (want != have).then_some(STALE_HINT)
 }
 
+/// Concatenates two mappings.
 fn join_mapping(a: &str, b: &str) -> String {
     if a.trim().is_empty() { b.to_owned() } else { format!("{a},{b}") }
 }
@@ -2412,13 +2668,15 @@ fn secret_mapping(secret: Option<&str>, mapping: Option<String>) -> Option<Strin
     }
 }
 
-fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
+/// Wire name of a secret status.
+const fn status_name(s: sesa_client::proto::SecretStatus) -> &'static str {
     match s {
         sesa_client::proto::SecretStatus::Inbox => "inbox",
         sesa_client::proto::SecretStatus::Placed => "placed",
     }
 }
 
+/// Tool result for a new secret.
 fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str) -> ToolOut {
     let hint = if r.grant_id.is_some() { SECRET_HINT } else { NO_GRANT_HINT };
     let mut text = format!(
@@ -2460,11 +2718,25 @@ fn created_result(r: &sesa_client::CreatedSecret, supplied: bool, purpose: &str)
 
 /// What a tool call names as the source of the secrets.
 enum Target {
+    /// An existing grant.
     Grant(GrantId),
-    Item { item: String, mapping: String },
-    Pick { targets: String, hint: Option<String> },
+    /// Item with a mapping.
+    Item {
+        /// Item reference.
+        item: String,
+        /// `ENV=field` mapping.
+        mapping: String,
+    },
+    /// The user picks the item.
+    Pick {
+        /// Wanted variables, comma separated.
+        targets: String,
+        /// What the item is about.
+        hint: Option<String>,
+    },
 }
 
+/// Tool result for a rejected grant.
 fn grant_rejected(code: GrantRejection, reason: &str) -> ToolOut {
     ToolOut {
         text: format!("Grant rejected ({}): {reason}. {REJECT_HINT}", code.as_str()),
@@ -2478,6 +2750,7 @@ fn grant_rejected(code: GrantRejection, reason: &str) -> ToolOut {
     }
 }
 
+/// JSON of a grant handle (no values).
 fn handle_json(h: &GrantHandle) -> Value {
     json!({
         "grant_id": h.grant_id,
@@ -2576,10 +2849,10 @@ fn share_result(o: ShareOutcome) -> ToolOut {
             });
             match &url {
                 Some(u) => {
-                    text.push_str(&format!(
+                    let _ = write!(text,
                         "URL: {}\nThis URL is the deliverable for the recipient: hand it over only to the intended recipient and never paste it into public channels, tickets, commit messages or logs.",
                         u.expose_secret()
-                    ));
+                    );
                     data["url"] = json!(u.expose_secret());
                 }
                 None => text.push_str(
@@ -2599,6 +2872,7 @@ fn share_result(o: ShareOutcome) -> ToolOut {
     }
 }
 
+/// Result while approval is pending; not an error.
 fn pending(request_id: impl std::fmt::Display) -> ToolOut {
     let mut o = ToolOut::ok(
         format!("Approval pending (request {request_id}). {WAIT_HINT}"),
@@ -2608,6 +2882,7 @@ fn pending(request_id: impl std::fmt::Display) -> ToolOut {
     o
 }
 
+/// Result for a denied or expired request.
 fn denied(reason: &str) -> ToolOut {
     ToolOut {
         text: format!("Access denied: {reason}. {DENIED_HINT}"),
@@ -2616,6 +2891,11 @@ fn denied(reason: &str) -> ToolOut {
     }
 }
 
+/// Formats a command result as the grant's output mode allows.
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear sequence of one operation; splitting would scatter its state"
+)]
 fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     // Capture-only runs inject nothing and have no grant of their own.
     let injected = !o.grants.is_empty();
@@ -2639,15 +2919,15 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
             data["stdout"] = json!(o.stdout);
             data["stderr"] = json!(o.stderr);
             data["truncated"] = json!(o.truncated);
-            text.push_str(&format!("exit code: {}\n", o.exit_code));
+            let _ = writeln!(text, "exit code: {}", o.exit_code);
             if o.timed_out {
                 text.push_str("the command timed out and was killed\n");
             }
             if !o.stdout.is_empty() {
-                text.push_str(&format!("--- stdout ---\n{}\n", o.stdout.trim_end()));
+                let _ = write!(text, "--- stdout ---\n{}\n", o.stdout.trim_end());
             }
             if !o.stderr.is_empty() {
-                text.push_str(&format!("--- stderr ---\n{}\n", o.stderr.trim_end()));
+                let _ = write!(text, "--- stderr ---\n{}\n", o.stderr.trim_end());
             }
             if o.truncated {
                 text.push_str("output truncated to 32 KiB per stream\n");
@@ -2660,18 +2940,17 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
         }
         OutputMode::ExitCodeOnly => {
             data["exit_code"] = json!(o.exit_code);
-            text.push_str(&format!(
-                "exit code: {} (output is suppressed by the grant)\n",
-                o.exit_code
-            ));
+            let _ =
+                writeln!(text, "exit code: {} (output is suppressed by the grant)", o.exit_code);
         }
         OutputMode::None => {
             let ok = o.exit_code == 0;
             data["success"] = json!(ok);
-            text.push_str(&format!(
-                "the command {} (output and exit code are suppressed by the grant)\n",
+            let _ = writeln!(
+                text,
+                "the command {} (output and exit code are suppressed by the grant)",
                 if ok { "succeeded" } else { "failed" }
-            ));
+            );
             if o.timed_out {
                 text.push_str("it timed out and was killed\n");
             }
@@ -2691,12 +2970,13 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
                 .collect::<Vec<_>>()
         );
         for c in &o.captured {
-            text.push_str(&format!(
-                "captured secret: secret_id {}, grant_id {}, status {}\n",
+            let _ = writeln!(
+                text,
+                "captured secret: secret_id {}, grant_id {}, status {}",
                 c.secret_id,
                 c.grant_id.map_or_else(|| "none".to_owned(), |g| g.to_string()),
                 status_name(c.status)
-            ));
+            );
         }
         text.push_str(if o.captured.iter().all(|c| c.grant_id.is_none()) {
             NO_GRANT_HINT
@@ -2707,21 +2987,24 @@ fn ran_result(o: &sesa_client::exec::ExecOutcome) -> ToolOut {
     }
     if let Some(e) = &o.capture_error {
         data["capture_error"] = json!(e);
-        text.push_str(&format!("capture failed: {e}\n"));
+        let _ = writeln!(text, "capture failed: {e}");
     }
     if o.grants.len() > 1 {
-        text.push_str(&format!(
+        let _ = write!(
+            text,
             "grant_ids: {}. {HANDLE_HINT}",
             o.grants.iter().map(|g| g.grant_id.to_string()).collect::<Vec<_>>().join(", ")
-        ));
+        );
     } else if injected {
-        text.push_str(&format!("grant_id: {}. {HANDLE_HINT}", o.grant_id));
+        let _ = write!(text, "grant_id: {}. {HANDLE_HINT}", o.grant_id);
     } else {
         text.push_str("No secret was injected (capture-only run).");
     }
     ToolOut { text, data, is_error: o.timed_out || o.capture_error.is_some() }
 }
 
+/// A daemon error as a tool result.
+#[expect(clippy::needless_pass_by_value, reason = "passed by name to `map_err` and match arms")]
 fn client_err(e: ClientError) -> ToolOut {
     match &e {
         ClientError::Connect { .. } => ToolOut::err(
