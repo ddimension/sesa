@@ -208,7 +208,7 @@ fn runtime_dir_required_and_tmpfs_warning() {
         Some(true)
     })
     .unwrap();
-    assert!(r.warnings().is_empty());
+    assert_eq!(r.warnings(), &[] as &[String]);
     assert!(is_memfs_magic(0x0102_1994) && !is_memfs_magic(1));
 }
 
