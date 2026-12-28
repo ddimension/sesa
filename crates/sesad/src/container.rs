@@ -129,10 +129,8 @@ impl Containers {
                 at.elapsed() < if v.is_some() { CACHE_TTL } else { NEGATIVE_TTL }
             });
             if c.len() >= CACHE_MAX
-                && let Some(oldest) = c
-                    .iter()
-                    .min_by_key(|(_, (at, _))| *at)
-                    .map(|(k, _)| k.clone())
+                && let Some(oldest) =
+                    c.iter().min_by_key(|(_, (at, _))| *at).map(|(k, _)| k.clone())
             {
                 c.remove(&oldest);
             }
@@ -159,9 +157,7 @@ impl Containers {
 /// The CLI to run for a container of `rt`: the configured one, else the runtime's own name from
 /// `PATH`. Runtimes without a user CLI (containerd, CRI-O, unknown) have none.
 fn cli_for(cfg: &ContainersConfig, rt: ContainerRuntime) -> Option<PathBuf> {
-    cfg.runtime_cli
-        .clone()
-        .or_else(|| rt.cli_name().map(PathBuf::from))
+    cfg.runtime_cli.clone().or_else(|| rt.cli_name().map(PathBuf::from))
 }
 
 /// Makes `ctx` the context of a caller that may run in a container: attaches the container and
@@ -181,10 +177,8 @@ pub async fn apply(inner: &Inner, ctx: &mut CallerContext) {
 
 /// Relay caller: the container id the relay reported (unverified; nothing is inspected).
 pub fn reported(id: &str) -> ContainerInfo {
-    let mut c = ContainerInfo::bare(
-        id.chars().take(12).collect::<String>(),
-        ContainerRuntime::Unknown,
-    );
+    let mut c =
+        ContainerInfo::bare(id.chars().take(12).collect::<String>(), ContainerRuntime::Unknown);
     c.reported = true;
     c
 }
@@ -262,23 +256,13 @@ fn label(labels: &Option<HashMap<String, String>>, key: &str) -> Option<String> 
     labels
         .as_ref()
         .and_then(|l| l.get(key))
-        .map(|v| {
-            v.chars()
-                .filter(|c| !c.is_control())
-                .take(256)
-                .collect::<String>()
-        })
+        .map(|v| v.chars().filter(|c| !c.is_control()).take(256).collect::<String>())
         .filter(|v| !v.is_empty())
 }
 
 fn clean(v: Option<String>, max: usize) -> Option<String> {
-    v.map(|s| {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .take(max)
-            .collect::<String>()
-    })
-    .filter(|s| !s.is_empty())
+    v.map(|s| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>())
+        .filter(|s| !s.is_empty())
 }
 
 /// Parses the JSON of `inspect` (one object, or the array the CLI prints without `--format`).
@@ -310,10 +294,8 @@ pub fn parse_inspect(out: &[u8]) -> Option<Details> {
             .filter(|m| m.kind.as_deref() == Some("bind"))
             .filter_map(|m| {
                 let (s, d) = (PathBuf::from(m.source?), PathBuf::from(m.destination?));
-                (s.is_absolute() && d.is_absolute()).then_some(ContainerMount {
-                    source: s,
-                    destination: d,
-                })
+                (s.is_absolute() && d.is_absolute())
+                    .then_some(ContainerMount { source: s, destination: d })
             })
             .take(128)
             .collect(),
@@ -334,11 +316,7 @@ async fn inspect(cli: &Path, id: &str) -> Option<Details> {
     let mut stdout = child.stdout.take()?;
     let run = async {
         let mut buf = Vec::new();
-        (&mut stdout)
-            .take(MAX_OUTPUT as u64 + 1)
-            .read_to_end(&mut buf)
-            .await
-            .ok()?;
+        (&mut stdout).take(MAX_OUTPUT as u64 + 1).read_to_end(&mut buf).await.ok()?;
         let status = child.wait().await.ok()?;
         (status.success() && buf.len() <= MAX_OUTPUT).then_some(buf)
     };
@@ -362,10 +340,7 @@ mod tests {
         assert!(d.image_id.as_deref().unwrap().starts_with("sha256:aabb"));
         assert_eq!(d.compose_project.as_deref(), Some("shop"));
         assert_eq!(d.compose_service.as_deref(), Some("web"));
-        assert_eq!(
-            d.devcontainer_folder.as_deref(),
-            Some("/home/u/projects/shop")
-        );
+        assert_eq!(d.devcontainer_folder.as_deref(), Some("/home/u/projects/shop"));
         // bind mounts with absolute paths only (Linux paths: not absolute on Windows, where
         // containers are not detected anyway)
         #[cfg(unix)]
@@ -404,16 +379,9 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(dir.path().join("43")).unwrap();
-        std::fs::write(
-            dir.path().join("43/cgroup"),
-            "0::/user.slice/session-1.scope\n",
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("43/cgroup"), "0::/user.slice/session-1.scope\n").unwrap();
         let c = Containers::new(dir.path().to_owned());
-        assert_eq!(
-            c.detect(42),
-            Some((ContainerRuntime::Docker, "0123456789ab".to_owned()))
-        );
+        assert_eq!(c.detect(42), Some((ContainerRuntime::Docker, "0123456789ab".to_owned())));
         assert_eq!(c.detect(43), None);
         assert_eq!(c.detect(44), None);
         assert_eq!(c.detect(0), None);
@@ -434,20 +402,11 @@ mod tests {
     #[test]
     fn cli_choice() {
         let mut cfg = ContainersConfig::default();
-        assert_eq!(
-            cli_for(&cfg, ContainerRuntime::Docker),
-            Some("docker".into())
-        );
-        assert_eq!(
-            cli_for(&cfg, ContainerRuntime::Podman),
-            Some("podman".into())
-        );
+        assert_eq!(cli_for(&cfg, ContainerRuntime::Docker), Some("docker".into()));
+        assert_eq!(cli_for(&cfg, ContainerRuntime::Podman), Some("podman".into()));
         assert_eq!(cli_for(&cfg, ContainerRuntime::Crio), None);
         assert_eq!(cli_for(&cfg, ContainerRuntime::Unknown), None);
         cfg.runtime_cli = Some("/opt/bin/docker".into());
-        assert_eq!(
-            cli_for(&cfg, ContainerRuntime::Crio),
-            Some("/opt/bin/docker".into())
-        );
+        assert_eq!(cli_for(&cfg, ContainerRuntime::Crio), Some("/opt/bin/docker".into()));
     }
 }

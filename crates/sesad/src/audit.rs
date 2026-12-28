@@ -22,17 +22,9 @@ pub struct Audit {
 
 impl Audit {
     pub fn open(path: &Path, events: broadcast::Sender<Event>) -> std::io::Result<Self> {
-        let file = crate::os::private_options()
-            .create(true)
-            .append(true)
-            .open(path)?;
+        let file = crate::os::private_options().create(true).append(true).open(path)?;
         let stats = Stats::load(path, chrono::Utc::now());
-        Ok(Self {
-            stats,
-            file: Mutex::new(file),
-            path: path.to_owned(),
-            events,
-        })
+        Ok(Self { stats, file: Mutex::new(file), path: path.to_owned(), events })
     }
 
     pub fn record(&self, ev: AuditEvent) {
@@ -55,10 +47,8 @@ impl Audit {
         let Ok(text) = std::fs::read_to_string(&self.path) else {
             return Vec::new();
         };
-        let all: Vec<AuditEvent> = text
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+        let all: Vec<AuditEvent> =
+            text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
         let start = all.len().saturating_sub(n);
         all[start..].to_vec()
     }

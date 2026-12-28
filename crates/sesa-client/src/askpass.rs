@@ -33,11 +33,7 @@ pub const HELPER_NAME: &str = "sesa-askpass";
 pub fn is_helper_name(argv0: &std::ffi::OsStr) -> bool {
     let p = std::path::Path::new(argv0);
     // `sesa-askpass.exe` on Windows
-    let name = if cfg!(windows) {
-        p.file_stem()
-    } else {
-        p.file_name()
-    };
+    let name = if cfg!(windows) { p.file_stem() } else { p.file_name() };
     name.is_some_and(|n| n == HELPER_NAME)
 }
 
@@ -53,11 +49,7 @@ const WRAPPER_ENV: &[&str] = &["SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", ENV_SOCKET]
 #[allow(clippy::type_complexity)]
 fn parse_wrapper(
     args: &[std::ffi::OsString],
-) -> Option<(
-    Vec<(String, String)>,
-    &std::ffi::OsString,
-    &[std::ffi::OsString],
-)> {
+) -> Option<(Vec<(String, String)>, &std::ffi::OsString, &[std::ffi::OsString])> {
     if args.len() < 3 || args.first()?.to_str()? != ENV_WRAPPER_FLAG {
         return None;
     }
@@ -85,19 +77,13 @@ pub fn env_wrapper(args: &[std::ffi::OsString]) -> Option<i32> {
         eprintln!("sesa-askpass: only the OpenSSH client of the system is started");
         return Some(1);
     }
-    Some(
-        match std::process::Command::new(program)
-            .args(rest)
-            .envs(env)
-            .status()
-        {
-            Ok(st) => st.code().unwrap_or(1),
-            Err(e) => {
-                eprintln!("sesa-askpass: cannot run ssh: {e}");
-                1
-            }
-        },
-    )
+    Some(match std::process::Command::new(program).args(rest).envs(env).status() {
+        Ok(st) => st.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("sesa-askpass: cannot run ssh: {e}");
+            1
+        }
+    })
 }
 
 /// Parses the daemon's answer: `Ok(value)` or `Err(message)`.
@@ -120,11 +106,7 @@ pub fn run(prompt: &str) -> i32 {
     match ask(std::path::Path::new(&path), prompt) {
         Ok(v) => {
             let mut out = std::io::stdout().lock();
-            if out
-                .write_all(&v)
-                .and_then(|()| out.write_all(b"\n"))
-                .is_err()
-            {
+            if out.write_all(&v).and_then(|()| out.write_all(b"\n")).is_err() {
                 return 1;
             }
             let _ = out.flush();
@@ -139,11 +121,7 @@ pub fn run(prompt: &str) -> i32 {
 
 /// The prompt as one line without control characters.
 fn prompt_line(prompt: &str) -> String {
-    prompt
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(512)
-        .collect()
+    prompt.chars().map(|c| if c.is_control() { ' ' } else { c }).take(512).collect()
 }
 
 #[cfg(unix)]
@@ -154,8 +132,7 @@ fn ask(path: &std::path::Path, prompt: &str) -> Result<Zeroizing<Vec<u8>>, Strin
     let _ = s.set_read_timeout(t);
     let _ = s.set_write_timeout(t);
     let line = prompt_line(prompt);
-    s.write_all(line.as_bytes())
-        .map_err(|e| format!("sesa-askpass: {e}"))?;
+    s.write_all(line.as_bytes()).map_err(|e| format!("sesa-askpass: {e}"))?;
     let _ = s.shutdown(std::net::Shutdown::Write);
     let mut raw = Zeroizing::new(Vec::new());
     std::io::Read::by_ref(&mut s)
@@ -177,11 +154,7 @@ fn ask(path: &std::path::Path, prompt: &str) -> Result<Zeroizing<Vec<u8>>, Strin
             .map_err(|e| format!("sesa-askpass: cannot reach the daemon: {e}"))?;
         s.write_all(line.as_bytes()).await.map_err(err)?;
         let mut raw = Zeroizing::new(Vec::new());
-        (&mut s)
-            .take(70_000)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(err)?;
+        (&mut s).take(70_000).read_to_end(&mut raw).await.map_err(err)?;
         parse_answer(&raw)
     };
     // its own thread: the caller may already run inside a runtime
@@ -247,9 +220,7 @@ mod tests {
 
     #[test]
     fn helper_name() {
-        assert!(is_helper_name(
-            "/run/user/1/sesa-ssh-x/sesa-askpass".as_ref()
-        ));
+        assert!(is_helper_name("/run/user/1/sesa-ssh-x/sesa-askpass".as_ref()));
         assert!(is_helper_name("sesa-askpass".as_ref()));
         assert!(!is_helper_name("/usr/bin/sesa".as_ref()));
         assert!(!is_helper_name("sesa-askpass2".as_ref()));
@@ -271,10 +242,8 @@ mod tests {
             c.write_all(b"OK\ndummy-pass").await.unwrap();
             c.shutdown().await.unwrap();
         });
-        let v = tokio::task::spawn_blocking(move || ask(&sock, "Password: "))
-            .await
-            .unwrap()
-            .unwrap();
+        let v =
+            tokio::task::spawn_blocking(move || ask(&sock, "Password: ")).await.unwrap().unwrap();
         assert_eq!(v.as_slice(), b"dummy-pass");
         server.await.unwrap();
     }

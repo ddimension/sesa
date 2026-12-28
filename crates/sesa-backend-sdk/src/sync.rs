@@ -61,9 +61,7 @@ pub fn hub_retry_delay(failures: u32) -> Duration {
 
 /// Delay before retry number `attempts` (0 = first retry) of a failed item refresh.
 pub fn refresh_retry_delay(attempts: u32) -> Duration {
-    RETRY_BASE
-        .saturating_mul(1u32 << attempts.min(10))
-        .min(RETRY_MAX)
+    RETRY_BASE.saturating_mul(1u32 << attempts.min(10)).min(RETRY_MAX)
 }
 
 #[derive(Default)]
@@ -154,10 +152,7 @@ impl Gate {
                     drop(st);
                     return self.shared();
                 }
-                if st
-                    .last_end
-                    .is_some_and(|e| e + MIN_FULL_SYNC_INTERVAL > Instant::now())
-                {
+                if st.last_end.is_some_and(|e| e + MIN_FULL_SYNC_INTERVAL > Instant::now()) {
                     continue;
                 }
             }
@@ -195,14 +190,7 @@ impl RefreshQueue {
                 .map(|e| e.due)
                 .min()
                 .unwrap_or(now + DEBOUNCE);
-            m.insert(
-                id,
-                Entry {
-                    due,
-                    attempts: 0,
-                    added: now,
-                },
-            );
+            m.insert(id, Entry { due, attempts: 0, added: now });
         }
         self.notify.notify_one();
     }
@@ -228,15 +216,9 @@ impl RefreshQueue {
     /// Removes and returns the ids that are due (with their retry count).
     fn take_due(&self, now: Instant) -> Vec<(Uuid, u32)> {
         let mut m = self.map();
-        let ids: Vec<Uuid> = m
-            .iter()
-            .filter(|(_, e)| e.due <= now)
-            .map(|(k, _)| *k)
-            .collect();
-        let mut out: Vec<(Uuid, u32)> = ids
-            .into_iter()
-            .filter_map(|id| m.remove(&id).map(|e| (id, e.attempts)))
-            .collect();
+        let ids: Vec<Uuid> = m.iter().filter(|(_, e)| e.due <= now).map(|(k, _)| *k).collect();
+        let mut out: Vec<(Uuid, u32)> =
+            ids.into_iter().filter_map(|id| m.remove(&id).map(|e| (id, e.attempts))).collect();
         out.sort();
         out
     }
@@ -244,11 +226,7 @@ impl RefreshQueue {
     /// Puts a failed id back, unless a newer notification for it arrived meanwhile.
     fn requeue(&self, id: Uuid, attempts: u32, due: Instant) {
         let mut m = self.map();
-        m.entry(id).or_insert(Entry {
-            due,
-            attempts,
-            added: Instant::now(),
-        });
+        m.entry(id).or_insert(Entry { due, attempts, added: Instant::now() });
         drop(m);
         self.notify.notify_one();
     }
@@ -273,9 +251,7 @@ enum Failure {
 fn classify(e: &BackendError) -> Failure {
     match e {
         BackendError::Network(_) => Failure::Retry { after: None },
-        BackendError::RateLimited { retry_after } => Failure::Retry {
-            after: *retry_after,
-        },
+        BackendError::RateLimited { retry_after } => Failure::Retry { after: *retry_after },
         BackendError::NotUnlocked
         | BackendError::Auth(_)
         | BackendError::SessionExpired(_)
@@ -540,23 +516,13 @@ mod tests {
 
     #[test]
     fn failures_are_classified() {
+        assert_eq!(classify(&BackendError::Network("x".into())), Failure::Retry { after: None });
         assert_eq!(
-            classify(&BackendError::Network("x".into())),
-            Failure::Retry { after: None }
-        );
-        assert_eq!(
-            classify(&BackendError::RateLimited {
-                retry_after: Some(Duration::from_secs(90))
-            }),
-            Failure::Retry {
-                after: Some(Duration::from_secs(90))
-            }
+            classify(&BackendError::RateLimited { retry_after: Some(Duration::from_secs(90)) }),
+            Failure::Retry { after: Some(Duration::from_secs(90)) }
         );
         assert_eq!(classify(&BackendError::NotUnlocked), Failure::Drop);
-        assert_eq!(
-            classify(&BackendError::Internal("decrypt".into())),
-            Failure::FullSync
-        );
+        assert_eq!(classify(&BackendError::Internal("decrypt".into())), Failure::FullSync);
     }
 
     #[tokio::test(start_paused = true)]
@@ -603,11 +569,7 @@ mod tests {
             ctl.request_full_sync(&ops, Vec::new());
         }
         advance(30_000).await;
-        assert_eq!(
-            ops.full_syncs.load(Ordering::SeqCst),
-            0,
-            "inside the window"
-        );
+        assert_eq!(ops.full_syncs.load(Ordering::SeqCst), 0, "inside the window");
         advance(31_000).await;
         assert_eq!(ops.full_syncs.load(Ordering::SeqCst), 1);
         assert_eq!(ops.announced.load(Ordering::SeqCst), 1);
@@ -640,10 +602,7 @@ mod tests {
         ctl.queue.add(id(2));
         ctl.queue.add(id(1));
         advance(900).await;
-        assert!(
-            ops.refreshes.lock().unwrap().is_empty(),
-            "window still open"
-        );
+        assert!(ops.refreshes.lock().unwrap().is_empty(), "window still open");
         advance(200).await;
         assert_eq!(*ops.refreshes.lock().unwrap(), vec![id(1), id(2)]);
         assert_eq!(ops.full_syncs.load(Ordering::SeqCst), 0);
@@ -675,17 +634,11 @@ mod tests {
         assert!(ops.refreshes.lock().unwrap().is_empty());
         assert_eq!(ctl.queue.len(), 1, "kept for a retry");
         advance(29_000).await;
-        assert!(
-            ops.refreshes.lock().unwrap().is_empty(),
-            "first retry after 30 s"
-        );
+        assert!(ops.refreshes.lock().unwrap().is_empty(), "first retry after 30 s");
         advance(2_000).await; // 30 s after the failure: second failure
         assert_eq!(ctl.queue.len(), 1);
         advance(58_000).await;
-        assert!(
-            ops.refreshes.lock().unwrap().is_empty(),
-            "second retry after 60 s"
-        );
+        assert!(ops.refreshes.lock().unwrap().is_empty(), "second retry after 60 s");
         advance(2_000).await;
         assert_eq!(*ops.refreshes.lock().unwrap(), vec![id(7)]);
         assert!(ctl.queue.is_empty());
@@ -701,11 +654,7 @@ mod tests {
         ctl.queue.add(id(1));
         ctl.queue.add(id(2));
         advance(2_100).await;
-        assert_eq!(
-            ops.full_syncs.load(Ordering::SeqCst),
-            0,
-            "inside the window"
-        );
+        assert_eq!(ops.full_syncs.load(Ordering::SeqCst), 0, "inside the window");
         advance(61_000).await;
         assert_eq!(ops.full_syncs.load(Ordering::SeqCst), 1);
         worker.abort();

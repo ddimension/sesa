@@ -184,10 +184,7 @@ async fn screensavers(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), Str
     };
     let targets = [
         ("org.gnome.ScreenSaver", "/org/gnome/ScreenSaver"),
-        (
-            "org.freedesktop.ScreenSaver",
-            "/org/freedesktop/ScreenSaver",
-        ),
+        ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver"),
         ("org.freedesktop.ScreenSaver", "/ScreenSaver"),
     ];
     let mut tasks = Vec::new();
@@ -262,11 +259,7 @@ mod tests {
     use super::*;
 
     fn cfg(screen: bool, sleep: bool, idle: u64) -> LockConfig {
-        LockConfig {
-            on_screen_lock: screen,
-            on_sleep: sleep,
-            idle_lock_secs: idle,
-        }
+        LockConfig { on_screen_lock: screen, on_sleep: sleep, idle_lock_secs: idle }
     }
 
     #[test]
@@ -281,10 +274,7 @@ mod tests {
         }
         assert_eq!(decide(&c, SessionEvent::LockedHint(false)), None);
         assert_eq!(decide(&c, SessionEvent::ScreenSaver(false)), None);
-        assert_eq!(
-            decide(&cfg(false, true, 0), SessionEvent::SessionLock),
-            None
-        );
+        assert_eq!(decide(&cfg(false, true, 0), SessionEvent::SessionLock), None);
     }
 
     #[test]
@@ -293,14 +283,8 @@ mod tests {
             decide(&cfg(true, true, 0), SessionEvent::PrepareForSleep(true)),
             Some(CAUSE_SLEEP)
         );
-        assert_eq!(
-            decide(&cfg(true, true, 0), SessionEvent::PrepareForSleep(false)),
-            None
-        );
-        assert_eq!(
-            decide(&cfg(true, false, 0), SessionEvent::PrepareForSleep(true)),
-            None
-        );
+        assert_eq!(decide(&cfg(true, true, 0), SessionEvent::PrepareForSleep(false)), None);
+        assert_eq!(decide(&cfg(true, false, 0), SessionEvent::PrepareForSleep(true)), None);
     }
 
     #[test]

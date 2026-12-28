@@ -14,10 +14,9 @@ const MAP: &str = "DB_USER=username, DB_PASS=password";
 
 fn values(r: &Response) -> Vec<(String, String)> {
     match r {
-        Response::AccessGranted { values, .. } => values
-            .iter()
-            .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-            .collect(),
+        Response::AccessGranted { values, .. } => {
+            values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect()
+        }
         other => panic!("expected access_granted, got {other:?}"),
     }
 }
@@ -43,18 +42,13 @@ async fn t01_pairing() {
     let mut ap = h.approver().await;
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "Claude".into(),
-        },
+        ClientAuth::Pairing { display_name: "Claude".into() },
     )
     .await;
     // pairing role cannot access
     assert!(matches!(
         p.access(LOGIN, MAP, false).await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
     let Response::PairPending { request_id, code } = p
         .call(Request::PairStart {
@@ -69,62 +63,35 @@ async fn t01_pairing() {
     else {
         panic!()
     };
-    let Event::NewApprovalRequest { pending } = ap
-        .event_where(|e| matches!(e, Event::NewApprovalRequest { .. }))
-        .await
+    let Event::NewApprovalRequest { pending } =
+        ap.event_where(|e| matches!(e, Event::NewApprovalRequest { .. })).await
     else {
         panic!()
     };
     assert_eq!(pending.id, request_id);
     assert!(matches!(&pending.kind, PendingKind::Pairing { code: c, .. } if *c == code));
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!()
     };
     let (mut agent, reply) = h.connect_agent(token.as_ref().unwrap().expose()).await;
-    assert!(matches!(
-        reply,
-        HelloReply::Accepted(ServerHello {
-            role: Role::Agent { .. },
-            ..
-        })
-    ));
-    assert!(matches!(
-        agent.call(Request::ListGrants).await,
-        Response::Grants { .. }
-    ));
+    assert!(matches!(reply, HelloReply::Accepted(ServerHello { role: Role::Agent { .. }, .. })));
+    assert!(matches!(agent.call(Request::ListGrants).await, Response::Grants { .. }));
     assert!(matches!(
         agent.call(Request::Status).await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
-    let (_, reply) = h
-        .connect_agent("sesa_wrongwrongwrongwrongwrongwrongwrongwrongwro")
-        .await;
-    assert!(matches!(
-        reply,
-        HelloReply::Rejected {
-            code: ErrorCode::Unauthorized,
-            ..
-        }
-    ));
+    let (_, reply) = h.connect_agent("sesa_wrongwrongwrongwrongwrongwrongwrongwrongwro").await;
+    assert!(matches!(reply, HelloReply::Rejected { code: ErrorCode::Unauthorized, .. }));
     let (_, reply) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Approver {
-            secret: SecretValue::new("nope"),
-        },
+        ClientAuth::Approver { secret: SecretValue::new("nope") },
     )
     .await;
     assert!(matches!(reply, HelloReply::Rejected { .. }));
     // token is stored as hash only
     let agents = h.daemon.store().agents().unwrap();
-    assert_ne!(
-        agents[0].token_hash.as_ref().unwrap().as_hex(),
-        token.as_ref().unwrap().expose()
-    );
+    assert_ne!(agents[0].token_hash.as_ref().unwrap().as_hex(), token.as_ref().unwrap().expose());
 }
 
 #[tokio::test]
@@ -132,13 +99,9 @@ async fn t01b_pairing_rate_limit() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let _ = &mut ap;
-    let (mut p, _) = Client::connect(
-        h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "x".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(h.daemon.socket_path(), ClientAuth::Pairing { display_name: "x".into() })
+            .await;
     for i in 0..5 {
         let r = p
             .call(Request::PairStart {
@@ -162,10 +125,7 @@ async fn t01b_pairing_rate_limit() {
             relay: None
         })
         .await,
-        Response::Error {
-            code: ErrorCode::RateLimited,
-            ..
-        }
+        Response::Error { code: ErrorCode::RateLimited, .. }
     ));
 }
 
@@ -181,12 +141,9 @@ async fn t02_access_without_grant_then_allowed() {
         panic!()
     };
     assert_eq!(pending.id, request_id);
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert_eq!(requests.len(), 1);
-    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     let r = agent.call(Request::WaitDecision { request_id }).await;
     assert_eq!(
         values(&r),
@@ -199,9 +156,7 @@ async fn t02_access_without_grant_then_allowed() {
     let r = agent.access("demo-login", MAP, false).await;
     assert_eq!(values(&r).len(), 2);
     // wildcard expands (not covered by the mapping above -> `*` is a different selector)
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].targets, vec!["DB_USER", "DB_PASS"]);
     // wait:true flow
@@ -212,15 +167,9 @@ async fn t02_access_without_grant_then_allowed() {
                 && !matches!(e, Event::NewApprovalRequest { pending } if pending.id == request_id)
         })
         .await;
-    let Event::NewApprovalRequest { pending } = ev else {
-        panic!()
-    };
-    ap.decide(pending.id, true, GrantDuration::For(60), None)
-        .await;
-    assert_eq!(
-        values(&a2.await.unwrap()),
-        vec![("O".into(), secrets::ORG_PASSWORD.into())]
-    );
+    let Event::NewApprovalRequest { pending } = ev else { panic!() };
+    ap.decide(pending.id, true, GrantDuration::For(60), None).await;
+    assert_eq!(values(&a2.await.unwrap()), vec![("O".into(), secrets::ORG_PASSWORD.into())]);
 }
 
 #[tokio::test]
@@ -235,13 +184,8 @@ async fn t02b_empty_field_gives_clear_message() {
     else {
         panic!("expected immediate denial")
     };
-    assert_eq!(
-        reason,
-        "field \"username\" is empty or does not exist on item \"empty-user\""
-    );
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    assert_eq!(reason, "field \"username\" is empty or does not exist on item \"empty-user\"");
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(requests.is_empty(), "no approval prompt expected");
     assert!(!reason.contains(secrets::RO_PASSWORD));
     // Mapping without the empty field works.
@@ -249,8 +193,7 @@ async fn t02b_empty_field_gives_clear_message() {
     else {
         panic!()
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let r = agent.call(Request::WaitDecision { request_id }).await;
     assert_eq!(values(&r), vec![("P".into(), secrets::RO_PASSWORD.into())]);
 }
@@ -260,58 +203,32 @@ async fn t03_lease_expiry_and_renewal() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let r = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(24 * 3600))
-        .await;
-    let Response::AccessGranted {
-        lease_expires_at: l1,
-        ..
-    } = r
-    else {
-        panic!()
-    };
+    let r = agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(24 * 3600)).await;
+    let Response::AccessGranted { lease_expires_at: l1, .. } = r else { panic!() };
     h.clock.advance_secs(1800);
-    let Response::AccessGranted {
-        lease_expires_at: l2,
-        ..
-    } = agent.access(LOGIN, MAP, false).await
+    let Response::AccessGranted { lease_expires_at: l2, .. } =
+        agent.access(LOGIN, MAP, false).await
     else {
         panic!()
     };
     assert!(l2 > l1, "access within the interval renews the lease");
-    let Response::Renewed {
-        lease_expires_at: l3,
-    } = agent.call(Request::Renew).await
-    else {
+    let Response::Renewed { lease_expires_at: l3 } = agent.call(Request::Renew).await else {
         panic!()
     };
     assert!(l3 >= l2);
     h.clock.advance_secs(3601);
-    assert!(matches!(
-        agent.call(Request::Renew).await,
-        Response::AccessDenied { .. }
-    ));
+    assert!(matches!(agent.call(Request::Renew).await, Response::AccessDenied { .. }));
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(matches!(
         requests[0].kind,
-        PendingKind::Access {
-            why: sesa_core::policy::ApprovalReason::LeaseExpired,
-            ..
-        }
+        PendingKind::Access { why: sesa_core::policy::ApprovalReason::LeaseExpired, .. }
     ));
     ap.decide(request_id, true, GrantDuration::Once, None).await;
-    assert_eq!(
-        values(&agent.call(Request::WaitDecision { request_id }).await).len(),
-        2
-    );
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    assert_eq!(values(&agent.call(Request::WaitDecision { request_id }).await).len(), 2);
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 1, "lease renewal creates no new grant");
     assert!(!grants[0].once);
     // access works without prompt again
@@ -323,22 +240,14 @@ async fn t04_unlimited_grant_lapsed_lease() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::Unlimited)
-        .await;
+    agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::Unlimited).await;
     h.clock.advance_secs(10 * 3600);
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    ap.decide(request_id, true, GrantDuration::Unlimited, Some(3600))
-        .await;
-    assert_eq!(
-        values(&agent.call(Request::WaitDecision { request_id }).await).len(),
-        2
-    );
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    ap.decide(request_id, true, GrantDuration::Unlimited, Some(3600)).await;
+    assert_eq!(values(&agent.call(Request::WaitDecision { request_id }).await).len(), 2);
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].status, GrantStatus::Active);
     assert_eq!(grants[0].expires_at, None);
@@ -353,19 +262,8 @@ async fn t04b_unlimited_denied_by_policy() {
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    let r = ap
-        .decide_raw(request_id, true, GrantDuration::Unlimited, None, None, None)
-        .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    let r = ap.decide_raw(request_id, true, GrantDuration::Unlimited, None, None, None).await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
 }
 
 #[tokio::test]
@@ -374,23 +272,13 @@ async fn t05_once_grant_is_consumed() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     assert_eq!(
-        values(
-            &agent
-                .access_approved(&mut ap, LOGIN, MAP, GrantDuration::Once)
-                .await
-        )
-        .len(),
+        values(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::Once).await).len(),
         2
     );
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants[0].status, GrantStatus::Consumed);
     assert_eq!(grants[0].uses, 1);
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessPending { .. }));
 }
 
 #[tokio::test]
@@ -402,17 +290,14 @@ async fn t05b_dry_run_consumes_nothing() {
     let Response::AccessPending { request_id } = agent.access_dry(LOGIN, MAP, false).await else {
         panic!("expected pending")
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::AccessGranted { values, .. } =
         agent.call(Request::WaitDecision { request_id }).await
     else {
         panic!("expected granted")
     };
     assert!(values.is_empty());
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants[0].status, GrantStatus::Active);
     assert_eq!(grants[0].uses, 0);
     // A second dry run is covered by the grant and still consumes nothing.
@@ -422,9 +307,7 @@ async fn t05b_dry_run_consumes_nothing() {
     assert!(values.is_empty());
     // The real access uses the once grant without a new approval.
     assert_eq!(values_of(&agent.access(LOGIN, MAP, false).await), 2);
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants[0].status, GrantStatus::Consumed);
     assert_eq!(grants[0].uses, 1);
 }
@@ -438,23 +321,16 @@ async fn t06_not_covered_and_agent_fields() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, "DB_USER=username", GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, LOGIN, "DB_USER=username", GrantDuration::For(3600)).await;
     let Response::AccessPending { request_id } =
         agent.access(LOGIN, "DB_PASS=password", false).await
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(matches!(
         requests[0].kind,
-        PendingKind::Access {
-            why: sesa_core::policy::ApprovalReason::FieldsNotCovered,
-            ..
-        }
+        PendingKind::Access { why: sesa_core::policy::ApprovalReason::FieldsNotCovered, .. }
     ));
     // override with an agent_* field is rejected, request stays pending
     let r = ap
@@ -467,23 +343,11 @@ async fn t06_not_covered_and_agent_fields() {
             None,
         )
         .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
-    ap.decide(request_id, true, GrantDuration::For(3600), None)
-        .await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
+    ap.decide(request_id, true, GrantDuration::For(3600), None).await;
     agent.call(Request::WaitDecision { request_id }).await;
     // an approval creates a new, independent grant (no merging)
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 2);
     assert_eq!(grants[0].targets, vec!["DB_USER"]);
     assert_eq!(grants[1].targets, vec!["DB_PASS"]);
@@ -497,80 +361,39 @@ async fn t07_locked_and_login_flow() {
     let h = H::start(BASE_CONFIG, MockFactory::new().with_totp("424242")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessDenied { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessDenied { .. }));
     let id = ap.send(Request::LoginStart { account: alice() }).await;
-    let Response::LoginPrompt {
-        session,
-        kind: LoginPromptKind::MasterPassword,
-    } = ap.recv(id).await
+    let Response::LoginPrompt { session, kind: LoginPromptKind::MasterPassword } =
+        ap.recv(id).await
     else {
         panic!()
     };
     assert_eq!(
-        ap.call(Request::LoginInput {
-            session,
-            value: SecretValue::new(secrets::MASTER_PASSWORD)
-        })
-        .await,
+        ap.call(Request::LoginInput { session, value: SecretValue::new(secrets::MASTER_PASSWORD) })
+            .await,
         Response::Ok
     );
-    let Response::LoginPrompt {
-        kind: LoginPromptKind::Totp,
-        ..
-    } = ap.recv(id).await
-    else {
+    let Response::LoginPrompt { kind: LoginPromptKind::Totp, .. } = ap.recv(id).await else {
         panic!()
     };
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("424242"),
-    })
-    .await;
-    assert!(matches!(
-        ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Done,
-            ..
-        }
-    ));
-    let Response::Status { accounts } = ap.call(Request::Status).await else {
-        panic!()
-    };
+    ap.call(Request::LoginInput { session, value: SecretValue::new("424242") }).await;
+    assert!(matches!(ap.recv(id).await, Response::LoginPrompt { kind: LoginPromptKind::Done, .. }));
+    let Response::Status { accounts } = ap.call(Request::Status).await else { panic!() };
     assert_eq!(accounts[0].status, sesa_backend::BackendStatus::Unlocked);
     assert_eq!(
-        values(
-            &agent
-                .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(60))
-                .await
-        )
-        .len(),
+        values(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(60)).await).len(),
         2
     );
     // lock again -> denied
     assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessDenied { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessDenied { .. }));
     // wrong password -> failed
     let id = ap.send(Request::LoginStart { account: alice() }).await;
-    let Response::LoginPrompt { session, .. } = ap.recv(id).await else {
-        panic!()
-    };
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("wrong"),
-    })
-    .await;
+    let Response::LoginPrompt { session, .. } = ap.recv(id).await else { panic!() };
+    ap.call(Request::LoginInput { session, value: SecretValue::new("wrong") }).await;
     assert!(matches!(
         ap.recv(id).await,
-        Response::LoginPrompt {
-            kind: LoginPromptKind::Failed { .. },
-            ..
-        }
+        Response::LoginPrompt { kind: LoginPromptKind::Failed { .. }, .. }
     ));
 }
 
@@ -588,13 +411,7 @@ async fn t11_approval_timeout() {
     assert!(audit_kinds(&h).contains(&AuditKind::ApprovalTimedOut));
     let Event::ApprovalResolved { outcome, .. } = ap
         .event_where(|e| {
-            matches!(
-                e,
-                Event::ApprovalResolved {
-                    outcome: ApprovalOutcome::TimedOut,
-                    ..
-                }
-            )
+            matches!(e, Event::ApprovalResolved { outcome: ApprovalOutcome::TimedOut, .. })
         })
         .await
     else {
@@ -611,8 +428,7 @@ async fn t11b_deny_and_reprompt() {
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id }).await,
         Response::AccessDenied { .. }
@@ -628,25 +444,10 @@ async fn t11b_deny_and_reprompt() {
     else {
         panic!()
     };
+    let r = ap.decide_raw(request_id, true, GrantDuration::Once, None, None, None).await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }));
     let r = ap
-        .decide_raw(request_id, true, GrantDuration::Once, None, None, None)
-        .await;
-    assert!(matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
-    ));
-    let r = ap
-        .decide_raw(
-            request_id,
-            true,
-            GrantDuration::Once,
-            None,
-            None,
-            Some("reprompt-confirmed"),
-        )
+        .decide_raw(request_id, true, GrantDuration::Once, None, None, Some("reprompt-confirmed"))
         .await;
     assert_eq!(r, Response::Ok);
 }
@@ -657,32 +458,14 @@ async fn t13_audit_has_no_secret_values() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let id = ap.send(Request::LoginStart { account: alice() }).await;
-    let Response::LoginPrompt { session, .. } = ap.recv(id).await else {
-        panic!()
-    };
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new(secrets::MASTER_PASSWORD),
-    })
-    .await;
-    ap.recv(id).await;
-    ap.call(Request::LoginInput {
-        session,
-        value: SecretValue::new("424242"),
-    })
-    .await;
-    ap.recv(id).await;
-    agent
-        .access_approved(&mut ap, LOGIN, "*", GrantDuration::For(3600))
+    let Response::LoginPrompt { session, .. } = ap.recv(id).await else { panic!() };
+    ap.call(Request::LoginInput { session, value: SecretValue::new(secrets::MASTER_PASSWORD) })
         .await;
-    agent
-        .access_approved(
-            &mut ap,
-            "org-item",
-            "A=password, B=username",
-            GrantDuration::Once,
-        )
-        .await;
+    ap.recv(id).await;
+    ap.call(Request::LoginInput { session, value: SecretValue::new("424242") }).await;
+    ap.recv(id).await;
+    agent.access_approved(&mut ap, LOGIN, "*", GrantDuration::For(3600)).await;
+    agent.access_approved(&mut ap, "org-item", "A=password, B=username", GrantDuration::Once).await;
     let log = std::fs::read_to_string(h.daemon.state_dir().join("audit.jsonl")).unwrap();
     assert!(log.lines().count() > 5);
     for s in secrets::ALL.iter().copied().chain(["424242"]) {
@@ -690,39 +473,25 @@ async fn t13_audit_has_no_secret_values() {
     }
     let db = std::fs::read(h.daemon.state_dir().join("sesa.db")).unwrap();
     for s in secrets::ALL {
-        assert!(
-            !db.windows(s.len()).any(|w| w == s.as_bytes()),
-            "db leaks a secret value"
-        );
+        assert!(!db.windows(s.len()).any(|w| w == s.as_bytes()), "db leaks a secret value");
     }
     // Unix only: file modes and socket files.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         for f in ["audit.jsonl", "sesa.db", "approver.key"] {
-            let m = std::fs::metadata(h.daemon.state_dir().join(f))
-                .unwrap()
-                .permissions()
-                .mode();
+            let m = std::fs::metadata(h.daemon.state_dir().join(f)).unwrap().permissions().mode();
             assert_eq!(m & 0o077, 0, "{f} must be private");
         }
-        let m = std::fs::metadata(h.daemon.socket_path())
-            .unwrap()
-            .permissions()
-            .mode();
+        let m = std::fs::metadata(h.daemon.socket_path()).unwrap().permissions().mode();
         assert_eq!(m & 0o077, 0);
     }
 }
 
 async fn status(ap: &mut Client) -> Vec<String> {
     let r = ap.call(Request::Status).await;
-    let Response::Status { accounts } = r else {
-        panic!("{r:?}")
-    };
-    accounts
-        .into_iter()
-        .map(|a| a.account.to_string())
-        .collect()
+    let Response::Status { accounts } = r else { panic!("{r:?}") };
+    accounts.into_iter().map(|a| a.account.to_string()).collect()
 }
 
 #[tokio::test]
@@ -730,9 +499,7 @@ async fn t14_config_reload() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
     assert_eq!(status(&mut ap).await, vec!["alice"]);
 
     // add an account
@@ -774,9 +541,8 @@ async fn t14_config_reload() {
 
     // remove alice: locked + dropped, grants stay, access denied with a clear reason
     let alice_backend = h.factory.backend(&alice()).unwrap();
-    let only_bob = BASE_CONFIG
-        .replace("id = \"alice\"", "id = \"bob\"")
-        .replace("alice@home.example", "b@x");
+    let only_bob =
+        BASE_CONFIG.replace("id = \"alice\"", "id = \"bob\"").replace("alice@home.example", "b@x");
     std::fs::write(&h.config_path, &only_bob).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert!(rep.removed.contains(&"alice".to_owned()));
@@ -787,9 +553,7 @@ async fn t14_config_reload() {
         matches!(&r, Response::AccessDenied { reason } if reason.contains("not configured")),
         "{r:?}"
     );
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     // grants of an account that is not configured (no signing key) are not listed
     assert_eq!(grants.len(), 0);
 
@@ -798,10 +562,7 @@ async fn t14_config_reload() {
     std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
     h.daemon.reload_config().await.unwrap();
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessPending { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessPending { .. }));
 
     // changed instance URL = remove + add (new backend)
     let n = h.factory.created_count();
@@ -879,16 +640,10 @@ async fn t16b_approval_pattern_must_cover_the_command_and_bind_ssh_strings() {
     for (cmd, bad, good) in [
         ("psql -c 'select 1'", Some("npm *"), "psql *"),
         ("ssh root@web1 uptime", None, "ssh root@web1 *"),
-        (
-            "ssh root@web2 uptime",
-            Some("ssh web* *"),
-            "ssh root@web2 *",
-        ),
+        ("ssh root@web2 uptime", Some("ssh web* *"), "ssh root@web2 *"),
     ] {
         let r = agent.access_cmd(LOGIN, MAP, cmd).await;
-        let Response::AccessPending { request_id } = r else {
-            panic!("{cmd}: {r:?}")
-        };
+        let Response::AccessPending { request_id } = r else { panic!("{cmd}: {r:?}") };
         ap.event_where(is_access_request).await;
         let decide = |pattern: Option<&str>, duration| Request::Decide {
             request_id,
@@ -911,20 +666,11 @@ async fn t16b_approval_pattern_must_cover_the_command_and_bind_ssh_strings() {
         for d in [GrantDuration::For(3600), GrantDuration::Once] {
             let r = ap.call(decide(bad, d)).await;
             assert!(
-                matches!(
-                    &r,
-                    Response::Error {
-                        code: ErrorCode::BadRequest,
-                        ..
-                    }
-                ),
+                matches!(&r, Response::Error { code: ErrorCode::BadRequest, .. }),
                 "{cmd} / {bad:?} / {d:?}: {r:?}"
             );
         }
-        assert_eq!(
-            ap.call(decide(Some(good), GrantDuration::For(3600))).await,
-            Response::Ok
-        );
+        assert_eq!(ap.call(decide(Some(good), GrantDuration::For(3600))).await, Response::Ok);
         assert!(matches!(
             agent.call(Request::WaitDecision { request_id }).await,
             Response::AccessGranted { .. }
@@ -947,12 +693,9 @@ async fn t16_command_binding_and_output_mode() {
     let Event::NewApprovalRequest { pending } = ap.event_where(is_access_request).await else {
         panic!()
     };
-    let PendingKind::Access { command, .. } = &pending.kind else {
-        panic!()
-    };
+    let PendingKind::Access { command, .. } = &pending.kind else { panic!() };
     assert_eq!(command.as_deref(), Some("psql -c 'select 1'"));
-    ap.decide_restricted(request_id, OutputMode::ExitCodeOnly, Some("psql *"))
-        .await;
+    ap.decide_restricted(request_id, OutputMode::ExitCodeOnly, Some("psql *")).await;
     let Response::AccessGranted { output_mode, .. } =
         agent.call(Request::WaitDecision { request_id }).await
     else {
@@ -962,13 +705,7 @@ async fn t16_command_binding_and_output_mode() {
     // Matching command: no prompt, same output mode.
     let r = agent.access_cmd(LOGIN, MAP, "psql -c 'select 2'").await;
     assert!(
-        matches!(
-            r,
-            Response::AccessGranted {
-                output_mode: OutputMode::ExitCodeOnly,
-                ..
-            }
-        ),
+        matches!(r, Response::AccessGranted { output_mode: OutputMode::ExitCodeOnly, .. }),
         "{r:?}"
     );
     // Other or missing command, or reveal mode: approval needed again.
@@ -980,9 +717,7 @@ async fn t16_command_binding_and_output_mode() {
         };
         assert!(matches!(r, Response::AccessPending { .. }), "{cmd}: {r:?}");
     }
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants[0].command_pattern.as_deref(), Some("psql *"));
     assert_eq!(grants[0].output_mode, OutputMode::ExitCodeOnly);
     assert!(grants[0].mapping.contains("DB_PASS"));
@@ -1002,12 +737,9 @@ async fn trailing_whitespace_of_the_command_is_ignored() {
     let Event::NewApprovalRequest { pending } = ap.event_where(is_access_request).await else {
         panic!()
     };
-    let PendingKind::Access { command, .. } = &pending.kind else {
-        panic!()
-    };
+    let PendingKind::Access { command, .. } = &pending.kind else { panic!() };
     assert_eq!(command.as_deref(), Some("psql -c 'select 1'"));
-    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql -c 'select 1'"))
-        .await;
+    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql -c 'select 1'")).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id }).await,
         Response::AccessGranted { .. }
@@ -1015,17 +747,13 @@ async fn trailing_whitespace_of_the_command_is_ignored() {
     // the exact pattern covers the same command with or without trailing blanks
     for cmd in ["psql -c 'select 1'", "psql -c 'select 1' \t"] {
         let r = agent.access_cmd(LOGIN, MAP, cmd).await;
-        assert!(
-            matches!(r, Response::AccessGranted { .. }),
-            "{cmd:?}: {r:?}"
-        );
+        assert!(matches!(r, Response::AccessGranted { .. }), "{cmd:?}: {r:?}");
     }
 }
 
 async fn grant_with(ap: &mut Client, agent: &mut Client, map: &str) -> sesa_core::ids::GrantId {
-    let Response::AccessGranted { grant_id, .. } = agent
-        .access_approved(ap, LOGIN, map, GrantDuration::For(3600))
-        .await
+    let Response::AccessGranted { grant_id, .. } =
+        agent.access_approved(ap, LOGIN, map, GrantDuration::For(3600)).await
     else {
         panic!()
     };
@@ -1033,11 +761,7 @@ async fn grant_with(ap: &mut Client, agent: &mut Client, map: &str) -> sesa_core
 }
 
 async fn update(ap: &mut Client, id: sesa_core::ids::GrantId, changes: GrantChanges) -> Response {
-    ap.call(Request::UpdateGrant {
-        grant_id: id,
-        changes,
-    })
-    .await
+    ap.call(Request::UpdateGrant { grant_id: id, changes }).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1065,37 +789,23 @@ async fn t20_update_grant_attributes_and_mirror() {
         },
     )
     .await;
-    let Response::GrantUpdated { grant } = r else {
-        panic!("{r:?}")
-    };
+    let Response::GrantUpdated { grant } = r else { panic!("{r:?}") };
     assert_eq!(grant.expires_at, None);
     assert!(!grant.once);
     assert_eq!(grant.mapping.to_string(), "DB_PASS=password");
     assert_eq!(grant.reason, "new reason SECRETWORD");
-    assert_eq!(
-        grant.output_mode,
-        sesa_core::model::OutputMode::ExitCodeOnly
-    );
+    assert_eq!(grant.output_mode, sesa_core::model::OutputMode::ExitCodeOnly);
     assert_eq!(grant.command_pattern.as_deref(), Some("psql *"));
-    assert_eq!(
-        grant.bindings.cwd_prefix.as_deref(),
-        Some(std::path::Path::new(WORK))
-    );
+    assert_eq!(grant.bindings.cwd_prefix.as_deref(), Some(std::path::Path::new(WORK)));
     assert_eq!(h.daemon.store().grant(id).unwrap().unwrap(), *grant);
     events
         .event_where(|e| matches!(e, Event::GrantChanged { grant_id, .. } if *grant_id == id))
         .await;
     // audit lists attributes, never values
     let ev = h.daemon.audit_tail(100);
-    let e = ev
-        .iter()
-        .find(|e| e.kind == AuditKind::GrantUpdated)
-        .unwrap();
+    let e = ev.iter().find(|e| e.kind == AuditKind::GrantUpdated).unwrap();
     let d = e.detail.as_deref().unwrap();
-    assert_eq!(
-        d,
-        "changed=mapping,expires,reason,output_mode,command_pattern,cwd_prefix"
-    );
+    assert_eq!(d, "changed=mapping,expires,reason,output_mode,command_pattern,cwd_prefix");
     assert!(!format!("{ev:?}").contains("SECRETWORD"));
     // clearing the pattern, once
     let Response::GrantUpdated { grant } = update(
@@ -1121,51 +831,20 @@ async fn t21_update_grant_rejections() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let id = grant_with(&mut ap, &mut agent, MAP).await;
     // agents cannot edit
-    let r = update(
-        &mut agent,
-        id,
-        GrantChanges {
-            reason: Some("x".into()),
-            ..Default::default()
-        },
-    )
-    .await;
-    assert!(matches!(
-        r,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
-    ));
+    let r = update(&mut agent, id, GrantChanges { reason: Some("x".into()), ..Default::default() })
+        .await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::Forbidden, .. }));
     // missing field, agent_* field, empty change set
     for map in ["X=field:nothing-here", "X=field:agent_foo"] {
-        let r = update(
-            &mut ap,
-            id,
-            GrantChanges {
-                mapping: Some(map.into()),
-                ..Default::default()
-            },
-        )
-        .await;
-        assert!(
-            matches!(
-                r,
-                Response::Error {
-                    code: ErrorCode::BadRequest,
-                    ..
-                }
-            ),
-            "{map}: {r:?}"
-        );
+        let r =
+            update(&mut ap, id, GrantChanges { mapping: Some(map.into()), ..Default::default() })
+                .await;
+        assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{map}: {r:?}");
     }
     if let Response::Error { message, .. } = update(
         &mut ap,
         id,
-        GrantChanges {
-            mapping: Some("X=field:nothing-here".into()),
-            ..Default::default()
-        },
+        GrantChanges { mapping: Some("X=field:nothing-here".into()), ..Default::default() },
     )
     .await
     {
@@ -1173,35 +852,17 @@ async fn t21_update_grant_rejections() {
     }
     assert!(matches!(
         update(&mut ap, id, GrantChanges::default()).await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     assert_eq!(
-        h.daemon
-            .store()
-            .grant(id)
-            .unwrap()
-            .unwrap()
-            .mapping
-            .to_string(),
+        h.daemon.store().grant(id).unwrap().unwrap().mapping.to_string(),
         "DB_USER=username, DB_PASS=password"
     );
     // revoked grants cannot be edited
     ap.call(Request::Revoke { grant_id: id }).await;
-    let r = update(
-        &mut ap,
-        id,
-        GrantChanges {
-            reason: Some("x".into()),
-            ..Default::default()
-        },
-    )
-    .await;
-    let Response::Error { code, message } = r else {
-        panic!()
-    };
+    let r =
+        update(&mut ap, id, GrantChanges { reason: Some("x".into()), ..Default::default() }).await;
+    let Response::Error { code, message } = r else { panic!() };
     assert_eq!(code, ErrorCode::Conflict);
     assert!(message.contains("revoked"), "{message}");
 }
@@ -1219,10 +880,7 @@ async fn t22_narrowed_mapping_needs_approval() {
     let r = update(
         &mut ap,
         id,
-        GrantChanges {
-            mapping: Some("DB_USER=username".into()),
-            ..Default::default()
-        },
+        GrantChanges { mapping: Some("DB_USER=username".into()), ..Default::default() },
     )
     .await;
     assert!(matches!(r, Response::GrantUpdated { .. }));
@@ -1277,30 +935,15 @@ async fn t30_two_grants_same_item_most_specific_wins() {
     )
     .await;
     // a second, independent grant with another pattern and output mode (not merged)
-    let npm = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "npm test",
-        OutputMode::Masked,
-        Some("npm *"),
-    )
-    .await;
+    let npm =
+        bound_grant(&mut ap, &mut agent, MAP, "npm test", OutputMode::Masked, Some("npm *")).await;
     assert_ne!(psql, npm);
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 2);
     // both are usable, each with its own output mode
     let r = agent.access_cmd(LOGIN, MAP, "psql -c 'select 2'").await;
     assert_eq!(granted_id(&r), psql);
-    assert!(matches!(
-        r,
-        Response::AccessGranted {
-            output_mode: OutputMode::ExitCodeOnly,
-            ..
-        }
-    ));
+    assert!(matches!(r, Response::AccessGranted { output_mode: OutputMode::ExitCodeOnly, .. }));
     let r = agent.access_cmd(LOGIN, MAP, "npm test").await;
     assert_eq!(granted_id(&r), npm);
     // a command that fits neither needs approval, reported relative to the command gap
@@ -1308,35 +951,16 @@ async fn t30_two_grants_same_item_most_specific_wins() {
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Access {
-        why,
-        existing_grants,
-        ..
-    } = &requests[0].kind
-    else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Access { why, existing_grants, .. } = &requests[0].kind else { panic!() };
     assert_eq!(*why, ApprovalReason::CommandNotCovered);
     assert_eq!(existing_grants.len(), 2, "the approval offers both grants");
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     // a broader unbound grant added later does not displace the more specific ones
-    let wide = granted_id(
-        &agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-            .await,
-    );
-    assert_eq!(
-        granted_id(&agent.access_cmd(LOGIN, MAP, "psql -c 'select 3'").await),
-        psql
-    );
-    assert_eq!(
-        granted_id(&agent.access_cmd(LOGIN, MAP, "curl y").await),
-        wide
-    );
+    let wide =
+        granted_id(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await);
+    assert_eq!(granted_id(&agent.access_cmd(LOGIN, MAP, "psql -c 'select 3'").await), psql);
+    assert_eq!(granted_id(&agent.access_cmd(LOGIN, MAP, "curl y").await), wide);
     // a request without a command is only served by the unbound grant
     assert_eq!(granted_id(&agent.access(LOGIN, MAP, false).await), wide);
 }
@@ -1353,41 +977,18 @@ async fn t31_extend_grant_replaces_and_merges() {
         panic!()
     };
     // the approval context lists the existing grant
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Access {
-        existing_grants, ..
-    } = &requests[0].kind
-    else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Access { existing_grants, .. } = &requests[0].kind else { panic!() };
     assert_eq!(existing_grants.len(), 1);
     assert_eq!(existing_grants[0].grant_id, first);
     assert_eq!(existing_grants[0].mapping, "DB_USER=username");
     // a foreign or unknown grant cannot be extended; the request stays pending
-    let r = ap
-        .decide_full(request_id, None, None, Some(GrantId::new()))
-        .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    let r = ap.decide_full(request_id, None, None, Some(GrantId::new())).await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
     let r = ap.decide_full(request_id, None, None, Some(first)).await;
     assert_eq!(r, Response::Ok);
-    assert_eq!(
-        granted_id(&agent.call(Request::WaitDecision { request_id }).await),
-        first
-    );
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    assert_eq!(granted_id(&agent.call(Request::WaitDecision { request_id }).await), first);
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1, "extended in place");
     assert_eq!(grants[0].targets, vec!["DB_USER", "DB_PASS"]);
 }
@@ -1398,11 +999,7 @@ async fn t34_access_by_grant_id() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let (mut other, _) = h.pair(&mut ap, "Other").await;
-    let g = granted_id(
-        &agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-            .await,
-    );
+    let g = granted_id(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await);
     // a response always carries the grant id, also when an existing grant matched
     assert_eq!(granted_id(&agent.access(LOGIN, MAP, false).await), g);
     // by handle: item and mapping are the grant's own
@@ -1416,22 +1013,14 @@ async fn t34_access_by_grant_id() {
         ]
     );
     // the handle response names the item
-    let Response::AccessGranted { item_name, .. } = &r else {
-        panic!()
-    };
+    let Response::AccessGranted { item_name, .. } = &r else { panic!() };
     assert_eq!(item_name.as_deref(), Some("demo-login"));
     // another agent's id looks exactly like a missing one
     let foreign = other.access_grant(g, None, false).await;
     let missing = other.access_grant(GrantId::new(), None, false).await;
     for r in [&foreign, &missing] {
         assert!(
-            matches!(
-                r,
-                Response::GrantRejected {
-                    code: GrantRejection::UnknownGrant,
-                    ..
-                }
-            ),
+            matches!(r, Response::GrantRejected { code: GrantRejection::UnknownGrant, .. }),
             "{r:?}"
         );
     }
@@ -1445,10 +1034,7 @@ async fn t34_access_by_grant_id() {
     ap.call(Request::Revoke { grant_id: g }).await;
     assert!(matches!(
         agent.access_grant(g, None, false).await,
-        Response::GrantRejected {
-            code: GrantRejection::Revoked,
-            ..
-        }
+        Response::GrantRejected { code: GrantRejection::Revoked, .. }
     ));
 }
 
@@ -1458,46 +1044,21 @@ async fn t35_handle_expired_consumed_lease_and_command() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     // single-use grant: consumed after the first use
-    let once = granted_id(
-        &agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::Once)
-            .await,
-    );
+    let once = granted_id(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::Once).await);
     assert!(matches!(
         agent.access_grant(once, None, false).await,
-        Response::GrantRejected {
-            code: GrantRejection::Consumed,
-            ..
-        }
+        Response::GrantRejected { code: GrantRejection::Consumed, .. }
     ));
     // command-bound grant: another command needs approval (extend is offered), a fitting one not
-    let g = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "npm test",
-        OutputMode::Masked,
-        Some("npm *"),
-    )
-    .await;
-    assert_eq!(
-        granted_id(&agent.access_grant(g, Some("npm run x"), false).await),
-        g
-    );
+    let g =
+        bound_grant(&mut ap, &mut agent, MAP, "npm test", OutputMode::Masked, Some("npm *")).await;
+    assert_eq!(granted_id(&agent.access_grant(g, Some("npm run x"), false).await), g);
     let Response::AccessPending { request_id } = agent.access_grant(g, Some("curl x"), false).await
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Access {
-        why,
-        grant,
-        existing_grants,
-        ..
-    } = &requests[0].kind
-    else {
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Access { why, grant, existing_grants, .. } = &requests[0].kind else {
         panic!()
     };
     assert_eq!(*why, ApprovalReason::CommandNotCovered);
@@ -1525,43 +1086,26 @@ async fn t35_handle_expired_consumed_lease_and_command() {
         })
         .await;
     assert_eq!(r, Response::Ok);
-    assert_eq!(
-        granted_id(&agent.call(Request::WaitDecision { request_id }).await),
-        g
-    );
-    assert_eq!(
-        granted_id(&agent.access_grant(g, Some("curl z"), false).await),
-        g
-    );
+    assert_eq!(granted_id(&agent.call(Request::WaitDecision { request_id }).await), g);
+    assert_eq!(granted_id(&agent.access_grant(g, Some("curl z"), false).await), g);
     // lapsed lease: approval (renewal), then the very same grant serves
     h.clock.advance_secs(3601);
     let Response::AccessPending { request_id } = agent.access_grant(g, Some("curl z"), false).await
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(matches!(
         requests[0].kind,
-        PendingKind::Access {
-            why: ApprovalReason::LeaseExpired,
-            ..
-        }
+        PendingKind::Access { why: ApprovalReason::LeaseExpired, .. }
     ));
     ap.decide(request_id, true, GrantDuration::Once, None).await;
-    assert_eq!(
-        granted_id(&agent.call(Request::WaitDecision { request_id }).await),
-        g
-    );
+    assert_eq!(granted_id(&agent.call(Request::WaitDecision { request_id }).await), g);
     // time expiry: a terminal rejection, whatever the lease says
     h.clock.advance_secs(24 * 3600);
     assert!(matches!(
         agent.access_grant(g, Some("curl z"), false).await,
-        Response::GrantRejected {
-            code: GrantRejection::Expired,
-            ..
-        }
+        Response::GrantRejected { code: GrantRejection::Expired, .. }
     ));
 }
 
@@ -1570,48 +1114,23 @@ async fn t36_lease_renewal_with_several_grants() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let a = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "psql x",
-        OutputMode::Masked,
-        Some("psql *"),
-    )
-    .await;
-    let b = bound_grant(
-        &mut ap,
-        &mut agent,
-        MAP,
-        "npm x",
-        OutputMode::Masked,
-        Some("npm *"),
-    )
-    .await;
+    let a =
+        bound_grant(&mut ap, &mut agent, MAP, "psql x", OutputMode::Masked, Some("psql *")).await;
+    let b = bound_grant(&mut ap, &mut agent, MAP, "npm x", OutputMode::Masked, Some("npm *")).await;
     h.clock.advance_secs(3601);
     // covered by `a` behind the lapsed lease: the approval is a plain lease renewal
     let Response::AccessPending { request_id } = agent.access_cmd(LOGIN, MAP, "psql y").await
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(matches!(
         requests[0].kind,
-        PendingKind::Access {
-            why: ApprovalReason::LeaseExpired,
-            ..
-        }
+        PendingKind::Access { why: ApprovalReason::LeaseExpired, .. }
     ));
     ap.decide(request_id, true, GrantDuration::Once, None).await;
-    assert_eq!(
-        granted_id(&agent.call(Request::WaitDecision { request_id }).await),
-        a
-    );
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    assert_eq!(granted_id(&agent.call(Request::WaitDecision { request_id }).await), a);
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 2, "renewal creates no grant");
     assert_eq!(granted_id(&agent.access_cmd(LOGIN, MAP, "npm y").await), b);
 }
@@ -1623,22 +1142,13 @@ async fn t37_itemless_request_approver_picks_item_and_mapping() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessPending { request_id } = agent
-        .access_itemless("DB_USER,DB_PASS=password", Some("demo"), false)
-        .await
+    let Response::AccessPending { request_id } =
+        agent.access_itemless("DB_USER,DB_PASS=password", Some("demo"), false).await
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::PickItem {
-        targets,
-        hint,
-        needs_item_pick,
-        ..
-    } = &requests[0].kind
-    else {
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::PickItem { targets, hint, needs_item_pick, .. } = &requests[0].kind else {
         panic!("{:?}", requests[0].kind)
     };
     assert!(needs_item_pick);
@@ -1648,64 +1158,29 @@ async fn t37_itemless_request_approver_picks_item_and_mapping() {
     assert_eq!(targets[1].selector.as_deref(), Some("password"));
     // approver must supply item and mapping
     let r = ap.decide_full(request_id, None, None, None).await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
     // all targets must be mapped, to non-empty fields of an existing item
     for (item, map) in [
         (NETBOX, "DB_USER=username"),
         (NETBOX, "DB_USER=username,DB_PASS=password,EXTRA=notes"),
-        (
-            "vw://home/alice/personal/empty-user",
-            "DB_USER=username,DB_PASS=password",
-        ),
-        (
-            "vw://home/alice/personal/nope",
-            "DB_USER=username,DB_PASS=password",
-        ),
+        ("vw://home/alice/personal/empty-user", "DB_USER=username,DB_PASS=password"),
+        ("vw://home/alice/personal/nope", "DB_USER=username,DB_PASS=password"),
         (NETBOX, "DB_USER=field:agent_x,DB_PASS=password"),
     ] {
-        let r = ap
-            .decide_full(request_id, Some(item), Some(map), None)
-            .await;
+        let r = ap.decide_full(request_id, Some(item), Some(map), None).await;
         assert!(matches!(r, Response::Error { .. }), "{item} {map}: {r:?}");
     }
     let r = ap
-        .decide_full(
-            request_id,
-            Some(NETBOX),
-            Some("DB_USER=username,DB_PASS=password"),
-            None,
-        )
+        .decide_full(request_id, Some(NETBOX), Some("DB_USER=username,DB_PASS=password"), None)
         .await;
     assert_eq!(r, Response::Ok);
     let got = agent.call(Request::WaitDecision { request_id }).await;
-    let Response::AccessGranted {
-        grant_id,
-        item_name,
-        ..
-    } = &got
-    else {
-        panic!("{got:?}")
-    };
+    let Response::AccessGranted { grant_id, item_name, .. } = &got else { panic!("{got:?}") };
     assert_eq!(item_name.as_deref(), Some("demo-login"));
     assert_eq!(values(&got).len(), 2);
     // the grant is an ordinary grant: reusable by handle and by item
-    assert_eq!(
-        granted_id(&agent.access_grant(*grant_id, None, false).await),
-        *grant_id
-    );
-    assert_eq!(
-        granted_id(&agent.access(NETBOX, MAP, false).await),
-        *grant_id
-    );
+    assert_eq!(granted_id(&agent.access_grant(*grant_id, None, false).await), *grant_id);
+    assert_eq!(granted_id(&agent.access(NETBOX, MAP, false).await), *grant_id);
     // another agent cannot wait for it
     let (mut other, _) = h.pair(&mut ap, "Other").await;
     let r = other.call(Request::WaitDecision { request_id }).await;
@@ -1720,20 +1195,9 @@ async fn t38_itemless_validation_dry_run_and_deny() {
     // malformed targets and agent fields are rejected before any prompt
     for t in ["", "A,,B", "1A", "A,A"] {
         let r = agent.access_itemless(t, None, false).await;
-        assert!(
-            matches!(
-                r,
-                Response::Error {
-                    code: ErrorCode::BadRequest,
-                    ..
-                }
-            ),
-            "{t}: {r:?}"
-        );
+        assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{t}: {r:?}");
     }
-    let r = agent
-        .access_itemless("X=field:agent_foo", None, false)
-        .await;
+    let r = agent.access_itemless("X=field:agent_foo", None, false).await;
     assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
     assert!(
         matches!(ap.call(Request::ListPending).await, Response::Pending { requests } if requests.is_empty())
@@ -1757,22 +1221,16 @@ async fn t38_itemless_validation_dry_run_and_deny() {
     else {
         panic!()
     };
-    let r = ap
-        .decide_full(request_id, Some(NETBOX), Some("DB_PASS=password"), None)
-        .await;
+    let r = ap.decide_full(request_id, Some(NETBOX), Some("DB_PASS=password"), None).await;
     assert_eq!(r, Response::Ok);
     let got = agent.call(Request::WaitDecision { request_id }).await;
-    assert!(
-        matches!(&got, Response::AccessGranted { values, .. } if values.is_empty()),
-        "{got:?}"
-    );
+    assert!(matches!(&got, Response::AccessGranted { values, .. } if values.is_empty()), "{got:?}");
     // denial works like for any request
     let Response::AccessPending { request_id } = agent.access_itemless("A_B", None, false).await
     else {
         panic!()
     };
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id }).await,
         Response::AccessDenied { .. }
@@ -1784,9 +1242,7 @@ async fn t39_create_grant_and_validation() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     let agent_id = agents[0].id;
     let create = |item: &str, map: &str, reason: Option<&str>| Request::CreateGrant {
         agent_id,
@@ -1806,11 +1262,7 @@ async fn t39_create_grant_and_validation() {
     // rejected like an access request: empty/missing fields, unknown item, agent fields, no reason
     for (item, map, reason) in [
         (LOGIN, "X=field:nope", Some("r")),
-        (
-            "vw://home/alice/personal/empty-user",
-            "X=username",
-            Some("r"),
-        ),
+        ("vw://home/alice/personal/empty-user", "X=username", Some("r")),
         ("vw://home/alice/personal/nope", MAP, Some("r")),
         (LOGIN, "X=field:agent_foo", Some("r")),
         (LOGIN, MAP, None),
@@ -1820,9 +1272,7 @@ async fn t39_create_grant_and_validation() {
         assert!(matches!(r, Response::Error { .. }), "{item} {map}: {r:?}");
     }
     let r = ap.call(create(LOGIN, MAP, Some("ops"))).await;
-    let Response::GrantCreated { grant } = r else {
-        panic!("{r:?}")
-    };
+    let Response::GrantCreated { grant } = r else { panic!("{r:?}") };
     assert_eq!(grant.command_pattern.as_deref(), Some("psql *"));
     assert_eq!(grant.output_mode, OutputMode::ExitCodeOnly);
     assert_eq!(grant.reason, "ops");
@@ -1847,16 +1297,7 @@ async fn t39_create_grant_and_validation() {
             claims: Vec::new(),
         })
         .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::NotFound,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::NotFound, .. }), "{r:?}");
 }
 
 /// The GUI's item picker sends the bare item id; an item of a non-default account (`bob`) must
@@ -1869,25 +1310,16 @@ async fn t37b_pick_bare_id_of_non_default_account() {
     let h = H::start(&cfg, MockFactory::new().unlocked()).await;
     let item = sesa_backend::mock::MockItem::login("only at bob", "bob-user", "bob-pass");
     let id = item.id;
-    h.factory
-        .backend(&AccountId::new("bob"))
-        .expect("bob backend")
-        .add_item(item);
+    h.factory.backend(&AccountId::new("bob")).expect("bob backend").add_item(item);
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessPending { request_id } = agent
-        .access_itemless("U=username,P=password", Some("demo"), false)
-        .await
+    let Response::AccessPending { request_id } =
+        agent.access_itemless("U=username,P=password", Some("demo"), false).await
     else {
         panic!()
     };
     let r = ap
-        .decide_full(
-            request_id,
-            Some(&id.to_string()),
-            Some("U=username,P=password"),
-            None,
-        )
+        .decide_full(request_id, Some(&id.to_string()), Some("U=username,P=password"), None)
         .await;
     assert_eq!(r, Response::Ok);
     let Response::AccessGranted { item_name, .. } =
@@ -1911,17 +1343,11 @@ fn part_item(item: &str, mapping: &str) -> sesa_ipc::proto::AccessPart {
 }
 
 fn part_grant(g: GrantId) -> sesa_ipc::proto::AccessPart {
-    sesa_ipc::proto::AccessPart {
-        grant: Some(g),
-        ..Default::default()
-    }
+    sesa_ipc::proto::AccessPart { grant: Some(g), ..Default::default() }
 }
 
 fn part_pick(targets: &str) -> sesa_ipc::proto::AccessPart {
-    sesa_ipc::proto::AccessPart {
-        mapping: targets.into(),
-        ..Default::default()
-    }
+    sesa_ipc::proto::AccessPart { mapping: targets.into(), ..Default::default() }
 }
 
 async fn multi(
@@ -1964,17 +1390,10 @@ async fn t60_multi_part_one_combined_approval_all_values() {
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert_eq!(requests.len(), 1, "one combined approval");
-    let PendingKind::Multi {
-        parts,
-        pick_targets,
-        renders,
-        needs_item_pick,
-        ..
-    } = &requests[0].kind
+    let PendingKind::Multi { parts, pick_targets, renders, needs_item_pick, .. } =
+        &requests[0].kind
     else {
         panic!("{:?}", requests[0].kind)
     };
@@ -1982,12 +1401,9 @@ async fn t60_multi_part_one_combined_approval_all_values() {
     assert!(parts.iter().all(|p| p.why.is_some()));
     assert!(pick_targets.is_empty() && !needs_item_pick);
     assert_eq!(renders, &["netbox.yml".to_owned()]);
-    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     let got = agent.call(Request::WaitDecision { request_id }).await;
-    let Response::AccessGranted { parts, .. } = &got else {
-        panic!("{got:?}")
-    };
+    let Response::AccessGranted { parts, .. } = &got else { panic!("{got:?}") };
     assert_eq!(parts.len(), 2, "one grant id per part");
     assert_ne!(parts[0].grant_id, parts[1].grant_id);
     assert_eq!(parts[1].targets, ["SW_PASS"]);
@@ -1996,14 +1412,10 @@ async fn t60_multi_part_one_combined_approval_all_values() {
     assert!(v.iter().any(|(k, _)| k == "NB_PASS"));
     assert!(v.iter().any(|(k, _)| k == "SW_PASS"));
     // one new grant per item
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 2);
     // the audit log names the templates, never values
-    let Response::Audit { events } = ap.call(Request::AuditTail { n: 50 }).await else {
-        panic!()
-    };
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 50 }).await else { panic!() };
     let text = serde_json::to_string(&events).unwrap();
     assert!(text.contains("renders=netbox.yml"));
     for (_, val) in &v {
@@ -2016,11 +1428,8 @@ async fn t61_multi_part_covered_parts_are_shown_and_served() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let first = granted_id(
-        &agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-            .await,
-    );
+    let first =
+        granted_id(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await);
     // by grant handle + a new item
     let Response::AccessPending { request_id } = multi(
         &mut agent,
@@ -2032,25 +1441,16 @@ async fn t61_multi_part_covered_parts_are_shown_and_served() {
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Multi { parts, .. } = &requests[0].kind else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Multi { parts, .. } = &requests[0].kind else { panic!() };
     assert_eq!(parts[0].why, None, "covered part shown as such");
     assert!(parts[1].why.is_some());
-    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     let got = agent.call(Request::WaitDecision { request_id }).await;
     assert_eq!(values(&got).len(), 3);
-    let Response::AccessGranted { parts, .. } = &got else {
-        panic!()
-    };
+    let Response::AccessGranted { parts, .. } = &got else { panic!() };
     assert_eq!(parts[0].grant_id, first);
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 2, "only the uncovered part got a new grant");
 }
 
@@ -2059,36 +1459,16 @@ async fn t62_multi_part_all_covered_is_served_without_approval() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let a = granted_id(
-        &agent
-            .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-            .await,
-    );
+    let a = granted_id(&agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await);
     let b = granted_id(
-        &agent
-            .access_approved(&mut ap, RO, "SW_PASS=password", GrantDuration::For(3600))
-            .await,
+        &agent.access_approved(&mut ap, RO, "SW_PASS=password", GrantDuration::For(3600)).await,
     );
-    let got = multi(
-        &mut agent,
-        vec![part_grant(a), part_grant(b)],
-        vec![],
-        false,
-    )
-    .await;
-    let Response::AccessGranted { parts, .. } = &got else {
-        panic!("{got:?}")
-    };
+    let got = multi(&mut agent, vec![part_grant(a), part_grant(b)], vec![], false).await;
+    let Response::AccessGranted { parts, .. } = &got else { panic!("{got:?}") };
     assert_eq!(parts.len(), 2);
     assert_eq!(values(&got).len(), 3);
     // a rejected handle rejects the whole request
-    let r = multi(
-        &mut agent,
-        vec![part_grant(a), part_grant(GrantId::new())],
-        vec![],
-        false,
-    )
-    .await;
+    let r = multi(&mut agent, vec![part_grant(a), part_grant(GrantId::new())], vec![], false).await;
     assert!(matches!(r, Response::GrantRejected { .. }), "{r:?}");
 }
 
@@ -2099,24 +1479,12 @@ async fn t63_multi_part_duplicate_targets_and_deny() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let r = multi(
         &mut agent,
-        vec![
-            part_item(LOGIN, "TOKEN=password"),
-            part_item(RO, "TOKEN=password"),
-        ],
+        vec![part_item(LOGIN, "TOKEN=password"), part_item(RO, "TOKEN=password")],
         vec![],
         false,
     )
     .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
     assert!(
         matches!(ap.call(Request::ListPending).await, Response::Pending { requests } if requests.is_empty())
     );
@@ -2131,13 +1499,10 @@ async fn t63_multi_part_duplicate_targets_and_deny() {
     else {
         panic!()
     };
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     let r = agent.call(Request::WaitDecision { request_id }).await;
     assert!(matches!(r, Response::AccessDenied { .. }), "{r:?}");
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert!(grants.is_empty());
 }
 
@@ -2146,9 +1511,8 @@ async fn t64_itemless_targets_can_come_from_different_items() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessPending { request_id } = agent
-        .access_itemless("NB_TOKEN=password,SW_PASS=password", Some("netbox"), false)
-        .await
+    let Response::AccessPending { request_id } =
+        agent.access_itemless("NB_TOKEN=password,SW_PASS=password", Some("netbox"), false).await
     else {
         panic!()
     };
@@ -2166,10 +1530,7 @@ async fn t64_itemless_targets_can_come_from_different_items() {
         item: None,
         groups: groups
             .into_iter()
-            .map(|(i, m)| sesa_ipc::proto::PickGroup {
-                item: i.into(),
-                mapping: m.into(),
-            })
+            .map(|(i, m)| sesa_ipc::proto::PickGroup { item: i.into(), mapping: m.into() })
             .collect(),
         scope: None,
         relay_trust: None,
@@ -2179,30 +1540,18 @@ async fn t64_itemless_targets_can_come_from_different_items() {
     // validated like a single pick: every target exactly once, nothing extra
     for bad in [
         vec![(LOGIN, "NB_TOKEN=password")],
-        vec![
-            (LOGIN, "NB_TOKEN=password"),
-            (RO, "SW_PASS=password,X=username"),
-        ],
-        vec![
-            (LOGIN, "NB_TOKEN=password,SW_PASS=username"),
-            (RO, "SW_PASS=password"),
-        ],
+        vec![(LOGIN, "NB_TOKEN=password"), (RO, "SW_PASS=password,X=username")],
+        vec![(LOGIN, "NB_TOKEN=password,SW_PASS=username"), (RO, "SW_PASS=password")],
     ] {
         let r = ap.call(decide(bad)).await;
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
     }
     assert_eq!(
-        ap.call(decide(vec![
-            (LOGIN, "NB_TOKEN=password"),
-            (RO, "SW_PASS=password")
-        ]))
-        .await,
+        ap.call(decide(vec![(LOGIN, "NB_TOKEN=password"), (RO, "SW_PASS=password")])).await,
         Response::Ok
     );
     let got = agent.call(Request::WaitDecision { request_id }).await;
-    let Response::AccessGranted { parts, .. } = &got else {
-        panic!("{got:?}")
-    };
+    let Response::AccessGranted { parts, .. } = &got else { panic!("{got:?}") };
     assert_eq!(parts.len(), 2);
     assert_eq!(parts[0].item_name.as_deref(), Some("demo-login"));
     assert_eq!(parts[1].item_name.as_deref(), Some("readonly-item"));
@@ -2226,16 +1575,8 @@ async fn t65_multi_part_with_item_less_and_named_parts() {
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Multi {
-        parts,
-        pick_targets,
-        needs_item_pick,
-        ..
-    } = &requests[0].kind
-    else {
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Multi { parts, pick_targets, needs_item_pick, .. } = &requests[0].kind else {
         panic!()
     };
     assert_eq!(parts.len(), 1);
@@ -2244,9 +1585,7 @@ async fn t65_multi_part_with_item_less_and_named_parts() {
     // the approval needs the pick
     let r = ap.decide_full(request_id, None, None, None).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
-    let r = ap
-        .decide_full(request_id, Some(RO), Some("SW_PASS=password"), None)
-        .await;
+    let r = ap.decide_full(request_id, Some(RO), Some("SW_PASS=password"), None).await;
     assert_eq!(r, Response::Ok);
     let got = agent.call(Request::WaitDecision { request_id }).await;
     assert_eq!(values(&got).len(), 2);
@@ -2275,12 +1614,8 @@ async fn t66_single_part_renders_reach_the_approver() {
     else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    let PendingKind::Access { renders, .. } = &requests[0].kind else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    let PendingKind::Access { renders, .. } = &requests[0].kind else { panic!() };
     assert_eq!(renders, &["a.conf".to_owned(), "b.conf".to_owned()]);
 }
 
@@ -2314,17 +1649,7 @@ async fn exact_command_pattern_with_wildcards_is_refused() {
             remote_trust: None,
         })
         .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
     // an explicit wildcard pattern is still accepted
-    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql *"))
-        .await;
+    ap.decide_restricted(request_id, OutputMode::Masked, Some("psql *")).await;
 }

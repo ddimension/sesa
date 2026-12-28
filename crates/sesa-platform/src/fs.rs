@@ -65,9 +65,7 @@ pub fn path_starts_with(path: &Path, prefix: &Path) -> bool {
     #[cfg(windows)]
     {
         let mut p = path.components();
-        prefix
-            .components()
-            .all(|want| p.next().is_some_and(|have| same_component(have, want)))
+        prefix.components().all(|want| p.next().is_some_and(|have| same_component(have, want)))
     }
     #[cfg(not(windows))]
     {
@@ -105,10 +103,7 @@ pub fn create_private_dir_all(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
     }
     #[cfg(windows)]
     {
@@ -176,11 +171,7 @@ pub fn set_private(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = if std::fs::metadata(path)?.is_dir() {
-            0o700
-        } else {
-            0o600
-        };
+        let mode = if std::fs::metadata(path)?.is_dir() { 0o700 } else { 0o600 };
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
     }
     #[cfg(windows)]
@@ -203,10 +194,7 @@ pub fn check_private(path: &Path) -> Result<(), PrivacyError> {
             return Err(PrivacyError::Owner(format!("uid {}", m.uid())));
         }
         if m.permissions().mode() & 0o077 != 0 {
-            return Err(PrivacyError::Access(format!(
-                "mode {:o}",
-                m.permissions().mode() & 0o777
-            )));
+            return Err(PrivacyError::Access(format!("mode {:o}", m.permissions().mode() & 0o777)));
         }
         Ok(())
     }
@@ -253,10 +241,7 @@ mod tests {
         check_private(&f).unwrap();
         create_private_temp_file(&d.join("g")).unwrap();
         check_private(&d.join("g")).unwrap();
-        assert!(matches!(
-            check_private(&d.join("missing")),
-            Err(PrivacyError::Io(_))
-        ));
+        assert!(matches!(check_private(&d.join("missing")), Err(PrivacyError::Io(_))));
     }
 
     #[cfg(unix)]

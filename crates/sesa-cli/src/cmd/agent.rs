@@ -23,10 +23,8 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
             None => sesa_client::agent_key::key_path(&ctx.config_dir(), &a.name)?,
         };
         if path.exists() && !a.force {
-            return Err(
-                CliError::err(format!("key file {} already exists", path.display()))
-                    .hint("use --force to replace it, or pick another --name / --key-file"),
-            );
+            return Err(CliError::err(format!("key file {} already exists", path.display()))
+                .hint("use --force to replace it, or pick another --name / --key-file"));
         }
         Some((AgentKey::generate(), path))
     };
@@ -47,10 +45,9 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
     };
     eprintln!("Pairing request {rid}\nCode: {code}\nWaiting for approval{how}...");
     match c.pair_wait(rid).await? {
-        PairOutcome::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("pairing denied: {reason}"),
-        )),
+        PairOutcome::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("pairing denied: {reason}")))
+        }
         PairOutcome::Paired { agent_id, token } => {
             if let Some((k, path)) = key {
                 k.with_agent_id(agent_id).save(&path)?;
@@ -96,10 +93,7 @@ pub async fn pair(ctx: &Ctx, a: PairArgs) -> Res<u8> {
                     "paired as agent {agent_id}; token saved to {} ({PRIVATE_FILE})",
                     path.display()
                 );
-                eprintln!(
-                    "Use it with: --token-file {} or SESA_TOKEN_FILE",
-                    path.display()
-                );
+                eprintln!("Use it with: --token-file {} or SESA_TOKEN_FILE", path.display());
             }
             Ok(EXIT_OK)
         }
@@ -145,11 +139,7 @@ impl Spec {
         if self.parts.is_empty() {
             return "approval of a capture-only command".to_owned();
         }
-        self.parts
-            .iter()
-            .map(PartSpec::subject)
-            .collect::<Vec<_>>()
-            .join(" + ")
+        self.parts.iter().map(PartSpec::subject).collect::<Vec<_>>().join(" + ")
     }
 
     /// The parts as wire parts.
@@ -157,10 +147,9 @@ impl Spec {
         self.parts
             .iter()
             .map(|p| match p {
-                PartSpec::Grant(g) => sesa_client::AccessPart {
-                    grant: Some(*g),
-                    ..Default::default()
-                },
+                PartSpec::Grant(g) => {
+                    sesa_client::AccessPart { grant: Some(*g), ..Default::default() }
+                }
                 PartSpec::Item { item, map } => sesa_client::AccessPart {
                     item: Some(item.clone()),
                     mapping: map.clone(),
@@ -198,15 +187,9 @@ fn tokens(a: &AccessArgs) -> Vec<Tok> {
 }
 
 fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
-    let prof = a
-        .profile
-        .as_ref()
-        .map(|n| profile::load(&ctx.config_dir(), n))
-        .transpose()?;
+    let prof = a.profile.as_ref().map(|n| profile::load(&ctx.config_dir(), n)).transpose()?;
     let reason = if a.reason.is_empty() {
-        prof.as_ref()
-            .and_then(|p| p.reason.clone())
-            .unwrap_or_default()
+        prof.as_ref().and_then(|p| p.reason.clone()).unwrap_or_default()
     } else {
         a.reason.clone()
     };
@@ -224,10 +207,8 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
         }
         if !has_map {
             // Right behind the (first) item.
-            let at = toks
-                .iter()
-                .position(|t| matches!(t, Tok::Item(_)))
-                .map_or(toks.len(), |i| i + 1);
+            let at =
+                toks.iter().position(|t| matches!(t, Tok::Item(_))).map_or(toks.len(), |i| i + 1);
             toks.insert(at, Tok::Map(p.map.clone()));
         }
     }
@@ -241,10 +222,7 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
             Ok(())
         }
         Some((item, None)) if item.starts_with("secret:") => {
-            parts.push(PartSpec::Item {
-                item,
-                map: "SECRET".into(),
-            });
+            parts.push(PartSpec::Item { item, map: "SECRET".into() });
             Ok(())
         }
         Some((item, None)) => Err(CliError::err(format!(
@@ -316,19 +294,12 @@ fn spec(ctx: &Ctx, a: &AccessArgs) -> Res<Spec> {
     }
     flush(&mut open, &mut parts)?;
     if parts.is_empty() {
-        return Err(CliError::err(
-            "--map (or --profile, or --grant) is required",
-        ));
+        return Err(CliError::err("--map (or --profile, or --grant) is required"));
     }
     if a.hint.is_some() && !parts.iter().any(|p| matches!(p, PartSpec::Pick { .. })) {
         return Err(CliError::err("--hint is only for requests without --item"));
     }
-    Ok(Spec {
-        parts,
-        files,
-        hint: a.hint.clone(),
-        reason,
-    })
+    Ok(Spec { parts, files, hint: a.hint.clone(), reason })
 }
 
 enum Obtained {
@@ -352,10 +323,7 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
         ));
     }
     let c = ctx.agent(&a.token).await?;
-    eprintln!(
-        "sesa: requesting {} (waiting for approval if needed)",
-        s.subject()
-    );
+    eprintln!("sesa: requesting {} (waiting for approval if needed)", s.subject());
     let (item, mapping, grant) = match &s.parts[0] {
         PartSpec::Grant(g) => (None, String::new(), Some(*g)),
         PartSpec::Item { item, map } => (Some(item.clone()), map.clone(), None),
@@ -374,11 +342,7 @@ async fn obtain(ctx: &Ctx, a: &AccessArgs, mode: AccessMode, no_wait: bool) -> R
         parts: Vec::new(),
         renders: Vec::new(),
     };
-    let out = if no_wait {
-        c.access(params).await?
-    } else {
-        c.access_blocking(params).await?
-    };
+    let out = if no_wait { c.access(params).await? } else { c.access_blocking(params).await? };
     match out {
         AccessOutcome::Granted { values, .. } => Ok(Obtained::Values(values)),
         AccessOutcome::GrantRejected { code, reason } => Err(rejected(code, &reason)),
@@ -426,13 +390,9 @@ fn parse_capture(c: &str, reason: &str) -> Res<exec::CaptureSpec> {
         fields: vec![],
         hints: Default::default(),
     };
-    item.validate()
-        .map_err(|e| CliError::new(2, e.to_string()))?;
+    item.validate().map_err(|e| CliError::new(2, e.to_string()))?;
     Ok(exec::CaptureSpec {
-        target: sesa_core::secret::SecretTarget::New {
-            item,
-            field: "password".into(),
-        },
+        target: sesa_core::secret::SecretTarget::New { item, field: "password".into() },
         extract,
         purpose: reason.to_owned(),
     })
@@ -453,18 +413,10 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
         && acc.grant.is_empty()
         && acc.secret.is_empty()
         && acc.profile.is_none();
-    let captures = a
-        .capture
-        .iter()
-        .map(|c| parse_capture(c, &acc.reason))
-        .collect::<Res<Vec<_>>>()?;
+    let captures =
+        a.capture.iter().map(|c| parse_capture(c, &acc.reason)).collect::<Res<Vec<_>>>()?;
     let s = if capture_only {
-        Spec {
-            parts: Vec::new(),
-            files: Vec::new(),
-            hint: None,
-            reason: acc.reason.clone(),
-        }
+        Spec { parts: Vec::new(), files: Vec::new(), hint: None, reason: acc.reason.clone() }
     } else {
         spec(ctx, &a.access)?
     };
@@ -487,10 +439,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
         return Err(CliError::new(2, sesa_client::ssh_exec::refusal_message(p))
             .hint("use `sesa ssh [options] <host> -- <command>`"));
     }
-    eprintln!(
-        "sesa: requesting {} (waiting for approval if needed)",
-        s.subject()
-    );
+    eprintln!("sesa: requesting {} (waiting for approval if needed)", s.subject());
     let mut es = if capture_only {
         ExecSpec::capture_only(s.reason.clone(), command)
     } else if s.parts.len() > 1 {
@@ -509,21 +458,14 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     es.mask = !a.no_mask;
     es.wait = !a.no_wait;
     // The OIDC token of a CI job must not reach the command it starts.
-    es.env_remove_extra
-        .extend(a.access.token.oidc_token_env.clone());
+    es.env_remove_extra.extend(a.access.token.oidc_token_env.clone());
     es.pty = a.pty;
     es.render = renders;
     es.file_targets = s.files.clone();
-    es.file_mode = a
-        .file_mode
-        .as_deref()
-        .and_then(sesa_render::files::FileMode::parse);
+    es.file_mode = a.file_mode.as_deref().and_then(sesa_render::files::FileMode::parse);
     es.file_max_reads = a.file_max_reads.max(1);
     if a.file_mode.as_deref() != Some("fifo") && a.file_max_reads != 1 {
-        return Err(CliError::new(
-            2,
-            "--file-max-reads only applies to --file-mode fifo",
-        ));
+        return Err(CliError::new(2, "--file-max-reads only applies to --file-mode fifo"));
     }
     es.allow_argv_secret = a.allow_argv_secret;
     if !captures.is_empty() {
@@ -553,8 +495,7 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
                     eprintln!(
                         "sesa: captured secret {} (grant {}, {})",
                         c.secret_id,
-                        c.grant_id
-                            .map_or_else(|| "none".to_owned(), |g| g.to_string()),
+                        c.grant_id.map_or_else(|| "none".to_owned(), |g| g.to_string()),
                         crate::cmd::secret::status_name(c.status)
                     );
                 }
@@ -594,10 +535,9 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
             Ok(EXIT_PENDING)
         }
         ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
-        ExecResult::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("access denied: {reason}"),
-        )),
+        ExecResult::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("access denied: {reason}")))
+        }
     }
 }
 
@@ -618,12 +558,7 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         if acc.hint.is_some() {
             return Err(CliError::err("--hint is only for requests without --item"));
         }
-        Spec {
-            parts: Vec::new(),
-            files: Vec::new(),
-            hint: None,
-            reason: acc.reason.clone(),
-        }
+        Spec { parts: Vec::new(), files: Vec::new(), hint: None, reason: acc.reason.clone() }
     };
     let remote = a.command.join(" ");
     let command = ExecCommand::Shell(remote.clone());
@@ -650,8 +585,7 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
     };
     es.mask = !a.no_mask;
     es.wait = !a.no_wait;
-    es.env_remove_extra
-        .extend(a.access.token.oidc_token_env.clone());
+    es.env_remove_extra.extend(a.access.token.oidc_token_env.clone());
     es.render = a
         .render
         .iter()
@@ -712,10 +646,9 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
             Ok(EXIT_PENDING)
         }
         ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
-        ExecResult::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("access denied: {reason}"),
-        )),
+        ExecResult::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("access denied: {reason}")))
+        }
     }
 }
 
@@ -729,20 +662,14 @@ fn scp_project_root(
 ) -> Result<sesa_client::project::Detected, String> {
     use sesa_client::project::{RootInputs, detect_root};
     let by_cwd_dir = cwd.clone();
-    let by_cwd = detect_root(&RootInputs {
-        own_cwd: cwd,
-        home: home.clone(),
-        ..Default::default()
-    });
+    let by_cwd =
+        detect_root(&RootInputs { own_cwd: cwd, home: home.clone(), ..Default::default() });
     let Some(explicit) = explicit else {
         return by_cwd.map_err(|e| format!("local paths need a project directory: {e}"));
     };
-    let by_env = detect_root(&RootInputs {
-        explicit: Some(explicit.clone()),
-        home,
-        ..Default::default()
-    })
-    .map_err(|e| format!("local paths need a project directory: {e}"))?;
+    let by_env =
+        detect_root(&RootInputs { explicit: Some(explicit.clone()), home, ..Default::default() })
+            .map_err(|e| format!("local paths need a project directory: {e}"))?;
     // A working directory inside the SESA_PROJECT tree is that project even when git sees a
     // nested repository, a submodule or no repository at all, as long as the root is a paired
     // project (it has `.sesa/agent.toml`).
@@ -785,10 +712,8 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
         crate::ctx::home_dir_from(env),
     )
     .map_err(|m| CliError::new(2, m))?;
-    let scope = LocalScope {
-        root: det.root,
-        workdir: std::env::current_dir().unwrap_or(det.workdir),
-    };
+    let scope =
+        LocalScope { root: det.root, workdir: std::env::current_dir().unwrap_or(det.workdir) };
     let c = ctx.agent(&a.token).await?;
     eprintln!("sesa: requesting approval of the transfer (waiting for approval if needed)");
     let mut es = ExecSpec::capture_only(a.reason.clone(), ExecCommand::Shell(String::new()));
@@ -798,13 +723,7 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
         &c,
         es,
         &scope,
-        CopyRequest {
-            target,
-            direction,
-            local_path,
-            remote_path,
-            recursive: a.recursive,
-        },
+        CopyRequest { target, direction, local_path, remote_path, recursive: a.recursive },
     )
     .await
     .map_err(|e| match e {
@@ -841,23 +760,20 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
             Ok(EXIT_PENDING)
         }
         ExecResult::GrantRejected { code, reason } => Err(rejected(code, &reason)),
-        ExecResult::Denied { reason } => Err(CliError::new(
-            EXIT_DENIED,
-            format!("access denied: {reason}"),
-        )),
+        ExecResult::Denied { reason } => {
+            Err(CliError::new(EXIT_DENIED, format!("access denied: {reason}")))
+        }
     }
 }
 
 pub fn render_values(values: &[(String, SecretValue)], format: GetFormat) -> Res<String> {
     Ok(match format {
-        GetFormat::Env => values
-            .iter()
-            .map(|(k, v)| format!("{k}={}\n", sh_quote(v.expose())))
-            .collect(),
-        GetFormat::Dotenv => values
-            .iter()
-            .map(|(k, v)| format!("{k}={}\n", dotenv_quote(v.expose())))
-            .collect(),
+        GetFormat::Env => {
+            values.iter().map(|(k, v)| format!("{k}={}\n", sh_quote(v.expose()))).collect()
+        }
+        GetFormat::Dotenv => {
+            values.iter().map(|(k, v)| format!("{k}={}\n", dotenv_quote(v.expose()))).collect()
+        }
         GetFormat::Json => {
             let m: serde_json::Map<String, serde_json::Value> = values
                 .iter()
@@ -912,11 +828,7 @@ pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
             h.item.clone(),
             h.targets.join(","),
             h.status.to_string(),
-            if h.once {
-                "once".into()
-            } else {
-                ts_opt(h.expires_at)
-            },
+            if h.once { "once".into() } else { ts_opt(h.expires_at) },
             h.output_mode.to_string(),
             h.command_pattern.clone().unwrap_or_else(|| "-".into()),
         ]);

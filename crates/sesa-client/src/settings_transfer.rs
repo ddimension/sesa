@@ -34,13 +34,7 @@ use crate::fsutil::{write_keep_mode, write_private};
 pub const FORMAT: u32 = 1;
 
 /// Keys that may appear in `[sesa_export]`.
-const META_KEYS: &[&str] = &[
-    "format",
-    "sesa_version",
-    "exported_at",
-    "host",
-    "host_specific",
-];
+const META_KEYS: &[&str] = &["format", "sesa_version", "exported_at", "host", "host_specific"];
 const INSTANCE_KEYS: &[&str] = &["id", "url", "sso"];
 const ACCOUNT_KEYS: &[&str] = &[
     "id",
@@ -175,9 +169,7 @@ impl ExportData {
 
 fn entry<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
     let text = toml::to_string(v).map_err(|e| Error::Config(e.to_string()))?;
-    let doc = text
-        .parse::<DocumentMut>()
-        .map_err(|e| Error::Config(e.to_string()))?;
+    let doc = text.parse::<DocumentMut>().map_err(|e| Error::Config(e.to_string()))?;
     let mut t = doc.as_table().clone();
     for k in drop_false {
         if t.get(k).and_then(Item::as_bool) == Some(false) {
@@ -212,12 +204,9 @@ fn json_of(v: &toml::Value) -> Value {
 pub fn parse_export(text: &str) -> Res<ImportFile> {
     let root: toml::Table =
         toml::from_str(text).map_err(|e| Error::Config(format!("not a valid TOML file: {e}")))?;
-    let meta = root
-        .get("sesa_export")
-        .and_then(toml::Value::as_table)
-        .ok_or_else(|| {
-            Error::Config("not a sesa export file (the [sesa_export] table is missing)".into())
-        })?;
+    let meta = root.get("sesa_export").and_then(toml::Value::as_table).ok_or_else(|| {
+        Error::Config("not a sesa export file (the [sesa_export] table is missing)".into())
+    })?;
     let format = meta
         .get("format")
         .and_then(toml::Value::as_integer)
@@ -233,14 +222,8 @@ pub fn parse_export(text: &str) -> Res<ImportFile> {
     }
     let mut out = ImportFile {
         format: FORMAT,
-        sesa_version: meta
-            .get("sesa_version")
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned),
-        host: meta
-            .get("host")
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned),
+        sesa_version: meta.get("sesa_version").and_then(toml::Value::as_str).map(str::to_owned),
+        host: meta.get("host").and_then(toml::Value::as_str).map(str::to_owned),
         servers: Vec::new(),
         accounts: Vec::new(),
         settings: Vec::new(),
@@ -306,13 +289,8 @@ pub fn parse_export(text: &str) -> Res<ImportFile> {
     }
     check_unique("server", out.servers.iter().map(|i| i.id.as_str()))?;
     check_unique("account", out.accounts.iter().map(|a| a.id.as_str()))?;
-    let order: Vec<String> = schema::schema()
-        .settings
-        .into_iter()
-        .map(|s| s.key)
-        .collect();
-    out.settings
-        .sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
+    let order: Vec<String> = schema::schema().settings.into_iter().map(|s| s.key).collect();
+    out.settings.sort_by_key(|(k, _)| order.iter().position(|o| o == k).unwrap_or(usize::MAX));
     unknown.sort();
     unknown.dedup();
     out.unknown = unknown;
@@ -321,11 +299,7 @@ pub fn parse_export(text: &str) -> Res<ImportFile> {
 
 fn list_of_tables<'a>(name: &str, v: &'a toml::Value) -> Res<Vec<&'a toml::Table>> {
     v.as_array()
-        .and_then(|a| {
-            a.iter()
-                .map(toml::Value::as_table)
-                .collect::<Option<Vec<_>>>()
-        })
+        .and_then(|a| a.iter().map(toml::Value::as_table).collect::<Option<Vec<_>>>())
         .ok_or_else(|| Error::Config(format!("`{name}` is not a list of tables ([[{name}]])")))
 }
 
@@ -333,9 +307,7 @@ fn check_unique<'a>(what: &str, ids: impl Iterator<Item = &'a str>) -> Res<()> {
     let mut seen = std::collections::HashSet::new();
     for id in ids {
         if !seen.insert(id) {
-            return Err(Error::Config(format!(
-                "the export file lists the {what} `{id}` twice"
-            )));
+            return Err(Error::Config(format!("the export file lists the {what} `{id}` twice")));
         }
     }
     Ok(())
@@ -482,9 +454,7 @@ pub fn plan_import(
         )));
     }
     let local = cf.config().map_err(|e| {
-        Error::Config(format!(
-            "the local config file is not valid, fix it first: {e}"
-        ))
+        Error::Config(format!("the local config file is not valid, fix it first: {e}"))
     })?;
     let snap = cf.get_settings();
     let mut work = cf.clone();
@@ -587,15 +557,8 @@ pub fn plan_import(
                 item.status = Status::Unchanged;
             } else {
                 item.old = Some(schema::display_value(&spec, &cur));
-                item.status = if snap.set.contains(key) {
-                    Status::Changed
-                } else {
-                    Status::Added
-                };
-                changes.push(SettingChange {
-                    key: key.clone(),
-                    value: Some(v.clone()),
-                });
+                item.status = if snap.set.contains(key) { Status::Changed } else { Status::Added };
+                changes.push(SettingChange { key: key.clone(), value: Some(v.clone()) });
             }
         }
         items.push(item);
@@ -604,11 +567,7 @@ pub fn plan_import(
     let merged = work.config()?;
     let held = state_dir.and_then(|d| predict_held(d, &merged)).map(|w| {
         w.into_iter()
-            .map(|w| HeldChange {
-                key: w.key,
-                accepted: w.accepted,
-                requested: w.requested,
-            })
+            .map(|w| HeldChange { key: w.key, accepted: w.accepted, requested: w.requested })
             .collect()
     });
     let new_text = work.text();
@@ -627,10 +586,9 @@ pub fn plan_import(
 
 /// Name of the backup of `path` made at `now`.
 pub fn backup_path(path: &Path, now: DateTime<Utc>) -> PathBuf {
-    let name = path.file_name().map_or_else(
-        || "config.toml".to_owned(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let name = path
+        .file_name()
+        .map_or_else(|| "config.toml".to_owned(), |n| n.to_string_lossy().into_owned());
     let stamp = now.format("%Y%m%dT%H%M%SZ");
     let mut p = path.with_file_name(format!("{name}.bak-{stamp}"));
     let mut n = 1;
@@ -745,9 +703,7 @@ item = "registry-login"
     fn export(cf: &ConfigFile, host_specific: bool) -> String {
         export_data(
             cf,
-            ExportOptions {
-                include_host_specific: host_specific,
-            },
+            ExportOptions { include_host_specific: host_specific },
             "0.2.3",
             now(),
             "laptop",
@@ -768,12 +724,8 @@ item = "registry-login"
             .filter(|s| s.host_specific)
             .map(|s| s.key)
             .collect();
-        let values = cf
-            .get_settings()
-            .values
-            .into_iter()
-            .filter(|(k, _)| !host.contains(k))
-            .collect();
+        let values =
+            cf.get_settings().values.into_iter().filter(|(k, _)| !host.contains(k)).collect();
         (c.instances, c.accounts, values)
     }
 
@@ -796,10 +748,7 @@ item = "registry-login"
         assert!(t.contains("exported_at = \"2026-12-14T10:20:30Z\""));
         assert!(t.contains("id = \"home\"") && t.contains("alice@example.org"));
         assert!(t.contains("allow_reveal = true") && t.contains("max_expiry = \"2d\""));
-        assert!(
-            t.contains("shared_max_grant = \"5m\""),
-            "policy of the laptop stays:\n{t}"
-        );
+        assert!(t.contains("shared_max_grant = \"5m\""), "policy of the laptop stays:\n{t}");
         assert!(t.contains("registry-login"));
         // host-specific: paths, sockets and the relay section stay out
         for s in ["/run/user/1000", "agent.sock", "build-1", "[paths]"] {
@@ -834,12 +783,7 @@ item = "registry-login"
         let imp = parse_export(&text).unwrap();
         let again = plan_import(&dst, &imp, ImportOptions::default(), None).unwrap();
         assert!(!again.changed);
-        assert_eq!(
-            again.count(Status::Unchanged),
-            again.items.len(),
-            "{:?}",
-            again.items
-        );
+        assert_eq!(again.count(Status::Unchanged), again.items.len(), "{:?}", again.items);
         // and the exported text of the copy is the same
         assert_eq!(
             export(&dst, false).split_once("\n\n").unwrap().1,
@@ -865,14 +809,7 @@ item = "registry-login"
             "{skipped:?}"
         );
         assert!(!plan.new_text.contains("sesad.sock"));
-        apply(
-            &mut dst,
-            &text,
-            ImportOptions {
-                include_host_specific: true,
-                ..Default::default()
-            },
-        );
+        apply(&mut dst, &text, ImportOptions { include_host_specific: true, ..Default::default() });
         assert!(dst.text().contains("sesad.sock") && dst.text().contains("build-1"));
     }
 
@@ -898,38 +835,17 @@ item = "registry-login"
         apply(&mut dst, &text, ImportOptions::default());
         let c = dst.config().unwrap();
         assert_eq!(c.instances.len(), 2);
+        assert_eq!(c.instance(&InstanceId::from("home")).unwrap().url, "https://other.example");
         assert_eq!(
-            c.instance(&InstanceId::from("home")).unwrap().url,
-            "https://other.example"
-        );
-        assert_eq!(
-            c.accounts
-                .iter()
-                .find(|a| a.id.as_str() == "alice")
-                .unwrap()
-                .email,
+            c.accounts.iter().find(|a| a.id.as_str() == "alice").unwrap().email,
             "old@example.org"
         );
         // overwrite replaces both
-        apply(
-            &mut dst,
-            &text,
-            ImportOptions {
-                overwrite: true,
-                ..Default::default()
-            },
-        );
+        apply(&mut dst, &text, ImportOptions { overwrite: true, ..Default::default() });
         let c = dst.config().unwrap();
+        assert_eq!(c.instance(&InstanceId::from("home")).unwrap().url, "https://vw.example");
         assert_eq!(
-            c.instance(&InstanceId::from("home")).unwrap().url,
-            "https://vw.example"
-        );
-        assert_eq!(
-            c.accounts
-                .iter()
-                .find(|a| a.id.as_str() == "alice")
-                .unwrap()
-                .email,
+            c.accounts.iter().find(|a| a.id.as_str() == "alice").unwrap().email,
             "alice@example.org"
         );
     }
@@ -945,13 +861,7 @@ item = "registry-login"
         assert!(a.note.as_deref().unwrap().contains("default flag"));
         let c = dst.config().unwrap();
         assert_eq!(c.accounts.iter().filter(|a| a.default).count(), 1);
-        assert!(
-            c.accounts
-                .iter()
-                .find(|a| a.id.as_str() == "me")
-                .unwrap()
-                .default
-        );
+        assert!(c.accounts.iter().find(|a| a.id.as_str() == "me").unwrap().default);
     }
 
     #[test]
@@ -966,23 +876,14 @@ item = "registry-login"
         let accepted = Config::from_toml_str("[policy]\nallow_reveal = false\n").unwrap();
         std::fs::write(
             state.join(sesa_core::config_guard::SNAPSHOT_FILE),
-            sesa_core::config_guard::GuardedSettings::from_config(&accepted)
-                .to_toml()
-                .unwrap(),
+            sesa_core::config_guard::GuardedSettings::from_config(&accepted).to_toml().unwrap(),
         )
         .unwrap();
         let imp = parse_export(&text).unwrap();
         let plan = plan_import(&dst, &imp, ImportOptions::default(), Some(&state)).unwrap();
         let held = plan.held.expect("predicted");
-        assert!(
-            held.iter().any(|h| h.key == "policy.allow_reveal"),
-            "{held:?}"
-        );
-        assert!(
-            plan.items
-                .iter()
-                .any(|i| i.key == "policy.allow_reveal" && i.guarded)
-        );
+        assert!(held.iter().any(|h| h.key == "policy.allow_reveal"), "{held:?}");
+        assert!(plan.items.iter().any(|i| i.key == "policy.allow_reveal" && i.guarded));
         // the file itself is written as requested; the snapshot is untouched
         assert!(plan.new_text.contains("allow_reveal = true"));
     }
@@ -994,15 +895,9 @@ item = "registry-login"
         // unsupported and missing format, not TOML
         for (text, want) in [
             ("[sesa_export]\nformat = 2\n", "unsupported export format 2"),
-            (
-                "[policy]\nallow_reveal = true\n",
-                "[sesa_export] table is missing",
-            ),
+            ("[policy]\nallow_reveal = true\n", "[sesa_export] table is missing"),
             ("= nope", "not a valid TOML"),
-            (
-                "[sesa_export]\nformat = 1\n[send]\nmax_expiry = \"30y\"\n",
-                "send.max_expiry",
-            ),
+            ("[sesa_export]\nformat = 1\n[send]\nmax_expiry = \"30y\"\n", "send.max_expiry"),
             (
                 "[sesa_export]\nformat = 1\n[[account]]\nid = \"a\"\ninstance = \"missing\"\nemail = \"a@b.c\"\n",
                 "",
@@ -1016,9 +911,11 @@ item = "registry-login"
         assert_eq!(dst.text(), before);
         assert_eq!(std::fs::read_to_string(&dst.path).unwrap(), before);
         assert!(
-            !std::fs::read_dir(dst.path.parent().unwrap())
+            !std::fs::read_dir(dst.path.parent().unwrap()).unwrap().any(|e| e
                 .unwrap()
-                .any(|e| e.unwrap().file_name().to_string_lossy().contains(".bak-"))
+                .file_name()
+                .to_string_lossy()
+                .contains(".bak-"))
         );
         dst = ConfigFile::load(&dst.path).unwrap();
         assert_eq!(dst.text(), before);
@@ -1030,29 +927,13 @@ item = "registry-login"
         let imp = parse_export(text).unwrap();
         assert_eq!(
             imp.unknown,
-            [
-                "brand_new.x",
-                "instance.extra",
-                "policy.new_option",
-                "sesa_export.future"
-            ]
+            ["brand_new.x", "instance.extra", "policy.new_option", "sesa_export.future"]
         );
         let (_d, mut dst) = file("");
-        let err = plan_import(&dst, &imp, ImportOptions::default(), None)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("policy.new_option") && err.contains("--ignore-unknown"),
-            "{err}"
-        );
-        let plan = apply(
-            &mut dst,
-            text,
-            ImportOptions {
-                ignore_unknown: true,
-                ..Default::default()
-            },
-        );
+        let err = plan_import(&dst, &imp, ImportOptions::default(), None).unwrap_err().to_string();
+        assert!(err.contains("policy.new_option") && err.contains("--ignore-unknown"), "{err}");
+        let plan =
+            apply(&mut dst, text, ImportOptions { ignore_unknown: true, ..Default::default() });
         assert_eq!(plan.ignored_unknown.len(), 4);
         assert!(dst.text().contains("allow_reveal = true") && dst.text().contains("h.example"));
         assert!(!dst.text().contains("new_option"));
@@ -1069,23 +950,14 @@ item = "registry-login"
         let imp = parse_export(&text).unwrap();
         let plan = plan_import(&dst, &imp, ImportOptions::default(), None).unwrap();
         let backup = commit(&dst.path, &plan, now()).unwrap().expect("backup");
-        assert_eq!(
-            backup.file_name().unwrap(),
-            "config.toml.bak-20261214T102030Z"
-        );
+        assert_eq!(backup.file_name().unwrap(), "config.toml.bak-20261214T102030Z");
         assert_eq!(
             std::fs::read_to_string(&backup).unwrap(),
             "# keep me\n[policy]\nallow_reveal = false\n"
         );
-        assert_eq!(
-            std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
         // the file keeps its mode and its comments
-        assert_eq!(
-            std::fs::metadata(&dst.path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(std::fs::metadata(&dst.path).unwrap().permissions().mode() & 0o777, 0o640);
         dst = ConfigFile::load(&dst.path).unwrap();
         assert!(dst.text().contains("# keep me") && dst.text().contains("allow_reveal = true"));
         // a second backup in the same second does not overwrite the first
@@ -1100,16 +972,8 @@ item = "registry-login"
             parse_export("[sesa_export]\nformat = 1\n[policy]\nallow_reveal = false\n").unwrap();
         let plan = plan_import(&dst, &imp, ImportOptions::default(), None).unwrap();
         std::fs::write(&dst.path, "# other edit\n").unwrap();
-        assert!(
-            commit(&dst.path, &plan, now())
-                .unwrap_err()
-                .to_string()
-                .contains("changed since")
-        );
-        assert_eq!(
-            std::fs::read_to_string(&dst.path).unwrap(),
-            "# other edit\n"
-        );
+        assert!(commit(&dst.path, &plan, now()).unwrap_err().to_string().contains("changed since"));
+        assert_eq!(std::fs::read_to_string(&dst.path).unwrap(), "# other edit\n");
     }
 
     #[test]

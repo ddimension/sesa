@@ -107,11 +107,7 @@ pub struct ContainerInfo {
 impl ContainerInfo {
     /// Id and runtime only.
     pub fn bare(id: impl Into<String>, runtime: ContainerRuntime) -> Self {
-        Self {
-            id: id.into(),
-            runtime,
-            ..Self::default()
-        }
+        Self { id: id.into(), runtime, ..Self::default() }
     }
 
     /// Host path of `p` (a path inside the container) through the bind mount with the longest
@@ -130,10 +126,7 @@ impl ContainerInfo {
             .max_by_key(|m| m.destination.components().count())?;
         let rest = p.strip_prefix(&m.destination).ok()?;
         // `..` must not climb out of the mounted directory.
-        if rest
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-        {
+        if rest.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
             return None;
         }
         if rest.as_os_str().is_empty() {
@@ -149,11 +142,7 @@ impl ContainerInfo {
     pub fn translate(&self, p: &Path) -> Option<PathBuf> {
         fn parts(p: &Path) -> Option<Vec<&str>> {
             let s = p.to_str()?.strip_prefix('/')?;
-            Some(
-                s.split('/')
-                    .filter(|c| !c.is_empty() && *c != ".")
-                    .collect(),
-            )
+            Some(s.split('/').filter(|c| !c.is_empty() && *c != ".").collect())
         }
         let linux = |p: &Path| p.to_str().is_some_and(|s| s.starts_with('/'));
         let path = parts(p)?;
@@ -243,10 +232,7 @@ impl ContainerInfo {
 
     /// Binding to the image (any tag; see [`ContainerBinding::matches`]).
     pub fn image_binding(&self) -> Option<ContainerBinding> {
-        self.image_without_tag().map(|i| ContainerBinding {
-            image: Some(i),
-            ..Default::default()
-        })
+        self.image_without_tag().map(|i| ContainerBinding { image: Some(i), ..Default::default() })
     }
 }
 
@@ -254,11 +240,7 @@ fn strip_tag(img: &str) -> Option<String> {
     let img = img.split('@').next().unwrap_or(img);
     let (head, last) = img.rsplit_once('/').unwrap_or(("", img));
     let last = last.split(':').next().unwrap_or(last);
-    let out = if head.is_empty() {
-        last.to_owned()
-    } else {
-        format!("{head}/{last}")
-    };
+    let out = if head.is_empty() { last.to_owned() } else { format!("{head}/{last}") };
     (!out.is_empty()).then_some(out)
 }
 
@@ -284,8 +266,7 @@ pub struct ContainerBinding {
 }
 
 fn eq_opt(want: &Option<String>, have: &Option<String>) -> bool {
-    want.as_ref()
-        .is_none_or(|w| have.as_ref().is_some_and(|h| h == w))
+    want.as_ref().is_none_or(|w| have.as_ref().is_some_and(|h| h == w))
 }
 
 fn digest(s: &str) -> &str {
@@ -321,9 +302,7 @@ impl ContainerBinding {
                 glob_match(p, i) || strip_tag(i).is_some_and(|base| glob_match(p, &base))
             })
         }) && self.image_id.as_ref().is_none_or(|d| {
-            c.image_id
-                .as_ref()
-                .is_some_and(|h| digest(h).eq_ignore_ascii_case(digest(d)))
+            c.image_id.as_ref().is_some_and(|h| digest(h).eq_ignore_ascii_case(digest(d)))
         }) && eq_opt(&self.compose_project, &c.compose_project)
             && eq_opt(&self.compose_service, &c.compose_service)
             && eq_opt(&self.devcontainer_folder, &c.devcontainer_folder)
@@ -465,11 +444,7 @@ mod tests {
             format!("0::/system.slice/crio-{ID}.scope"),
             format!("0::/kubepods/{ID}"),
         ] {
-            assert_eq!(
-                container_from_cgroup(&line).as_deref(),
-                Some("0123456789ab"),
-                "{line}"
-            );
+            assert_eq!(container_from_cgroup(&line).as_deref(), Some("0123456789ab"), "{line}");
         }
         for line in [
             "0::/user.slice/user-1000.slice/session-3.scope",
@@ -520,10 +495,7 @@ mod tests {
                     source: "/home/u/projects/special".into(),
                     destination: "/workspaces/proj".into(),
                 },
-                ContainerMount {
-                    source: "/data".into(),
-                    destination: "/srv".into(),
-                },
+                ContainerMount { source: "/data".into(), destination: "/srv".into() },
             ],
             ..ContainerInfo::default()
         }
@@ -533,18 +505,9 @@ mod tests {
     fn translate_uses_the_longest_destination() {
         let c = info();
         let t = |p: &str| c.translate(Path::new(p));
-        assert_eq!(
-            t("/workspaces/proj/src"),
-            Some("/home/u/projects/special/src".into())
-        );
-        assert_eq!(
-            t("/workspaces/other"),
-            Some("/home/u/projects/other".into())
-        );
-        assert_eq!(
-            t("/workspaces/proj"),
-            Some("/home/u/projects/special".into())
-        );
+        assert_eq!(t("/workspaces/proj/src"), Some("/home/u/projects/special/src".into()));
+        assert_eq!(t("/workspaces/other"), Some("/home/u/projects/other".into()));
+        assert_eq!(t("/workspaces/proj"), Some("/home/u/projects/special".into()));
         assert_eq!(t("/srv"), Some("/data".into()));
         // an exact mount point gives the source without a trailing slash
         assert_eq!(t("/srv").unwrap().to_str(), Some("/data"));
@@ -603,26 +566,11 @@ mod tests {
     fn unknown_attributes_do_not_match() {
         let bare = ContainerInfo::bare("0123456789ab", ContainerRuntime::Docker);
         for b in [
-            ContainerBinding {
-                image: Some("*".into()),
-                ..Default::default()
-            },
-            ContainerBinding {
-                image_id: Some("sha256:aa".into()),
-                ..Default::default()
-            },
-            ContainerBinding {
-                compose_project: Some("p".into()),
-                ..Default::default()
-            },
-            ContainerBinding {
-                compose_service: Some("s".into()),
-                ..Default::default()
-            },
-            ContainerBinding {
-                devcontainer_folder: Some("/x".into()),
-                ..Default::default()
-            },
+            ContainerBinding { image: Some("*".into()), ..Default::default() },
+            ContainerBinding { image_id: Some("sha256:aa".into()), ..Default::default() },
+            ContainerBinding { compose_project: Some("p".into()), ..Default::default() },
+            ContainerBinding { compose_service: Some("s".into()), ..Default::default() },
+            ContainerBinding { devcontainer_folder: Some("/x".into()), ..Default::default() },
         ] {
             assert!(!b.matches(&bare), "{b:?}");
         }
@@ -643,10 +591,7 @@ mod tests {
         // unknown keys are ignored, nothing known = no binding
         assert_eq!(
             ContainerBinding::parse_line("image=a/* future=1"),
-            Some(ContainerBinding {
-                image: Some("a/*".into()),
-                ..Default::default()
-            })
+            Some(ContainerBinding { image: Some("a/*".into()), ..Default::default() })
         );
         assert_eq!(ContainerBinding::parse_line("future=1"), None);
         assert_eq!(ContainerBinding::parse_line(""), None);
@@ -685,31 +630,18 @@ mod tests {
         let mut d = c.clone();
         d.compose_service = None;
         assert_eq!(
-            d.suggested_binding()
-                .unwrap()
-                .devcontainer_folder
-                .as_deref(),
+            d.suggested_binding().unwrap().devcontainer_folder.as_deref(),
             Some("/home/u/p")
         );
         d.devcontainer_folder = None;
-        assert_eq!(
-            d.suggested_binding().unwrap().image.as_deref(),
-            Some("ghcr.io/acme/app")
-        );
+        assert_eq!(d.suggested_binding().unwrap().image.as_deref(), Some("ghcr.io/acme/app"));
         // every suggestion matches the container it was made from
-        for b in [
-            c.compose_binding(),
-            c.devcontainer_binding(),
-            c.image_binding(),
-        ] {
+        for b in [c.compose_binding(), c.devcontainer_binding(), c.image_binding()] {
             assert!(b.unwrap().matches(&c));
         }
         d.image = None;
         assert_eq!(d.suggested_binding(), None);
-        assert_eq!(
-            ContainerInfo::bare("a", ContainerRuntime::Docker).suggested_binding(),
-            None
-        );
+        assert_eq!(ContainerInfo::bare("a", ContainerRuntime::Docker).suggested_binding(), None);
     }
 
     #[test]

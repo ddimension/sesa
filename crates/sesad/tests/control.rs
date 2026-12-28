@@ -14,9 +14,7 @@ async fn reload_and_shutdown_work_without_the_approver_secret() {
     let h = H::unlocked().await;
     let (mut c, reply) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "sesa".into(),
-        },
+        ClientAuth::Pairing { display_name: "sesa".into() },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -30,9 +28,7 @@ async fn reload_and_shutdown_work_without_the_approver_secret() {
 
     let stop = h.daemon.shutdown_requested();
     assert_eq!(c.call(Request::Shutdown).await, Response::Ok);
-    tokio::time::timeout(Duration::from_secs(5), stop)
-        .await
-        .expect("the daemon is asked to stop");
+    tokio::time::timeout(Duration::from_secs(5), stop).await.expect("the daemon is asked to stop");
 }
 
 #[tokio::test]
@@ -62,9 +58,7 @@ async fn a_pairing_client_of_another_scope_cannot_stop_the_daemon() {
     .await;
     let (mut c, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "sesa".into(),
-        },
+        ClientAuth::Pairing { display_name: "sesa".into() },
     )
     .await;
     let r = c.call(Request::Shutdown).await;

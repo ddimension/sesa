@@ -33,15 +33,9 @@ pub struct EnvName(String);
 impl EnvName {
     pub fn new(s: &str) -> Result<Self, MappingError> {
         let mut c = s.chars();
-        let ok = c
-            .next()
-            .is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
+        let ok = c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_')
             && c.all(|x| x.is_ascii_alphanumeric() || x == '_');
-        if ok {
-            Ok(Self(s.to_owned()))
-        } else {
-            Err(MappingError::BadTarget(s.to_owned()))
-        }
+        if ok { Ok(Self(s.to_owned())) } else { Err(MappingError::BadTarget(s.to_owned())) }
     }
     pub fn as_str(&self) -> &str {
         &self.0
@@ -84,11 +78,7 @@ pub fn env_slug(s: &str) -> String {
         }
     }
     let t = out.trim_matches('_');
-    if t.starts_with(|c: char| c.is_ascii_digit()) {
-        format!("_{t}")
-    } else {
-        t.to_owned()
-    }
+    if t.starts_with(|c: char| c.is_ascii_digit()) { format!("_{t}") } else { t.to_owned() }
 }
 
 /// Conventional environment variable suffix for the attachment `file_name`, derived from its
@@ -271,10 +261,8 @@ pub fn parse_targets(s: &str) -> Result<Vec<TargetSpec>, MappingError> {
         if out.iter().any(|t| t.target == target) {
             return Err(MappingError::DuplicateTarget(target.to_string()));
         }
-        let selector = sel
-            .filter(|x| !x.is_empty())
-            .map(str::parse::<FieldSelector>)
-            .transpose()?;
+        let selector =
+            sel.filter(|x| !x.is_empty()).map(str::parse::<FieldSelector>).transpose()?;
         out.push(TargetSpec { target, selector });
     }
     Ok(out)
@@ -356,10 +344,7 @@ pub fn suggest_mapping(prefix: &str, available: &[FieldSelector]) -> Option<Mapp
         let Ok(target) = EnvName::new(&name) else {
             continue;
         };
-        entries.push(MappingEntry {
-            target,
-            selector: sel.clone(),
-        });
+        entries.push(MappingEntry { target, selector: sel.clone() });
     }
     Mapping::new(entries).ok()
 }
@@ -378,9 +363,7 @@ mod tests {
         assert_eq!(t("id_ed25519"), "ID_ED25519_SSH_KEY_FILE");
         assert_eq!(t("notes.txt"), "NOTES_FILE");
         assert_eq!(
-            auto_target("prod", &FieldSelector::Attachment("client.pem".into()))
-                .unwrap()
-                .as_str(),
+            auto_target("prod", &FieldSelector::Attachment("client.pem".into())).unwrap().as_str(),
             "PROD_CLIENT_CERT_FILE"
         );
     }
@@ -438,16 +421,7 @@ mod tests {
         )
         .unwrap();
         let t: Vec<_> = x.entries().iter().map(|e| e.target.as_str()).collect();
-        assert_eq!(
-            t,
-            [
-                "MY_DB_USER",
-                "MY_DB_PASS",
-                "MY_DB_URI_2",
-                "MY_DB_API_KEY",
-                "X"
-            ]
-        );
+        assert_eq!(t, ["MY_DB_USER", "MY_DB_PASS", "MY_DB_URI_2", "MY_DB_API_KEY", "X"]);
         assert_eq!(
             Mapping::parse_with_prefix("password", None).unwrap_err(),
             MappingError::NeedsPrefix("password".into())
@@ -491,11 +465,7 @@ mod tests {
             ("db", CardExpiry, "DB_CARD_EXPIRY"),
             ("db", CardHolder, "DB_CARD_HOLDER"),
             ("db", CardExpMonth, "DB_CARD_EXP_MONTH"),
-            (
-                "db",
-                Identity(IdentityField::FirstName),
-                "DB_IDENTITY_FIRST_NAME",
-            ),
+            ("db", Identity(IdentityField::FirstName), "DB_IDENTITY_FIRST_NAME"),
             ("1pw", Password, "_1PW_PASS"),
             ("", Password, "PASS"),
         ] {
@@ -551,9 +521,6 @@ mod tests {
     fn serde_string() {
         let x = m("A=password");
         assert_eq!(serde_json::to_string(&x).unwrap(), "\"A=password\"");
-        assert_eq!(
-            serde_json::from_str::<Mapping>("\"A=password\"").unwrap(),
-            x
-        );
+        assert_eq!(serde_json::from_str::<Mapping>("\"A=password\"").unwrap(), x);
     }
 }

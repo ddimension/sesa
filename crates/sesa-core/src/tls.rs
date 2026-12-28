@@ -15,9 +15,7 @@ fn provider() -> CryptoProvider {
 
 /// Configuration without ALPN protocols.
 fn base_config() -> Result<ClientConfig, rustls::Error> {
-    let roots = RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
+    let roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
     Ok(ClientConfig::builder_with_provider(Arc::new(provider()))
         .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
@@ -53,32 +51,18 @@ mod tests {
     fn configs_use_ring_and_the_expected_alpn() {
         let http = http_client_config().unwrap();
         assert_eq!(http.alpn_protocols, [b"h2".to_vec(), b"http/1.1".to_vec()]);
-        assert_eq!(
-            websocket_client_config().unwrap().alpn_protocols,
-            [] as [Vec<u8>; 0]
-        );
+        assert_eq!(websocket_client_config().unwrap().alpn_protocols, [] as [Vec<u8>; 0]);
         let provider = http.crypto_provider();
         let names = |g: &[&dyn rustls::crypto::SupportedKxGroup]| {
             g.iter().map(|g| g.name()).collect::<Vec<_>>()
         };
-        assert_eq!(
-            names(&provider.kx_groups),
-            names(rustls::crypto::ring::ALL_KX_GROUPS)
-        );
-        assert_eq!(
-            provider.cipher_suites,
-            rustls::crypto::ring::ALL_CIPHER_SUITES
-        );
+        assert_eq!(names(&provider.kx_groups), names(rustls::crypto::ring::ALL_KX_GROUPS));
+        assert_eq!(provider.cipher_suites, rustls::crypto::ring::ALL_CIPHER_SUITES);
     }
 
     #[test]
     fn a_reqwest_client_builds_from_the_http_config() {
         let config = http_client_config().unwrap();
-        assert!(
-            reqwest::Client::builder()
-                .tls_backend_preconfigured(config)
-                .build()
-                .is_ok()
-        );
+        assert!(reqwest::Client::builder().tls_backend_preconfigured(config).build().is_ok());
     }
 }

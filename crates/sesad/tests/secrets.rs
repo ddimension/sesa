@@ -39,10 +39,7 @@ fn spec(name: &str) -> NewItemSpec {
 }
 
 fn new_target(name: &str, field: &str) -> SecretTarget {
-    SecretTarget::New {
-        item: spec(name),
-        field: field.into(),
-    }
+    SecretTarget::New { item: spec(name), field: field.into() }
 }
 
 async fn create(
@@ -67,21 +64,18 @@ async fn create(
 
 fn created(r: &Response) -> (SecretId, sesa_core::ids::GrantId) {
     match r {
-        Response::SecretCreated {
-            secret_id,
-            grant_id,
-            ..
-        } => (*secret_id, grant_id.expect("automatic grant")),
+        Response::SecretCreated { secret_id, grant_id, .. } => {
+            (*secret_id, grant_id.expect("automatic grant"))
+        }
         other => panic!("expected secret_created, got {other:?}"),
     }
 }
 
 fn vals(r: &Response) -> Vec<(String, String)> {
     match r {
-        Response::AccessGranted { values, .. } => values
-            .iter()
-            .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-            .collect(),
+        Response::AccessGranted { values, .. } => {
+            values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect()
+        }
         other => panic!("expected access_granted, got {other:?}"),
     }
 }
@@ -116,24 +110,9 @@ async fn create_use_place_new_item() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
 
-    let r = create(
-        &mut agent,
-        new_target("switch admin", "password"),
-        gpw(),
-        None,
-        false,
-    )
-    .await;
+    let r = create(&mut agent, new_target("switch admin", "password"), gpw(), None, false).await;
     let (sid, gid) = created(&r);
-    let Response::SecretCreated {
-        status,
-        origin,
-        selector,
-        ..
-    } = &r
-    else {
-        unreachable!()
-    };
+    let Response::SecretCreated { status, origin, selector, .. } = &r else { unreachable!() };
     assert_eq!(*status, SecretStatus::Inbox);
     assert_eq!(*origin, SecretOrigin::Generated);
     assert_eq!(selector, "password");
@@ -160,9 +139,7 @@ async fn create_use_place_new_item() {
 
     // the agent never sees the value in create/list answers or the audit log
     let list = agent.call(Request::ListSecrets).await;
-    let Response::Secrets { secrets: s } = &list else {
-        panic!("{list:?}")
-    };
+    let Response::Secrets { secrets: s } = &list else { panic!("{list:?}") };
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].status, SecretStatus::Inbox);
     for text in [
@@ -195,10 +172,7 @@ async fn create_use_place_new_item() {
     assert_eq!(accounts[0].collections[0].name, "network");
 
     // an agent may not place; an unknown collection is rejected
-    assert!(is_error(
-        &agent.call(Request::InboxList).await,
-        ErrorCode::Forbidden
-    ));
+    assert!(is_error(&agent.call(Request::InboxList).await, ErrorCode::Forbidden));
     let bad_place = ap
         .call(Request::InboxPlace {
             secret_id: sid,
@@ -219,20 +193,12 @@ async fn create_use_place_new_item() {
                 org: Some("acme".into()),
                 collections: vec!["network".into()],
                 folder: Some("infra".into()),
-                edits: ItemEdits {
-                    name: Some("sw1 admin".into()),
-                    ..Default::default()
-                },
+                edits: ItemEdits { name: Some("sw1 admin".into()), ..Default::default() },
                 ..Default::default()
             },
         })
         .await;
-    let Response::Placed {
-        item_id, item_name, ..
-    } = placed
-    else {
-        panic!("{placed:?}")
-    };
+    let Response::Placed { item_id, item_name, .. } = placed else { panic!("{placed:?}") };
     assert_eq!(item_id, item);
     assert_eq!(item_name, "sw1 admin");
     assert_eq!(b.item_org(item), Some(org));
@@ -247,18 +213,13 @@ async fn create_use_place_new_item() {
     assert_eq!(again[0].1, value);
     let again = vals(&agent.access(&format!("secret:{sid}"), "PW", true).await);
     assert_eq!(again[0].1, value);
-    let Response::Secrets { secrets: s } = agent.call(Request::ListSecrets).await else {
-        panic!()
-    };
+    let Response::Secrets { secrets: s } = agent.call(Request::ListSecrets).await else { panic!() };
     assert_eq!(s[0].status, SecretStatus::Placed);
     assert_eq!(s[0].item_name, "sw1 admin");
 
     let audit = h.daemon.audit_tail(1000);
     assert!(audit.iter().any(|e| e.kind == AuditKind::SecretCreated));
-    let placed_ev = audit
-        .iter()
-        .find(|e| e.kind == AuditKind::SecretPlaced)
-        .unwrap();
+    let placed_ev = audit.iter().find(|e| e.kind == AuditKind::SecretPlaced).unwrap();
     assert!(placed_ev.detail.as_deref().unwrap().contains("org=acme"));
     assert!(!serde_json::to_string(&audit).unwrap().contains(&value));
 }
@@ -272,10 +233,7 @@ async fn existing_item_untouched_until_place() {
 
     let r = create(
         &mut agent,
-        SecretTarget::Existing {
-            item: LOGIN.into(),
-            field: "password".into(),
-        },
+        SecretTarget::Existing { item: LOGIN.into(), field: "password".into() },
         gpw(),
         None,
         false,
@@ -283,33 +241,21 @@ async fn existing_item_untouched_until_place() {
     .await;
     let (sid, gid) = created(&r);
     let target = MockFactory::LOGIN_ID;
-    assert_eq!(
-        stored(&b, target, &FieldSelector::Password),
-        secrets::PASSWORD
-    );
+    assert_eq!(stored(&b, target, &FieldSelector::Password), secrets::PASSWORD);
     assert_eq!(b.password_history_len(target), 0);
     assert!(b.custom_value(target, "sesa_secret_id").is_none());
 
     // staged value usable
-    let staged = vals(&agent.access_grant(gid, None, true).await)[0]
-        .1
-        .clone();
+    let staged = vals(&agent.access_grant(gid, None, true).await)[0].1.clone();
     assert_ne!(staged, secrets::PASSWORD);
     let entries = inbox(&mut ap).await;
     assert_eq!(entries[0].kind, sesa_core::secret::InboxKind::Existing);
     assert_eq!(entries[0].target.as_deref(), Some("demo-login / password"));
     assert_eq!(entries[0].secret.selector, "password");
 
-    let placed = ap
-        .call(Request::InboxPlace {
-            secret_id: sid,
-            placement: Placement::default(),
-        })
-        .await;
-    assert!(
-        matches!(placed, Response::Placed { item_id, .. } if item_id == target),
-        "{placed:?}"
-    );
+    let placed =
+        ap.call(Request::InboxPlace { secret_id: sid, placement: Placement::default() }).await;
+    assert!(matches!(placed, Response::Placed { item_id, .. } if item_id == target), "{placed:?}");
     assert_eq!(stored(&b, target, &FieldSelector::Password), staged);
     assert_eq!(b.password_history_len(target), 1);
     let text = b.custom_value(target, "sesa_secret_id").unwrap();
@@ -318,10 +264,7 @@ async fn existing_item_untouched_until_place() {
     assert_eq!(doc.get(sid).unwrap().selector, "password");
     // staging cipher is gone for good
     assert_eq!(
-        b.item_ids()
-            .iter()
-            .filter(|i| b.item_name(**i).is_some_and(|n| n.contains(" / ")))
-            .count(),
+        b.item_ids().iter().filter(|i| b.item_name(**i).is_some_and(|n| n.contains(" / "))).count(),
         0
     );
     let by_grant = vals(&agent.access_grant(gid, None, true).await);
@@ -336,35 +279,16 @@ async fn discard_revokes_and_deletes() {
     let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let (sid, gid) = created(
-        &create(
-            &mut agent,
-            new_target("tmp", "password"),
-            gpw(),
-            None,
-            false,
-        )
-        .await,
-    );
+    let (sid, gid) =
+        created(&create(&mut agent, new_target("tmp", "password"), gpw(), None, false).await);
     let n = b.item_ids().len();
-    assert_eq!(
-        ap.call(Request::InboxDiscard { secret_id: sid }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::InboxDiscard { secret_id: sid }).await, Response::Ok);
     assert_eq!(b.item_ids().len(), n - 1);
     assert!(inbox(&mut ap).await.is_empty());
     let g = h.daemon.store().grant(gid).unwrap().unwrap();
     assert_eq!(g.status, GrantStatus::Revoked);
-    assert!(matches!(
-        agent.access_grant(gid, None, true).await,
-        Response::GrantRejected { .. }
-    ));
-    assert!(
-        h.daemon
-            .audit_tail(100)
-            .iter()
-            .any(|e| e.kind == AuditKind::SecretDiscarded)
-    );
+    assert!(matches!(agent.access_grant(gid, None, true).await, Response::GrantRejected { .. }));
+    assert!(h.daemon.audit_tail(100).iter().any(|e| e.kind == AuditKind::SecretDiscarded));
     // discarding twice
     assert!(is_error(
         &ap.call(Request::InboxDiscard { secret_id: sid }).await,
@@ -396,59 +320,33 @@ async fn supplied_and_captured_are_flagged() {
     .await;
     let (s1, _) = created(&r1);
     let (s2, _) = created(&r2);
-    let find = |n: &str| {
-        b.item_ids()
-            .into_iter()
-            .find(|i| b.item_name(*i).as_deref() == Some(n))
-            .unwrap()
-    };
+    let find =
+        |n: &str| b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some(n)).unwrap();
     let l1 = b.custom_value(find("api a"), "sesa_secret_id").unwrap();
     assert!(l1.contains("origin: agent-supplied (seen by model)"));
     assert!(l1.contains(&format!("{s1}: field:token")));
-    assert!(
-        b.custom_value(find("api b"), "sesa_secret_id")
-            .unwrap()
-            .contains("origin: captured")
-    );
+    assert!(b.custom_value(find("api b"), "sesa_secret_id").unwrap().contains("origin: captured"));
     assert_eq!(
-        b.value_of(find("api a"), &FieldSelector::Custom("token".into()))
-            .as_deref(),
+        b.value_of(find("api a"), &FieldSelector::Custom("token".into())).as_deref(),
         Some("dummy-supplied-1")
     );
     let audit = h.daemon.audit_tail(100);
     let a1 = audit
         .iter()
-        .find(|e| {
-            e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains(&s1.to_string()))
-        })
+        .find(|e| e.detail.as_deref().is_some_and(|d| d.contains(&s1.to_string())))
         .unwrap();
     assert_eq!(a1.kind, AuditKind::SecretCreated);
-    assert!(
-        a1.detail
-            .as_deref()
-            .unwrap()
-            .contains("agent-supplied (seen by model)")
-    );
+    assert!(a1.detail.as_deref().unwrap().contains("agent-supplied (seen by model)"));
     let a2 = audit
         .iter()
-        .find(|e| {
-            e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains(&s2.to_string()))
-        })
+        .find(|e| e.detail.as_deref().is_some_and(|d| d.contains(&s2.to_string())))
         .unwrap();
     assert_eq!(a2.kind, AuditKind::SecretCaptured);
     let text = serde_json::to_string(&audit).unwrap();
     assert!(!text.contains("dummy-supplied-1") && !text.contains("dummy-captured-1"));
     // inbox shows the flag
     let entries = inbox(&mut ap).await;
-    assert!(
-        entries
-            .iter()
-            .any(|e| e.secret.origin == Some(SecretOrigin::AgentSupplied))
-    );
+    assert!(entries.iter().any(|e| e.secret.origin == Some(SecretOrigin::AgentSupplied)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -458,14 +356,7 @@ async fn validation_and_reserved_names() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     // both / neither
     assert!(is_error(
-        &create(
-            &mut agent,
-            new_target("x", "password"),
-            gpw(),
-            Some("v"),
-            false
-        )
-        .await,
+        &create(&mut agent, new_target("x", "password"), gpw(), Some("v"), false).await,
         ErrorCode::BadRequest
     ));
     assert!(is_error(
@@ -487,10 +378,7 @@ async fn validation_and_reserved_names() {
     assert!(is_error(
         &create(
             &mut agent,
-            SecretTarget::New {
-                item: s,
-                field: "password".into()
-            },
+            SecretTarget::New { item: s, field: "password".into() },
             gpw(),
             None,
             false
@@ -501,14 +389,7 @@ async fn validation_and_reserved_names() {
     // limits
     let long = "x".repeat(sesa_core::secret::MAX_SECRET_VALUE_BYTES + 1);
     assert!(is_error(
-        &create(
-            &mut agent,
-            new_target("x", "password"),
-            None,
-            Some(&long),
-            false
-        )
-        .await,
+        &create(&mut agent, new_target("x", "password"), None, Some(&long), false).await,
         ErrorCode::BadRequest
     ));
     // generator bounds
@@ -525,14 +406,7 @@ async fn validation_and_reserved_names() {
     ));
     // TOTP
     assert!(is_error(
-        &create(
-            &mut agent,
-            new_target("x", "totp"),
-            None,
-            Some("short"),
-            false
-        )
-        .await,
+        &create(&mut agent, new_target("x", "totp"), None, Some("short"), false).await,
         ErrorCode::BadRequest
     ));
     let ok = create(
@@ -545,15 +419,9 @@ async fn validation_and_reserved_names() {
     .await;
     created(&ok);
     let b = h.factory.backend(&alice()).unwrap();
-    let item = b
-        .item_ids()
-        .into_iter()
-        .find(|i| b.item_name(*i).as_deref() == Some("totp item"))
-        .unwrap();
-    assert_eq!(
-        b.value_of(item, &FieldSelector::Totp).as_deref(),
-        Some("JBSWY3DPEHPK3PXP")
-    );
+    let item =
+        b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some("totp item")).unwrap();
+    assert_eq!(b.value_of(item, &FieldSelector::Totp).as_deref(), Some("JBSWY3DPEHPK3PXP"));
     // read-only existing target, unknown target
     assert!(is_error(
         &create(
@@ -598,11 +466,7 @@ async fn validation_and_reserved_names() {
         ErrorCode::Forbidden
     ));
     assert!(is_error(
-        &agent
-            .call(Request::InboxDiscard {
-                secret_id: SecretId::new()
-            })
-            .await,
+        &agent.call(Request::InboxDiscard { secret_id: SecretId::new() }).await,
         ErrorCode::Forbidden
     ));
     assert!(is_error(
@@ -615,9 +479,7 @@ async fn validation_and_reserved_names() {
         ErrorCode::Forbidden
     ));
     assert!(is_error(
-        &agent
-            .call(Request::PlacementOptions { account: None })
-            .await,
+        &agent.call(Request::PlacementOptions { account: None }).await,
         ErrorCode::Forbidden
     ));
     // the sesa_* fields are never readable through access
@@ -634,14 +496,8 @@ async fn open_entries_are_limited_per_agent() {
     let (mut other, _) = h.pair(&mut ap, "Codex").await;
     let mut first = None;
     for i in 0..2 {
-        let r = create(
-            &mut agent,
-            new_target(&format!("n{i}"), "password"),
-            gpw(),
-            None,
-            false,
-        )
-        .await;
+        let r =
+            create(&mut agent, new_target(&format!("n{i}"), "password"), gpw(), None, false).await;
         first.get_or_insert(created(&r).0);
     }
     assert!(is_error(
@@ -652,10 +508,7 @@ async fn open_entries_are_limited_per_agent() {
     created(&create(&mut other, new_target("o0", "password"), gpw(), None, false).await);
     // placing frees a slot
     let placed = ap
-        .call(Request::InboxPlace {
-            secret_id: first.unwrap(),
-            placement: Placement::default(),
-        })
+        .call(Request::InboxPlace { secret_id: first.unwrap(), placement: Placement::default() })
         .await;
     assert!(matches!(placed, Response::Placed { .. }), "{placed:?}");
     created(&create(&mut agent, new_target("n2", "password"), gpw(), None, false).await);
@@ -667,21 +520,10 @@ async fn deleted_secret_line_gives_unknown_secret() {
     let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let (sid, gid) = created(
-        &create(
-            &mut agent,
-            new_target("gone", "password"),
-            gpw(),
-            None,
-            false,
-        )
-        .await,
-    );
-    let item = b
-        .item_ids()
-        .into_iter()
-        .find(|i| b.item_name(*i).as_deref() == Some("gone"))
-        .unwrap();
+    let (sid, gid) =
+        created(&create(&mut agent, new_target("gone", "password"), gpw(), None, false).await);
+    let item =
+        b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some("gone")).unwrap();
     assert!(vals(&agent.access_grant(gid, None, true).await).len() == 1);
     b.external_set_field(item, "sesa_secret_id", None);
     match agent.access_grant(gid, None, true).await {
@@ -690,19 +532,11 @@ async fn deleted_secret_line_gives_unknown_secret() {
     }
     // A stale id is not an opaque error: the user is asked to pick a replacement.
     let r = agent.access(&format!("secret:{sid}"), "X", false).await;
-    let Response::AccessPending { request_id } = r else {
-        panic!("{r:?}")
-    };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::AccessPending { request_id } = r else { panic!("{r:?}") };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(matches!(
         &requests.iter().find(|p| p.id == request_id).unwrap().kind,
-        PendingKind::PickItem {
-            stale_id: true,
-            not_found: Some(_),
-            ..
-        }
+        PendingKind::PickItem { stale_id: true, not_found: Some(_), .. }
     ));
 }
 
@@ -716,37 +550,18 @@ async fn place_into_other_account_moves_the_item() {
     let bob = h.factory.backend(&AccountId::from("bob")).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let (sid, gid) = created(
-        &create(
-            &mut agent,
-            new_target("moved", "password"),
-            gpw(),
-            None,
-            false,
-        )
-        .await,
-    );
-    let src = a
-        .item_ids()
-        .into_iter()
-        .find(|i| a.item_name(*i).as_deref() == Some("moved"))
-        .unwrap();
+    let (sid, gid) =
+        created(&create(&mut agent, new_target("moved", "password"), gpw(), None, false).await);
+    let src =
+        a.item_ids().into_iter().find(|i| a.item_name(*i).as_deref() == Some("moved")).unwrap();
     let value = stored(&a, src, &FieldSelector::Password);
     let placed = ap
         .call(Request::InboxPlace {
             secret_id: sid,
-            placement: Placement {
-                account: Some(AccountId::from("bob")),
-                ..Default::default()
-            },
+            placement: Placement { account: Some(AccountId::from("bob")), ..Default::default() },
         })
         .await;
-    let Response::Placed {
-        account, item_id, ..
-    } = placed
-    else {
-        panic!("{placed:?}")
-    };
+    let Response::Placed { account, item_id, .. } = placed else { panic!("{placed:?}") };
     assert_eq!(account, AccountId::from("bob"));
     assert!(!a.has_item(src));
     assert_eq!(stored(&bob, item_id, &FieldSelector::Password), value);
@@ -770,28 +585,18 @@ async fn stdin_and_file_origins_are_recorded_without_content() {
         purpose: "import".into(),
         binary: false,
     };
-    let r1 = agent
-        .call(mk("from stdin", Some(SecretSource::Stdin)))
-        .await;
+    let r1 = agent.call(mk("from stdin", Some(SecretSource::Stdin))).await;
     let r2 = agent
         .call(mk(
             "from file",
-            Some(SecretSource::File {
-                path: "secrets/ha_token\nfake: line".into(),
-            }),
+            Some(SecretSource::File { path: "secrets/ha_token\nfake: line".into() }),
         ))
         .await;
     let (s1, _) = created(&r1);
     let (s2, _) = created(&r2);
-    let find = |n: &str| {
-        b.item_ids()
-            .into_iter()
-            .find(|i| b.item_name(*i).as_deref() == Some(n))
-            .unwrap()
-    };
-    let l1 = b
-        .custom_value(find("from stdin"), "sesa_secret_id")
-        .unwrap();
+    let find =
+        |n: &str| b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some(n)).unwrap();
+    let l1 = b.custom_value(find("from stdin"), "sesa_secret_id").unwrap();
     assert!(l1.contains("origin: piped via stdin; not verified whether it was in a model context"));
     let l2 = b.custom_value(find("from file"), "sesa_secret_id").unwrap();
     assert!(l2.contains("origin: imported-file"));
@@ -803,39 +608,18 @@ async fn stdin_and_file_origins_are_recorded_without_content() {
     let audit = h.daemon.audit_tail(100);
     let a2 = audit
         .iter()
-        .find(|e| {
-            e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains(&s2.to_string()))
-        })
+        .find(|e| e.detail.as_deref().is_some_and(|d| d.contains(&s2.to_string())))
         .unwrap();
-    assert!(
-        a2.detail
-            .as_deref()
-            .unwrap()
-            .contains("source=secrets/ha_token")
-    );
+    assert!(a2.detail.as_deref().unwrap().contains("source=secrets/ha_token"));
     assert!(audit.iter().any(|e| {
         e.detail
             .as_deref()
             .is_some_and(|d| d.contains(&s1.to_string()) && d.contains("origin=piped via stdin"))
     }));
-    assert!(
-        !serde_json::to_string(&audit)
-            .unwrap()
-            .contains("dummy-file-value-1")
-    );
+    assert!(!serde_json::to_string(&audit).unwrap().contains("dummy-file-value-1"));
     let entries = inbox(&mut ap).await;
-    assert!(
-        entries
-            .iter()
-            .any(|e| e.secret.origin == Some(SecretOrigin::ImportedFile))
-    );
-    assert!(
-        entries
-            .iter()
-            .any(|e| e.secret.origin == Some(SecretOrigin::Stdin))
-    );
+    assert!(entries.iter().any(|e| e.secret.origin == Some(SecretOrigin::ImportedFile)));
+    assert!(entries.iter().any(|e| e.secret.origin == Some(SecretOrigin::Stdin)));
 }
 
 fn cap(command: &str, wait: bool) -> Request {
@@ -849,9 +633,7 @@ fn cap(command: &str, wait: bool) -> Request {
 }
 
 async fn pending_capture(ap: &mut Client) -> (RequestId, PendingKind) {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert_eq!(requests.len(), 1, "{requests:?}");
     (requests[0].id, requests[0].kind.clone())
 }
@@ -865,39 +647,25 @@ async fn capture_command_once_denied_and_remembered() {
 
     // approved once: ok, but nothing is remembered
     let first = agent.call(cap(cmd, false)).await;
-    let Response::AccessPending { request_id } = first else {
-        panic!("unexpected {first:?}")
-    };
+    let Response::AccessPending { request_id } = first else { panic!("unexpected {first:?}") };
     let (id, kind) = pending_capture(&mut ap).await;
     assert_eq!(id, request_id);
-    let PendingKind::CaptureCommand {
-        command,
-        captures,
-        cwd,
-        ..
-    } = kind
-    else {
+    let PendingKind::CaptureCommand { command, captures, cwd, .. } = kind else {
         panic!("{kind:?}")
     };
     assert_eq!(command, cmd);
     assert_eq!(captures, vec!["ha token".to_owned()]);
     assert_eq!(cwd.as_deref(), Some(std::path::Path::new("/tmp/project")));
     ap.decide(id, true, GrantDuration::Once, None).await;
-    assert_eq!(
-        agent.call(Request::WaitDecision { request_id }).await,
-        Response::Ok
-    );
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    assert_eq!(agent.call(Request::WaitDecision { request_id }).await, Response::Ok);
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert!(grants.is_empty(), "once creates no grant: {grants:?}");
     // the same command asks again
     let Response::AccessPending { request_id } = agent.call(cap(cmd, false)).await else {
         panic!()
     };
     // denied: nothing stored, nothing remembered
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id }).await,
         Response::AccessDenied { .. }
@@ -932,26 +700,14 @@ async fn capture_command_once_denied_and_remembered() {
         })
         .await;
     assert_eq!(r, Response::Ok);
-    assert_eq!(
-        agent.call(Request::WaitDecision { request_id }).await,
-        Response::Ok
-    );
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    assert_eq!(agent.call(Request::WaitDecision { request_id }).await, Response::Ok);
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].kind, sesa_core::model::GrantKind::Exec);
     let gid = grants[0].grant_id;
     // a matching second run needs no prompt (also with wait)
-    assert_eq!(
-        agent
-            .call(cap("tr -d '\\n' < secrets/other_token", true))
-            .await,
-        Response::Ok
-    );
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    assert_eq!(agent.call(cap("tr -d '\\n' < secrets/other_token", true)).await, Response::Ok);
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     assert!(requests.is_empty());
     // a non-matching command prompts
     let Response::AccessPending { request_id: other } =
@@ -963,15 +719,10 @@ async fn capture_command_once_denied_and_remembered() {
     // an exec grant is no secret handle
     assert!(matches!(
         agent.access_grant(gid, Some("tr -d x"), false).await,
-        Response::GrantRejected {
-            code: GrantRejection::UnknownGrant,
-            ..
-        }
+        Response::GrantRejected { code: GrantRejection::UnknownGrant, .. }
     ));
     // the approver sees it in the grants (kind exec) and can edit and revoke it
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     let g = grants.iter().find(|g| g.id == gid).unwrap();
     assert_eq!(g.kind, sesa_core::model::GrantKind::Exec);
     assert_eq!(g.command_pattern.as_deref(), Some("tr -d * < secrets/*"));
@@ -979,10 +730,7 @@ async fn capture_command_once_denied_and_remembered() {
     assert!(is_error(
         &ap.call(Request::UpdateGrant {
             grant_id: gid,
-            changes: GrantChanges {
-                mapping: Some("A=password".into()),
-                ..Default::default()
-            }
+            changes: GrantChanges { mapping: Some("A=password".into()), ..Default::default() }
         })
         .await,
         ErrorCode::BadRequest
@@ -997,33 +745,18 @@ async fn capture_command_once_denied_and_remembered() {
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
-    let Response::AccessPending { request_id } = agent
-        .call(cap("tr -d '\\n' < secrets/ha_token", false))
-        .await
+    let Response::AccessPending { request_id } =
+        agent.call(cap("tr -d '\\n' < secrets/ha_token", false)).await
     else {
         panic!()
     };
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: gid }).await,
-        Response::Ok
-    );
-    assert_eq!(
-        agent
-            .call(cap("tr -d '\\n' < other/x", false))
-            .await
-            .type_name(),
-        "access_pending"
-    );
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
+    assert_eq!(ap.call(Request::Revoke { grant_id: gid }).await, Response::Ok);
+    assert_eq!(agent.call(cap("tr -d '\\n' < other/x", false)).await.type_name(), "access_pending");
     // nothing of this ever mirrored into the vault
     let b = h.factory.backend(&alice()).unwrap();
     for i in b.item_ids() {
-        assert!(
-            !b.custom_value(i, "agent_grants")
-                .unwrap_or_default()
-                .contains("tr -d")
-        );
+        assert!(!b.custom_value(i, "agent_grants").unwrap_or_default().contains("tr -d"));
     }
 }
 
@@ -1037,9 +770,7 @@ async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
         panic!()
     };
     // remembering without an explicit pattern is refused for a command with wildcards
-    let r = ap
-        .decide_raw(request_id, true, GrantDuration::For(60), None, None, None)
-        .await;
+    let r = ap.decide_raw(request_id, true, GrantDuration::For(60), None, None, None).await;
     assert!(is_error(&r, ErrorCode::BadRequest), "{r:?}");
     // a pattern that does not match is refused as well
     let mut d = Request::Decide {
@@ -1061,22 +792,13 @@ async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
         remote_trust: None,
     };
     assert!(is_error(&ap.call(d.clone()).await, ErrorCode::BadRequest));
-    if let Request::Decide {
-        command_pattern, ..
-    } = &mut d
-    {
+    if let Request::Decide { command_pattern, .. } = &mut d {
         *command_pattern = Some("cat *".into());
     }
     assert_eq!(ap.call(d).await, Response::Ok);
-    assert_eq!(
-        agent.call(Request::WaitDecision { request_id }).await,
-        Response::Ok
-    );
+    assert_eq!(agent.call(Request::WaitDecision { request_id }).await, Response::Ok);
     // empty / oversize commands are rejected
-    assert!(is_error(
-        &agent.call(cap("  ", false)).await,
-        ErrorCode::BadRequest
-    ));
+    assert!(is_error(&agent.call(cap("  ", false)).await, ErrorCode::BadRequest));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1098,14 +820,7 @@ async fn placement_options_list_all_collections_with_reasons() {
     assert!(!c_ro.writable && c_ro.reason.is_some());
     assert!(cols.iter().find(|c| c.id == rw).unwrap().writable);
     // placing into a read-only collection fails and names the writable ones
-    let r = create(
-        &mut agent,
-        new_target("pl item", "password"),
-        gpw(),
-        None,
-        false,
-    )
-    .await;
+    let r = create(&mut agent, new_target("pl item", "password"), gpw(), None, false).await;
     let (sid, _) = created(&r);
     let r = ap
         .call(Request::InboxPlace {
@@ -1117,9 +832,7 @@ async fn placement_options_list_all_collections_with_reasons() {
             },
         })
         .await;
-    let Response::Error { message, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::Error { message, .. } = r else { panic!("{r:?}") };
     assert!(message.contains("network"), "{message}");
 }
 
@@ -1137,10 +850,7 @@ async fn sequential_placement_into_one_item_and_partial_failure() {
     for field in ["password", "field:api_token", "field:backup_key"] {
         let r = create(
             &mut agent,
-            SecretTarget::Existing {
-                item: LOGIN.into(),
-                field: field.into(),
-            },
+            SecretTarget::Existing { item: LOGIN.into(), field: field.into() },
             gpw(),
             None,
             false,
@@ -1154,12 +864,8 @@ async fn sequential_placement_into_one_item_and_partial_failure() {
     let order = [sids[0], SecretId::new(), sids[1], sids[2]];
     let mut failed = 0;
     for sid in order {
-        let r = ap
-            .call(Request::InboxPlace {
-                secret_id: sid,
-                placement: Placement::default(),
-            })
-            .await;
+        let r =
+            ap.call(Request::InboxPlace { secret_id: sid, placement: Placement::default() }).await;
         match r {
             Response::Placed { item_id, .. } => assert_eq!(item_id, target),
             other => {
@@ -1170,10 +876,7 @@ async fn sequential_placement_into_one_item_and_partial_failure() {
     }
     assert_eq!(failed, 1);
     assert!(inbox(&mut ap).await.is_empty());
-    assert_ne!(
-        stored(&b, target, &FieldSelector::Password),
-        secrets::PASSWORD
-    );
+    assert_ne!(stored(&b, target, &FieldSelector::Password), secrets::PASSWORD);
     assert!(b.custom_value(target, "api_token").is_some());
     assert!(b.custom_value(target, "backup_key").is_some());
     let doc = SecretFieldDoc::parse(&b.custom_value(target, "sesa_secret_id").unwrap());
@@ -1181,14 +884,7 @@ async fn sequential_placement_into_one_item_and_partial_failure() {
         assert!(doc.get(*sid).is_some(), "secret line of {sid} missing");
     }
     // placing an already placed entry fails with a conflict and changes nothing
-    let again = ap
-        .call(Request::InboxPlace {
-            secret_id: sids[0],
-            placement: Placement::default(),
-        })
-        .await;
-    assert!(
-        matches!(again, Response::Error { .. }),
-        "already placed: {again:?}"
-    );
+    let again =
+        ap.call(Request::InboxPlace { secret_id: sids[0], placement: Placement::default() }).await;
+    assert!(matches!(again, Response::Error { .. }), "already placed: {again:?}");
 }

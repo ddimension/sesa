@@ -60,23 +60,16 @@ pub struct ConfigFile {
 }
 
 fn tables<'a>(doc: &'a mut DocumentMut, key: &str) -> Res<&'a mut ArrayOfTables> {
-    let item = doc
-        .as_table_mut()
-        .entry(key)
-        .or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
+    let item = doc.as_table_mut().entry(key).or_insert(Item::ArrayOfTables(ArrayOfTables::new()));
     item.as_array_of_tables_mut().ok_or_else(|| {
-        Error::Config(format!(
-            "`{key}` in the config file is not an array of tables ([[{key}]])"
-        ))
+        Error::Config(format!("`{key}` in the config file is not an array of tables ([[{key}]])"))
     })
 }
 
 /// The TOML table of a config entry, without the listed keys when they are `false`.
 fn entry_table<T: Serialize>(v: &T, drop_false: &[&str]) -> Res<Table> {
     let text = toml::to_string(v).map_err(|e| Error::Config(e.to_string()))?;
-    let doc = text
-        .parse::<DocumentMut>()
-        .map_err(|e| Error::Config(e.to_string()))?;
+    let doc = text.parse::<DocumentMut>().map_err(|e| Error::Config(e.to_string()))?;
     let mut t = doc.as_table().clone();
     for k in drop_false {
         if t.get(k).and_then(Item::as_bool) == Some(false) {
@@ -97,19 +90,13 @@ impl ConfigFile {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(e) => {
-                return Err(Error::Config(format!(
-                    "cannot read {}: {e}",
-                    path.display()
-                )));
+                return Err(Error::Config(format!("cannot read {}: {e}", path.display())));
             }
         };
         let doc = text
             .parse::<DocumentMut>()
             .map_err(|e| Error::Config(format!("{}: {e}", path.display())))?;
-        Ok(Self {
-            path: path.to_owned(),
-            doc,
-        })
+        Ok(Self { path: path.to_owned(), doc })
     }
 
     pub fn text(&self) -> String {
@@ -123,12 +110,7 @@ impl ConfigFile {
 
     pub fn add_instance(&mut self, id: &str, url: &str, sso: bool) -> Res<()> {
         check_id(id)?;
-        if self
-            .config_lenient()
-            .instances
-            .iter()
-            .any(|i| i.id.as_str() == id)
-        {
+        if self.config_lenient().instances.iter().any(|i| i.id.as_str() == id) {
             return Err(Error::Config(format!("server `{id}` already exists")));
         }
         let mut t = Table::new();
@@ -186,12 +168,7 @@ impl ConfigFile {
         default: bool,
     ) -> Res<()> {
         check_id(id)?;
-        if self
-            .config_lenient()
-            .accounts
-            .iter()
-            .any(|a| a.id.as_str() == id)
-        {
+        if self.config_lenient().accounts.iter().any(|a| a.id.as_str() == id) {
             return Err(Error::Config(format!("account `{id}` already exists")));
         }
         if default {
@@ -230,16 +207,8 @@ impl ConfigFile {
     /// Appends a `[[hub.gateway]]` entry (the `[hub]` section is created when missing).
     pub fn add_hub_gateway(&mut self, g: &sesa_core::config::HubGateway) -> Res<()> {
         g.validate().map_err(|e| Error::Config(e.to_string()))?;
-        if self
-            .config_lenient()
-            .hub_gateways()
-            .iter()
-            .any(|x| x.name == g.name)
-        {
-            return Err(Error::Config(format!(
-                "gateway `{}` already exists",
-                g.name
-            )));
+        if self.config_lenient().hub_gateways().iter().any(|x| x.name == g.name) {
+            return Err(Error::Config(format!("gateway `{}` already exists", g.name)));
         }
         let mut t = Table::new();
         t["name"] = value(g.name.as_str());
@@ -308,12 +277,7 @@ impl ConfigFile {
     /// missing).
     pub fn add_hub_approver(&mut self, a: &sesa_core::config::HubApprover) -> Res<()> {
         a.validate().map_err(|e| Error::Config(e.to_string()))?;
-        if self
-            .config_lenient()
-            .hub_approvers()
-            .iter()
-            .any(|x| x.name == a.name)
-        {
+        if self.config_lenient().hub_approvers().iter().any(|x| x.name == a.name) {
             return Err(Error::Config(format!(
                 "approver `{}` already exists (remove it first to change its key)",
                 a.name
@@ -415,9 +379,7 @@ impl ConfigFile {
             return Ok(false);
         };
         if !replace {
-            return Err(Error::Config(format!(
-                "`{id}` already exists in [[{list}]]"
-            )));
+            return Err(Error::Config(format!("`{id}` already exists in [[{list}]]")));
         }
         if let Some(t) = aot.get_mut(idx) {
             let decor = t.decor().clone();
@@ -489,27 +451,18 @@ impl ConfigFile {
         let mut changed = Vec::new();
         for ch in changes {
             let Some(spec) = schema::setting(&ch.key) else {
-                errors.push(FieldError {
-                    key: ch.key.clone(),
-                    message: "unknown setting".into(),
-                });
+                errors.push(FieldError { key: ch.key.clone(), message: "unknown setting".into() });
                 continue;
             };
             let v = ch.value.clone().filter(|v| !v.is_null());
             if let Some(v) = &v
                 && let Err(message) = schema::validate_value(&spec, v)
             {
-                errors.push(FieldError {
-                    key: ch.key.clone(),
-                    message,
-                });
+                errors.push(FieldError { key: ch.key.clone(), message });
                 continue;
             }
             if let Err(message) = set_key(&mut doc, &spec, v.as_ref()) {
-                errors.push(FieldError {
-                    key: ch.key.clone(),
-                    message,
-                });
+                errors.push(FieldError { key: ch.key.clone(), message });
                 continue;
             }
             changed.push(ch.key.as_str());
@@ -528,12 +481,7 @@ impl ConfigFile {
     /// written. Nothing is written on error.
     pub fn apply_settings(&mut self, changes: &[SettingChange]) -> Result<String, Vec<FieldError>> {
         self.apply_changes(changes)?;
-        self.save().map_err(|e| {
-            vec![FieldError {
-                key: String::new(),
-                message: e.to_string(),
-            }]
-        })?;
+        self.save().map_err(|e| vec![FieldError { key: String::new(), message: e.to_string() }])?;
         Ok(self.hash())
     }
 
@@ -604,10 +552,7 @@ fn prune_sections(doc: &mut DocumentMut, section: &str) {
             return;
         };
         let child = path[depth - 1];
-        let empty = parent
-            .get(child)
-            .and_then(Item::as_table_like)
-            .is_some_and(|t| t.is_empty());
+        let empty = parent.get(child).and_then(Item::as_table_like).is_some_and(|t| t.is_empty());
         if !empty || has_comment(parent.get(child)) {
             return;
         }
@@ -662,10 +607,8 @@ pub(crate) fn set_key(
     spec: &SettingSchema,
     v: Option<&Value>,
 ) -> Result<(), String> {
-    let (section, name) = spec
-        .key
-        .rsplit_once('.')
-        .map_or((None, spec.key.as_str()), |(s, n)| (Some(s), n));
+    let (section, name) =
+        spec.key.rsplit_once('.').map_or((None, spec.key.as_str()), |(s, n)| (Some(s), n));
     let is_empty_list = matches!(spec.kind, SettingKind::Tables { .. })
         && v.and_then(Value::as_array).is_some_and(Vec::is_empty);
     let v = v.filter(|_| !is_empty_list);
@@ -714,10 +657,7 @@ pub(crate) fn set_key(
 
 fn has_comment(t: Option<&Item>) -> bool {
     t.and_then(Item::as_table).is_some_and(|t| {
-        t.decor()
-            .prefix()
-            .and_then(|p| p.as_str())
-            .is_some_and(|p| p.contains('#'))
+        t.decor().prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('#'))
     })
 }
 
@@ -727,10 +667,7 @@ fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
     let m = e.to_string();
     let candidates: Vec<&str> = match e {
         ConfigError::BadQuickUnlock => {
-            vec![
-                "quick_unlock.max_pin_attempts",
-                "quick_unlock.lifetime_secs",
-            ]
+            vec!["quick_unlock.max_pin_attempts", "quick_unlock.lifetime_secs"]
         }
         ConfigError::BadApprover(msg) => {
             if msg.contains("cli_session_idle") {
@@ -774,19 +711,9 @@ fn attribute(e: &ConfigError, changed: &[&str]) -> Vec<FieldError> {
     let hit: Vec<FieldError> = candidates
         .into_iter()
         .filter(|k| changed.contains(k))
-        .map(|k| FieldError {
-            key: k.to_owned(),
-            message: m.clone(),
-        })
+        .map(|k| FieldError { key: k.to_owned(), message: m.clone() })
         .collect();
-    if hit.is_empty() {
-        vec![FieldError {
-            key: String::new(),
-            message: m,
-        }]
-    } else {
-        hit
-    }
+    if hit.is_empty() { vec![FieldError { key: String::new(), message: m }] } else { hit }
 }
 
 /// The weakenings that the daemon will hold for `cfg`, computed from the snapshot of the accepted
@@ -799,16 +726,10 @@ pub fn predict_held(state_dir: &Path, cfg: &Config) -> Option<Vec<Weakening>> {
 }
 
 fn check_id(id: &str) -> Res<()> {
-    if !id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
+    if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
         Ok(())
     } else {
-        Err(Error::Config(format!(
-            "invalid id `{id}` (use letters, digits, `-`, `_`)"
-        )))
+        Err(Error::Config(format!("invalid id `{id}` (use letters, digits, `-`, `_`)")))
     }
 }
 
@@ -855,8 +776,7 @@ mod tests {
         let mut g = sesa_core::config::HubGateway::new("runner-1", "sesa@runner-1");
         g.ssh_options = vec!["Port=2222".into()];
         c.add_hub_gateway(&g).unwrap();
-        c.add_hub_gateway(&sesa_core::config::HubGateway::new("b", "sesa@b"))
-            .unwrap();
+        c.add_hub_gateway(&sesa_core::config::HubGateway::new("b", "sesa@b")).unwrap();
         assert!(c.add_hub_gateway(&g).is_err());
         assert!(
             c.add_hub_gateway(&sesa_core::config::HubGateway::new("c", "-oProxyCommand=x"))
@@ -864,10 +784,7 @@ mod tests {
         );
         c.save().unwrap();
         let out = std::fs::read_to_string(&c.path).unwrap();
-        assert!(
-            out.contains("# headless") && out.contains("# be strict"),
-            "{out}"
-        );
+        assert!(out.contains("# headless") && out.contains("# be strict"), "{out}");
         let cfg = ConfigFile::load(&c.path).unwrap().config().unwrap();
         assert_eq!(cfg.hub_gateways().len(), 2);
         assert_eq!(cfg.hub_gateways()[0].ssh_options, ["Port=2222"]);
@@ -884,9 +801,7 @@ mod tests {
 
     #[test]
     fn ssh_agent_switch_keeps_other_keys() {
-        let (_d, mut c) = file(&format!(
-            "{SAMPLE}\n[ssh_agent]\nexpose = \"list\" # mine\n"
-        ));
+        let (_d, mut c) = file(&format!("{SAMPLE}\n[ssh_agent]\nexpose = \"list\" # mine\n"));
         c.set_ssh_agent_enabled(true).unwrap();
         c.save().unwrap();
         let out = std::fs::read_to_string(&c.path).unwrap();
@@ -909,13 +824,7 @@ mod tests {
         cf.save().unwrap();
         let t = std::fs::read_to_string(&f).unwrap();
         assert!(t.contains("# mine") && t.contains("# keep"), "{t}");
-        assert!(
-            ConfigFile::load(&f)
-                .unwrap()
-                .config()
-                .unwrap()
-                .hub_desktop()
-        );
+        assert!(ConfigFile::load(&f).unwrap().config().unwrap().hub_desktop());
         // an existing [hub] section keeps its other keys
         let mut cf = ConfigFile::load(&f).unwrap();
         cf.set_hub_desktop(false).unwrap();
@@ -929,22 +838,10 @@ mod tests {
     fn preserves_comments_and_mode() {
         let (_d, mut c) = file(SAMPLE);
         std::fs::set_permissions(&c.path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        c.add_account(
-            "alice",
-            "home",
-            "a@x.example",
-            Some(AuthMethod::Password),
-            true,
-        )
-        .unwrap();
+        c.add_account("alice", "home", "a@x.example", Some(AuthMethod::Password), true).unwrap();
         c.save().unwrap();
         let out = std::fs::read_to_string(&c.path).unwrap();
-        for keep in [
-            "# my vaults",
-            "# main",
-            "# be strict",
-            "allow_unlimited = false",
-        ] {
+        for keep in ["# my vaults", "# main", "# be strict", "allow_unlimited = false"] {
             assert!(out.contains(keep), "lost `{keep}` in\n{out}");
         }
         let cfg = Config::from_toml_str(&out).unwrap();
@@ -962,8 +859,7 @@ mod tests {
     fn validation_blocks_writes() {
         let (_d, mut c) = file(SAMPLE);
         // SSO account on a non-SSO server is rejected by sesa-core validation.
-        c.add_account("a", "home", "a@x.example", Some(AuthMethod::Sso), false)
-            .unwrap();
+        c.add_account("a", "home", "a@x.example", Some(AuthMethod::Sso), false).unwrap();
         assert!(c.save().is_err());
         assert_eq!(std::fs::read_to_string(&c.path).unwrap(), SAMPLE);
         // Bad URL
@@ -983,8 +879,7 @@ mod tests {
         assert!(cfg.accounts[1].default);
         assert!(c.remove_instance("home").is_err());
         c.remove_account("a").unwrap();
-        c.edit_instance("home", Some("https://new.example"), Some(true))
-            .unwrap();
+        c.edit_instance("home", Some("https://new.example"), Some(true)).unwrap();
         let cfg = c.config().unwrap();
         assert_eq!(cfg.instances[0].url, "https://new.example");
         assert!(cfg.instances[0].sso);
@@ -1019,17 +914,11 @@ mod tests {
     const BASE: &str = "# my vaults\n[[instance]]\nid = \"home\" # main\nurl = \"https://vw.example\"\n\n[[account]]\nid = \"example\"\ninstance = \"home\"\nemail = \"a@x.example\"\n";
 
     fn set(key: &str, v: Value) -> SettingChange {
-        SettingChange {
-            key: key.into(),
-            value: Some(v),
-        }
+        SettingChange { key: key.into(), value: Some(v) }
     }
 
     fn unset(key: &str) -> SettingChange {
-        SettingChange {
-            key: key.into(),
-            value: None,
-        }
+        SettingChange { key: key.into(), value: None }
     }
 
     #[test]
@@ -1100,15 +989,13 @@ mod tests {
     #[test]
     fn relay_section_stays_when_emptied() {
         let (_d, mut c) = file(WITH_ACCOUNT);
-        c.apply_settings(&[set("relay.host", json!("build-1"))])
-            .unwrap();
+        c.apply_settings(&[set("relay.host", json!("build-1"))]).unwrap();
         assert!(c.get_settings().relay_mode);
         c.apply_settings(&[unset("relay.host")]).unwrap();
         assert!(c.text().contains("[relay]"));
         // the laptop side key alone is not relay mode
         let (_d, mut c) = file(WITH_ACCOUNT);
-        c.apply_settings(&[set("relay.shared_max_grant", json!("30m"))])
-            .unwrap();
+        c.apply_settings(&[set("relay.shared_max_grant", json!("30m"))]).unwrap();
         assert!(!c.get_settings().relay_mode);
     }
 
@@ -1137,16 +1024,10 @@ mod tests {
         assert_eq!(cfg.ssh_agent.keys, ["deploy key", "uuid-1"]);
         assert_eq!(cfg.ssh_forward.ssh_clients, ["ssh", "mosh"]);
         assert_eq!(cfg.credential_helpers.docker.len(), 1);
-        assert_eq!(
-            cfg.credential_helpers.docker[0].username.as_deref(),
-            Some("literal:bot")
-        );
+        assert_eq!(cfg.credential_helpers.docker[0].username.as_deref(), Some("literal:bot"));
         assert_eq!(cfg.credential_helpers.docker[0].secret, None);
         assert_eq!(cfg.credential_helpers.git.len(), 2);
-        assert_eq!(
-            cfg.credential_helpers.git[0].path_prefix.as_deref(),
-            Some("group/")
-        );
+        assert_eq!(cfg.credential_helpers.git[0].path_prefix.as_deref(), Some("group/"));
         let out = c.text();
         assert!(
             out.contains("[[credential_helpers.docker]]")
@@ -1154,10 +1035,7 @@ mod tests {
         );
         // replace one list, empty the other
         c.apply_settings(&[
-            set(
-                "credential_helpers.git",
-                json!([{"host": "h.example", "item": "i"}]),
-            ),
+            set("credential_helpers.git", json!([{"host": "h.example", "item": "i"}])),
             set("credential_helpers.docker", json!([])),
             set("ssh_agent.keys", json!([])),
         ])
@@ -1206,20 +1084,14 @@ mod tests {
         // instances and accounts are not settings
         assert!(c.apply_settings(&[set("instance", json!([]))]).is_err());
         // cross field rules are attributed to the changed keys
-        let e = c
-            .apply_settings(&[set("policy.default_renew_secs", json!(172_800))])
-            .unwrap_err();
+        let e = c.apply_settings(&[set("policy.default_renew_secs", json!(172_800))]).unwrap_err();
         assert_eq!(e[0].key, "policy.default_renew_secs", "{e:?}");
-        let e = c
-            .apply_settings(&[set("inbox.account", json!("nobody"))])
-            .unwrap_err();
+        let e = c.apply_settings(&[set("inbox.account", json!("nobody"))]).unwrap_err();
         assert_eq!(e[0].key, "inbox.account", "{e:?}");
         assert_eq!(std::fs::read_to_string(&c.path).unwrap(), before);
         // a pre-existing problem of the file is reported without a key
         let (_d2, mut c2) = file("[[instance]]\nid = \"a\"\nurl = \"ftp://x\"\n");
-        let e = c2
-            .apply_settings(&[set("policy.allow_reveal", json!(true))])
-            .unwrap_err();
+        let e = c2.apply_settings(&[set("policy.allow_reveal", json!(true))]).unwrap_err();
         assert_eq!(e[0].key, "");
     }
 
@@ -1242,27 +1114,17 @@ mod tests {
             if needs_model {
                 changes.push(set("review.llm.model", json!("m")));
             }
-            c.apply_settings(&changes)
-                .unwrap_or_else(|e| panic!("{}: {e:?}", spec.key));
+            c.apply_settings(&changes).unwrap_or_else(|e| panic!("{}: {e:?}", spec.key));
             let cfg = Config::load(&c.path).unwrap_or_else(|e| panic!("{}: {e}", spec.key));
             let snap = ConfigFile::load(&c.path).unwrap().get_settings();
             assert!(snap.config_error.is_none(), "{}", spec.key);
-            assert!(
-                snap.set.contains(&spec.key),
-                "{} not reported as set",
-                spec.key
-            );
+            assert!(snap.set.contains(&spec.key), "{} not reported as set", spec.key);
             let got = &snap.values[&spec.key];
             match &spec.kind {
                 SettingKind::Tables { fields } => {
                     // compare the required columns
                     let rows = got.as_array().unwrap();
-                    assert_eq!(
-                        rows.len(),
-                        example.as_array().unwrap().len(),
-                        "{}",
-                        spec.key
-                    );
+                    assert_eq!(rows.len(), example.as_array().unwrap().len(), "{}", spec.key);
                     for f in fields.iter().filter(|f| f.required) {
                         assert_eq!(rows[0][f.key], example[0][f.key], "{}.{}", spec.key, f.key);
                     }
@@ -1280,11 +1142,7 @@ mod tests {
             assert!(!snap.set.contains(&spec.key), "{} still set", spec.key);
             assert_eq!(&snap.values[&spec.key], &spec.default, "{}", spec.key);
             // a relay section that had relay keys stays (an empty `[relay]` = relay mode)
-            let rest = if spec.relay_only {
-                format!("{BASE}\n[relay]\n")
-            } else {
-                BASE.to_owned()
-            };
+            let rest = if spec.relay_only { format!("{BASE}\n[relay]\n") } else { BASE.to_owned() };
             assert_eq!(c.text(), rest, "{} left traces", spec.key);
         }
     }
@@ -1294,9 +1152,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut c = ConfigFile::load(&d.path().join("sesa/config.toml")).unwrap();
         assert_eq!(c.get_settings().hash, hash_bytes(b""));
-        let h = c
-            .apply_settings(&[set("policy.allow_reveal", json!(true))])
-            .unwrap();
+        let h = c.apply_settings(&[set("policy.allow_reveal", json!(true))]).unwrap();
         assert_eq!(h, hash_bytes(&std::fs::read(&c.path).unwrap()));
         assert_eq!(c.get_settings().hash, h);
     }

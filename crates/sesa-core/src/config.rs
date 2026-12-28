@@ -12,10 +12,7 @@ use crate::policy::{Policy, PolicyError};
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("cannot read {path}: {source}")]
-    Io {
-        path: PathBuf,
-        source: std::io::Error,
-    },
+    Io { path: PathBuf, source: std::io::Error },
     #[error("invalid TOML: {0}")]
     Parse(#[from] toml::de::Error),
     #[error("duplicate instance id `{0}`")]
@@ -75,10 +72,7 @@ pub enum ConfigError {
     #[error("invalid policy: {0}")]
     Policy(#[from] PolicyError),
     #[cfg_attr(not(windows), error("neither $HOME nor an XDG variable is set"))]
-    #[cfg_attr(
-        windows,
-        error("neither %USERPROFILE% nor %APPDATA%/%LOCALAPPDATA% is set")
-    )]
+    #[cfg_attr(windows, error("neither %USERPROFILE% nor %APPDATA%/%LOCALAPPDATA% is set"))]
     NoHome,
 }
 
@@ -144,9 +138,7 @@ impl std::str::FromStr for QuickMethod {
             "polkit" => Ok(Self::Polkit),
             "fprint" | "fprintd" => Ok(Self::Fprint),
             "hello" => Ok(Self::Hello),
-            o => Err(format!(
-                "unknown quick unlock method `{o}` (pin, polkit, fprint, hello)"
-            )),
+            o => Err(format!("unknown quick unlock method `{o}` (pin, polkit, fprint, hello)")),
         }
     }
 }
@@ -208,9 +200,7 @@ impl std::str::FromStr for PresenceMethod {
             "password" => Ok(Self::Password),
             "polkit" => Ok(Self::Polkit),
             "fprint" | "fprintd" => Ok(Self::Fprint),
-            o => Err(format!(
-                "unknown presence method `{o}` (pin, password, polkit, fprint)"
-            )),
+            o => Err(format!("unknown presence method `{o}` (pin, password, polkit, fprint)")),
         }
     }
 }
@@ -272,11 +262,7 @@ impl<'de> Deserialize<'de> for HelloConfirm {
             }
 
             fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<HelloConfirm, E> {
-                Ok(if v {
-                    HelloConfirm::On
-                } else {
-                    HelloConfirm::Off
-                })
+                Ok(if v { HelloConfirm::On } else { HelloConfirm::Off })
             }
 
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<HelloConfirm, E> {
@@ -353,9 +339,7 @@ impl ApproverConfig {
         if CLI_SESSION_BOUNDS.contains(&n) {
             Ok(n)
         } else {
-            Err(ConfigError::BadApprover(
-                "cli_session must be between 1m and 8h".into(),
-            ))
+            Err(ConfigError::BadApprover("cli_session must be between 1m and 8h".into()))
         }
     }
 
@@ -366,9 +350,7 @@ impl ApproverConfig {
         if CLI_SESSION_IDLE_BOUNDS.contains(&n) {
             Ok(n)
         } else {
-            Err(ConfigError::BadApprover(
-                "cli_session_idle must be between 30s and 8h".into(),
-            ))
+            Err(ConfigError::BadApprover("cli_session_idle must be between 30s and 8h".into()))
         }
     }
 
@@ -399,10 +381,7 @@ pub struct McpConfig {
 
 impl Default for McpConfig {
     fn default() -> Self {
-        Self {
-            max_exec_timeout: "15m".to_owned(),
-            default_exec_timeout: "2m".to_owned(),
-        }
+        Self { max_exec_timeout: "15m".to_owned(), default_exec_timeout: "2m".to_owned() }
     }
 }
 
@@ -428,9 +407,7 @@ impl McpConfig {
         if MCP_EXEC_TIMEOUT_BOUNDS.contains(&n) {
             Ok(n)
         } else {
-            Err(ConfigError::BadMcp(format!(
-                "{key} must be between 1s and 24h"
-            )))
+            Err(ConfigError::BadMcp(format!("{key} must be between 1s and 24h")))
         }
     }
 
@@ -459,10 +436,7 @@ impl McpConfig {
     pub fn exec_limits(&self) -> (u64, u64) {
         let d = Self::default();
         let max = self.max_secs().or_else(|_| d.max_secs()).unwrap_or(15 * 60);
-        let default = self
-            .default_secs()
-            .or_else(|_| d.default_secs())
-            .unwrap_or(120);
+        let default = self.default_secs().or_else(|_| d.default_secs()).unwrap_or(120);
         (default.min(max), max)
     }
 }
@@ -525,11 +499,7 @@ pub struct MirrorConfig {
 
 impl Default for MirrorConfig {
     fn default() -> Self {
-        Self {
-            enabled: true,
-            on_revoke: RevokeMode::Status,
-            throttle_secs: None,
-        }
+        Self { enabled: true, on_revoke: RevokeMode::Status, throttle_secs: None }
     }
 }
 
@@ -546,10 +516,7 @@ pub struct ReviewConfig {
 
 impl Default for ReviewConfig {
     fn default() -> Self {
-        Self {
-            rules: true,
-            llm: ReviewLlmConfig::default(),
-        }
+        Self { rules: true, llm: ReviewLlmConfig::default() }
     }
 }
 
@@ -606,8 +573,7 @@ pub fn review_language_is_valid(s: &str) -> bool {
     !t.is_empty()
         && t.len() <= REVIEW_LLM_LANGUAGE_MAX
         && t.split([' ', '-']).count() <= 2
-        && t.split([' ', '-'])
-            .all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic()))
+        && t.split([' ', '-']).all(|w| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphabetic()))
 }
 
 impl Default for ReviewLlmConfig {
@@ -632,29 +598,18 @@ impl ReviewLlmConfig {
     pub fn deep_timeout_secs(&self) -> Result<u64, ConfigError> {
         let bad = || ConfigError::BadReview("llm.deep_timeout must be between 1s and 2m".into());
         let n = crate::duration::parse_secs(&self.deep_timeout).map_err(|_| bad())?;
-        if REVIEW_LLM_TIMEOUT_BOUNDS.contains(&n) {
-            Ok(n)
-        } else {
-            Err(bad())
-        }
+        if REVIEW_LLM_TIMEOUT_BOUNDS.contains(&n) { Ok(n) } else { Err(bad()) }
     }
 
     /// The deep model when one is configured (non-blank).
     pub fn deep_model_name(&self) -> Option<&str> {
-        self.deep_model
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
+        self.deep_model.as_deref().map(str::trim).filter(|m| !m.is_empty())
     }
 
     pub fn timeout_secs(&self) -> Result<u64, ConfigError> {
         let bad = || ConfigError::BadReview("llm.timeout must be between 1s and 2m".into());
         let n = crate::duration::parse_secs(&self.timeout).map_err(|_| bad())?;
-        if REVIEW_LLM_TIMEOUT_BOUNDS.contains(&n) {
-            Ok(n)
-        } else {
-            Err(bad())
-        }
+        if REVIEW_LLM_TIMEOUT_BOUNDS.contains(&n) { Ok(n) } else { Err(bad()) }
     }
 
     /// The parsed endpoint (http or https only).
@@ -663,21 +618,14 @@ impl ReviewLlmConfig {
             ConfigError::BadReview("llm.endpoint must be an http or https URL".into())
         })?;
         if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
-            return Err(ConfigError::BadReview(
-                "llm.endpoint must be an http or https URL".into(),
-            ));
+            return Err(ConfigError::BadReview("llm.endpoint must be an http or https URL".into()));
         }
         Ok(u)
     }
 
     /// The parsed `proxy` (`socks5` or `socks5h`, host and port, nothing else), if set.
     pub fn proxy_url(&self) -> Result<Option<url::Url>, ConfigError> {
-        let Some(p) = self
-            .proxy
-            .as_deref()
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-        else {
+        let Some(p) = self.proxy.as_deref().map(str::trim).filter(|p| !p.is_empty()) else {
             return Ok(None);
         };
         let bad = || {
@@ -735,9 +683,7 @@ impl ReviewLlmConfig {
         // The strict check protects what is sent to the model, not the config file.
         self.proxy_url()?;
         if self.api_key_file.as_ref().is_some_and(|p| !p.is_absolute()) {
-            return Err(ConfigError::BadReview(
-                "llm.api_key_file must be an absolute path".into(),
-            ));
+            return Err(ConfigError::BadReview("llm.api_key_file must be an absolute path".into()));
         }
         if self.enabled {
             self.endpoint_url()?;
@@ -765,11 +711,7 @@ pub struct LockConfig {
 
 impl Default for LockConfig {
     fn default() -> Self {
-        Self {
-            on_screen_lock: true,
-            on_sleep: true,
-            idle_lock_secs: 0,
-        }
+        Self { on_screen_lock: true, on_sleep: true, idle_lock_secs: 0 }
     }
 }
 
@@ -904,9 +846,7 @@ pub struct SyncConfig {
 
 impl Default for SyncConfig {
     fn default() -> Self {
-        Self {
-            poll_interval_secs: DEFAULT_SYNC_POLL_INTERVAL_SECS,
-        }
+        Self { poll_interval_secs: DEFAULT_SYNC_POLL_INTERVAL_SECS }
     }
 }
 
@@ -940,9 +880,7 @@ pub struct DaemonConfig {
 
 impl Default for DaemonConfig {
     fn default() -> Self {
-        Self {
-            restart_token_ttl_secs: DEFAULT_RESTART_TOKEN_TTL_SECS,
-        }
+        Self { restart_token_ttl_secs: DEFAULT_RESTART_TOKEN_TTL_SECS }
     }
 }
 
@@ -1023,9 +961,7 @@ pub struct LimitsConfig {
 
 impl Default for LimitsConfig {
     fn default() -> Self {
-        Self {
-            attachment_max_bytes: DEFAULT_ATTACHMENT_MAX_BYTES,
-        }
+        Self { attachment_max_bytes: DEFAULT_ATTACHMENT_MAX_BYTES }
     }
 }
 
@@ -1125,9 +1061,7 @@ pub struct ExecConfig {
 
 impl Default for ExecConfig {
     fn default() -> Self {
-        Self {
-            shell: "auto".to_owned(),
-        }
+        Self { shell: "auto".to_owned() }
     }
 }
 
@@ -1206,9 +1140,7 @@ impl VaultApiConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         self.tcp_addr()?;
         if !(MIN_VAULT_TOKEN_TTL_SECS..=MAX_VAULT_TOKEN_TTL_SECS).contains(&self.token_ttl_secs) {
-            return Err(ConfigError::BadVaultApi(
-                "token_ttl must be between 1m and 24h".into(),
-            ));
+            return Err(ConfigError::BadVaultApi("token_ttl must be between 1m and 24h".into()));
         }
         Ok(())
     }
@@ -1283,9 +1215,7 @@ pub struct CredentialHelpersConfig {
 impl CredentialHelpersConfig {
     /// Entry of the configuration for a normalised docker server.
     pub fn docker_entry(&self, server: &str) -> Option<&DockerHelperEntry> {
-        self.docker
-            .iter()
-            .find(|e| crate::credential::server_matches(&e.server, server))
+        self.docker.iter().find(|e| crate::credential::server_matches(&e.server, server))
     }
 
     /// Entry for a git host (normalised `host[:port]`) and repository path.
@@ -1294,8 +1224,7 @@ impl CredentialHelpersConfig {
             crate::credential::server_matches(&e.host, server)
                 && e.path_prefix.as_deref().is_none_or(|p| {
                     path.is_some_and(|x| {
-                        x.trim_start_matches('/')
-                            .starts_with(p.trim_start_matches('/'))
+                        x.trim_start_matches('/').starts_with(p.trim_start_matches('/'))
                     })
                 })
         })
@@ -1315,9 +1244,7 @@ impl CredentialHelpersConfig {
             if let Some(f) = &e.secret
                 && matches!(CredField::parse(f), Ok(CredField::Literal(_)))
             {
-                return Err(bad(
-                    "`secret` must be a field selector, not a literal".into()
-                ));
+                return Err(bad("`secret` must be a field selector, not a literal".into()));
             }
         }
         for e in &self.git {
@@ -1331,9 +1258,7 @@ impl CredentialHelpersConfig {
             if let Some(f) = &e.secret
                 && matches!(CredField::parse(f), Ok(CredField::Literal(_)))
             {
-                return Err(bad(
-                    "`secret` must be a field selector, not a literal".into()
-                ));
+                return Err(bad("`secret` must be a field selector, not a literal".into()));
             }
         }
         Ok(())
@@ -1400,10 +1325,7 @@ impl RelayConfig {
     /// `jobs_socket_group` as a numeric id or a name.
     pub fn jobs_group(&self) -> Option<JobsGroup> {
         let g = self.jobs_socket_group.as_deref()?;
-        Some(
-            g.parse::<u32>()
-                .map_or_else(|_| JobsGroup::Name(g.to_owned()), JobsGroup::Gid),
-        )
+        Some(g.parse::<u32>().map_or_else(|_| JobsGroup::Name(g.to_owned()), JobsGroup::Gid))
     }
 
     /// `jobs_socket_mode` (default 0660).
@@ -1425,16 +1347,13 @@ impl RelayConfig {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        for (k, p) in [
-            ("jobs_socket", &self.jobs_socket),
-            ("jobs_vault_socket", &self.jobs_vault_socket),
-        ] {
+        for (k, p) in
+            [("jobs_socket", &self.jobs_socket), ("jobs_vault_socket", &self.jobs_vault_socket)]
+        {
             if let Some(p) = p
                 && (!p.is_absolute() || p.file_name().is_none())
             {
-                return Err(ConfigError::BadRelay(format!(
-                    "{k} must be an absolute path"
-                )));
+                return Err(ConfigError::BadRelay(format!("{k} must be an absolute path")));
             }
         }
         if let (Some(a), Some(b)) = (&self.jobs_socket, &self.jobs_vault_socket)
@@ -1447,9 +1366,7 @@ impl RelayConfig {
         if let Some(g) = &self.jobs_socket_group
             && !(g.parse::<u32>().is_ok() || crate::hub::valid_group_name(g))
         {
-            return Err(ConfigError::BadRelay(format!(
-                "invalid jobs_socket_group `{g}`"
-            )));
+            return Err(ConfigError::BadRelay(format!("invalid jobs_socket_group `{g}`")));
         }
         self.jobs_mode()?;
         Ok(())
@@ -1458,10 +1375,8 @@ impl RelayConfig {
     /// True if this section makes the host a relay: any section except one that sets only the
     /// laptop-side `shared_max_grant`.
     pub fn is_relay_mode(&self) -> bool {
-        let laptop_only = Self {
-            shared_max_grant: self.shared_max_grant.clone(),
-            ..Self::default()
-        };
+        let laptop_only =
+            Self { shared_max_grant: self.shared_max_grant.clone(), ..Self::default() };
         !(self.shared_max_grant.is_some() && *self == laptop_only)
     }
 
@@ -1565,10 +1480,7 @@ impl HubNotify {
                 "[hub.notify] needs `ntfy_url` or `webhook_url`".into(),
             ));
         }
-        for (k, u) in [
-            ("ntfy_url", &self.ntfy_url),
-            ("webhook_url", &self.webhook_url),
-        ] {
+        for (k, u) in [("ntfy_url", &self.ntfy_url), ("webhook_url", &self.webhook_url)] {
             if let Some(u) = u
                 && let Err(m) = crate::hub::valid_notify_url(u)
             {
@@ -1578,9 +1490,7 @@ impl HubNotify {
         if let Some(t) = &self.token_file
             && !t.is_absolute()
         {
-            return Err(ConfigError::BadHub(
-                "notify token_file must be an absolute path".into(),
-            ));
+            return Err(ConfigError::BadHub("notify token_file must be an absolute path".into()));
         }
         Ok(())
     }
@@ -1655,33 +1565,23 @@ pub const MAX_HUB_APPROVERS: usize = 32;
 impl HubConfig {
     fn validate(&self) -> Result<(), ConfigError> {
         if self.gateways.len() > MAX_HUB_GATEWAYS {
-            return Err(ConfigError::BadHub(format!(
-                "at most {MAX_HUB_GATEWAYS} gateways"
-            )));
+            return Err(ConfigError::BadHub(format!("at most {MAX_HUB_GATEWAYS} gateways")));
         }
         let mut seen = HashSet::new();
         for g in &self.gateways {
             g.validate()?;
             if !seen.insert(g.name.as_str()) {
-                return Err(ConfigError::BadHub(format!(
-                    "duplicate gateway name `{}`",
-                    g.name
-                )));
+                return Err(ConfigError::BadHub(format!("duplicate gateway name `{}`", g.name)));
             }
         }
         if self.approvers.len() > MAX_HUB_APPROVERS {
-            return Err(ConfigError::BadHub(format!(
-                "at most {MAX_HUB_APPROVERS} approvers"
-            )));
+            return Err(ConfigError::BadHub(format!("at most {MAX_HUB_APPROVERS} approvers")));
         }
         let mut seen = HashSet::new();
         for a in &self.approvers {
             a.validate()?;
             if !seen.insert(a.name.as_str()) {
-                return Err(ConfigError::BadHub(format!(
-                    "duplicate approver name `{}`",
-                    a.name
-                )));
+                return Err(ConfigError::BadHub(format!("duplicate approver name `{}`", a.name)));
             }
         }
         if let Some(g) = &self.approver_group
@@ -1692,9 +1592,7 @@ impl HubConfig {
         if let Some(p) = &self.approver_socket
             && !p.is_absolute()
         {
-            return Err(ConfigError::BadHub(
-                "approver_socket must be an absolute path".into(),
-            ));
+            return Err(ConfigError::BadHub("approver_socket must be an absolute path".into()));
         }
         if let Some(n) = &self.notify {
             n.validate()?;
@@ -1735,10 +1633,7 @@ impl LinkMode {
 
 impl Default for SshForwardConfig {
     fn default() -> Self {
-        Self {
-            ssh_clients: vec!["ssh".to_owned()],
-            link: LinkMode::default(),
-        }
+        Self { ssh_clients: vec!["ssh".to_owned()], link: LinkMode::default() }
     }
 }
 
@@ -1821,9 +1716,7 @@ pub struct GuiConfig {
 
 impl Default for GuiConfig {
     fn default() -> Self {
-        Self {
-            autostart_on_approval: true,
-        }
+        Self { autostart_on_approval: true }
     }
 }
 
@@ -1943,10 +1836,8 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        let s = std::fs::read_to_string(path).map_err(|source| ConfigError::Io {
-            path: path.to_owned(),
-            source,
-        })?;
+        let s = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::Io { path: path.to_owned(), source })?;
         Self::from_toml_str(&s)
     }
 
@@ -1967,13 +1858,10 @@ impl Config {
 
     /// The default account, or the only account if there is exactly one.
     pub fn default_account(&self) -> Option<&AccountConfig> {
-        self.accounts.iter().find(|a| a.default).or_else(|| {
-            if self.accounts.len() == 1 {
-                self.accounts.first()
-            } else {
-                None
-            }
-        })
+        self.accounts
+            .iter()
+            .find(|a| a.default)
+            .or_else(|| if self.accounts.len() == 1 { self.accounts.first() } else { None })
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -2020,12 +1908,10 @@ impl Config {
             if !accs.insert(a.id.as_str()) {
                 return Err(ConfigError::DuplicateAccount(a.id.to_string()));
             }
-            let inst = self
-                .instance(&a.instance)
-                .ok_or_else(|| ConfigError::UnknownInstance {
-                    account: a.id.to_string(),
-                    instance: a.instance.to_string(),
-                })?;
+            let inst = self.instance(&a.instance).ok_or_else(|| ConfigError::UnknownInstance {
+                account: a.id.to_string(),
+                instance: a.instance.to_string(),
+            })?;
             if self.auth_of(a) == AuthMethod::Sso && !inst.sso {
                 return Err(ConfigError::SsoNotEnabled(a.id.to_string()));
             }
@@ -2060,19 +1946,13 @@ impl Config {
 
     /// State directory (override or XDG default).
     pub fn state_dir(&self, d: &Dirs) -> PathBuf {
-        self.paths
-            .state_dir
-            .clone()
-            .unwrap_or_else(|| d.state_dir.clone())
+        self.paths.state_dir.clone().unwrap_or_else(|| d.state_dir.clone())
     }
 
     /// ssh-agent socket path (override, else `ssh-agent.sock` next to the daemon socket).
     pub fn ssh_socket(&self, daemon_socket: &Path) -> PathBuf {
         self.ssh_agent.socket.clone().unwrap_or_else(|| {
-            daemon_socket
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("ssh-agent.sock")
+            daemon_socket.parent().unwrap_or_else(|| Path::new(".")).join("ssh-agent.sock")
         })
     }
 
@@ -2085,10 +1965,7 @@ impl Config {
     /// Vault API socket path (override, else `vault.sock` next to the daemon / relay socket).
     pub fn vault_socket(&self, local_socket: &Path) -> PathBuf {
         self.vault_api.socket.clone().unwrap_or_else(|| {
-            local_socket
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join("vault.sock")
+            local_socket.parent().unwrap_or_else(|| Path::new(".")).join("vault.sock")
         })
     }
 
@@ -2144,32 +2021,22 @@ impl Config {
 
     /// `[relay] shared_max_grant` in seconds (default 15m; validated at load).
     pub fn shared_max_grant_secs(&self) -> Result<u64, ConfigError> {
-        self.relay.as_ref().map_or(
-            Ok(DEFAULT_SHARED_MAX_GRANT_SECS),
-            RelayConfig::shared_max_grant_secs,
-        )
+        self.relay
+            .as_ref()
+            .map_or(Ok(DEFAULT_SHARED_MAX_GRANT_SECS), RelayConfig::shared_max_grant_secs)
     }
 
     /// Legacy single upstream socket of a relay (override, else `upstream.sock` next to the
     /// local socket).
     pub fn relay_upstream(&self, local_socket: &Path) -> PathBuf {
-        self.relay
-            .as_ref()
-            .and_then(|r| r.upstream.clone())
-            .unwrap_or_else(|| {
-                local_socket
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join("upstream.sock")
-            })
+        self.relay.as_ref().and_then(|r| r.upstream.clone()).unwrap_or_else(|| {
+            local_socket.parent().unwrap_or_else(|| Path::new(".")).join("upstream.sock")
+        })
     }
 
     /// Daemon socket path (override or XDG default).
     pub fn socket(&self, d: &Dirs) -> PathBuf {
-        self.paths
-            .socket
-            .clone()
-            .unwrap_or_else(|| d.socket.clone())
+        self.paths.socket.clone().unwrap_or_else(|| d.socket.clone())
     }
 }
 
@@ -2230,11 +2097,7 @@ url = "http://b.example"
         assert_eq!(c.containers.inspect, ContainerInspect::Off);
         assert_eq!(
             c.containers.runtime_cli.as_deref(),
-            Some(Path::new(if cfg!(windows) {
-                "C:/usr/bin/podman"
-            } else {
-                "/usr/bin/podman"
-            }))
+            Some(Path::new(if cfg!(windows) { "C:/usr/bin/podman" } else { "/usr/bin/podman" }))
         );
         assert!(Config::from_toml_str("[containers]\nruntime_cli = \"docker\"\n").is_err());
         assert!(Config::from_toml_str("[containers]\ninspect = \"sometimes\"\n").is_err());
@@ -2300,10 +2163,7 @@ url = "http://b.example"
         let plain = Config::default();
         assert!(!plain.hub_desktop() && !plain.headless(false) && plain.headless(true));
         let hub = Config::from_toml_str("[hub]\n").unwrap();
-        assert!(
-            !hub.hub_desktop() && hub.headless(false),
-            "[hub] alone is headless"
-        );
+        assert!(!hub.hub_desktop() && hub.headless(false), "[hub] alone is headless");
         let desk = Config::from_toml_str("[hub]\ndesktop = true\n").unwrap();
         assert!(desk.is_hub() && desk.hub_desktop());
         assert!(!desk.headless(false), "desktop = true keeps the desktop");
@@ -2322,11 +2182,7 @@ url = "http://b.example"
         .unwrap();
         assert!(c.is_hub());
         let g = c.hub_gateways();
-        assert_eq!(
-            g[0].trust,
-            crate::model::RelayTrust::Shared,
-            "default trust"
-        );
+        assert_eq!(g[0].trust, crate::model::RelayTrust::Shared, "default trust");
         assert!(g[0].ssh_options.is_empty() && g[0].forward_dir.is_none());
         assert_eq!(g[1].ssh_options.len(), 2);
         assert_eq!(g[1].trust, crate::model::RelayTrust::Personal);
@@ -2348,18 +2204,10 @@ url = "http://b.example"
     #[test]
     fn relay_ssh_agent_is_opt_in() {
         let sock = Path::new("/run/u/sesa/sesad.sock");
-        assert_eq!(
-            Config::from_toml_str("[relay]\n")
-                .unwrap()
-                .relay_ssh_socket(sock),
-            None
-        );
+        assert_eq!(Config::from_toml_str("[relay]\n").unwrap().relay_ssh_socket(sock), None);
         let c = Config::from_toml_str("[relay]\nssh_agent = true\n").unwrap();
         assert!(c.is_relay());
-        assert_eq!(
-            c.relay_ssh_socket(sock),
-            Some(PathBuf::from("/run/u/sesa/ssh-agent.sock"))
-        );
+        assert_eq!(c.relay_ssh_socket(sock), Some(PathBuf::from("/run/u/sesa/ssh-agent.sock")));
         // no relay section: no relay agent, whatever `[ssh_agent]` says
         let c = Config::from_toml_str("[ssh_agent]\nenabled = true\n").unwrap();
         assert_eq!(c.relay_ssh_socket(sock), None);
@@ -2376,14 +2224,8 @@ url = "http://b.example"
         assert_eq!(r.jobs_mode().unwrap(), 0o660);
         assert_eq!(r.jobs_group(), Some(JobsGroup::Name("gitlab-jobs".into())));
         let n = Config::from_toml_str("[relay]\njobs_socket_group = \"1234\"\n").unwrap();
-        assert_eq!(
-            n.relay.as_ref().unwrap().jobs_group(),
-            Some(JobsGroup::Gid(1234))
-        );
-        assert_eq!(
-            n.relay.as_ref().unwrap().jobs_mode().unwrap(),
-            DEFAULT_JOBS_SOCKET_MODE
-        );
+        assert_eq!(n.relay.as_ref().unwrap().jobs_group(), Some(JobsGroup::Gid(1234)));
+        assert_eq!(n.relay.as_ref().unwrap().jobs_mode().unwrap(), DEFAULT_JOBS_SOCKET_MODE);
         for bad in [
             "jobs_socket = \"agent.sock\"",
             "jobs_socket = \"/a/s\"\njobs_vault_socket = \"/a/s\"",
@@ -2392,10 +2234,7 @@ url = "http://b.example"
             "jobs_socket_group = \"a b\"",
             "jobs_socket_group = \"-x\"",
         ] {
-            assert!(
-                Config::from_toml_str(&format!("[relay]\n{bad}\n")).is_err(),
-                "{bad}"
-            );
+            assert!(Config::from_toml_str(&format!("[relay]\n{bad}\n")).is_err(), "{bad}");
         }
         assert!(Config::from_toml_str("[relay]\njobs_socket_mode = \"0666\"\n").is_ok());
     }
@@ -2421,11 +2260,8 @@ url = "http://b.example"
         assert!(ok("auto_deny = \"high\"").is_ok());
         assert!(ok("auto_deny = \"all\"").is_err());
         let remote = |u: &str| {
-            ReviewLlmConfig {
-                endpoint: u.into(),
-                ..Default::default()
-            }
-            .endpoint_is_cleartext_remote()
+            ReviewLlmConfig { endpoint: u.into(), ..Default::default() }
+                .endpoint_is_cleartext_remote()
         };
         assert!(!remote("http://127.0.0.1:11434/v1"));
         assert!(!remote("http://localhost:11434/v1"));
@@ -2463,25 +2299,15 @@ url = "http://b.example"
         let c = ok("deep_model = \" big \"\ndeep_timeout = \"90s\"").unwrap();
         assert_eq!(c.review.llm.deep_model_name(), Some("big"));
         assert_eq!(c.review.llm.deep_timeout_secs().unwrap(), 90);
-        assert_eq!(
-            ok("deep_model = \" \"")
-                .unwrap()
-                .review
-                .llm
-                .deep_model_name(),
-            None
-        );
+        assert_eq!(ok("deep_model = \" \"").unwrap().review.llm.deep_model_name(), None);
     }
 
     #[test]
     fn review_llm_proxy() {
         let p = |v: &str| {
-            ReviewLlmConfig {
-                proxy: Some(v.into()),
-                ..Default::default()
-            }
-            .proxy_url()
-            .map(|u| u.map(|u| u.to_string()))
+            ReviewLlmConfig { proxy: Some(v.into()), ..Default::default() }
+                .proxy_url()
+                .map(|u| u.map(|u| u.to_string()))
         };
         assert_eq!(p("").unwrap(), None);
         assert!(p("socks5://127.0.0.1:1080").unwrap().is_some());
@@ -2506,10 +2332,7 @@ url = "http://b.example"
         assert!(!c.vault_api.enabled && c.vault_api.tcp.is_none());
         assert_eq!(c.vault_api.token_ttl_secs, 3600);
         let sock = Path::new("/run/u/sesa/sesad.sock");
-        assert_eq!(
-            c.vault_socket(sock),
-            PathBuf::from("/run/u/sesa/vault.sock")
-        );
+        assert_eq!(c.vault_socket(sock), PathBuf::from("/run/u/sesa/vault.sock"));
         let c = Config::from_toml_str(
             "[vault_api]\nenabled = true\ntcp = \"127.0.0.1:8200\"\ntoken_ttl = \"2h\"\n[relay]\nvault_api = true\n",
         )
@@ -2566,10 +2389,7 @@ url = "http://b.example"
         )
         .unwrap();
         assert!(c.send.allowed && c.send.url_to_agent);
-        assert_eq!(
-            (c.send.max_expiry_secs, c.send.max_access_count),
-            (172_800, 3)
-        );
+        assert_eq!((c.send.max_expiry_secs, c.send.max_access_count), (172_800, 3));
         assert!(Config::from_toml_str("[send]\nmax_expiry = \"31d\"\n").is_err());
         assert!(Config::from_toml_str("[send]\nmax_expiry = \"x\"\n").is_err());
         assert!(Config::from_toml_str("[send]\nmax_access_count = 0\n").is_err());
@@ -2646,12 +2466,7 @@ url = "http://b.example"
         assert_eq!(w.len(), 1);
         assert!(w[0].contains("[mirror]") && w[0].contains("ignored"));
         // an empty section counts as present, too
-        assert!(
-            Config::from_toml_str("[mirror]\n")
-                .unwrap()
-                .mirror
-                .is_some()
-        );
+        assert!(Config::from_toml_str("[mirror]\n").unwrap().mirror.is_some());
     }
 
     #[test]
@@ -2677,24 +2492,14 @@ url = "http://b.example"
         let acc = |id: &str, inst: &str, extra: &str| {
             format!("[[account]]\nid='{id}'\ninstance='{inst}'\nemail='e'\n{extra}\n")
         };
-        assert!(matches!(
-            with(&acc("x", "zz", "")),
-            Err(ConfigError::UnknownInstance { .. })
-        ));
+        assert!(matches!(with(&acc("x", "zz", "")), Err(ConfigError::UnknownInstance { .. })));
         assert!(matches!(
             with(&format!("{}{}", acc("x", "a", ""), acc("x", "b", ""))),
             Err(ConfigError::DuplicateAccount(_))
         ));
+        assert!(matches!(with(&acc("x", "b", "auth='sso'")), Err(ConfigError::SsoNotEnabled(_))));
         assert!(matches!(
-            with(&acc("x", "b", "auth='sso'")),
-            Err(ConfigError::SsoNotEnabled(_))
-        ));
-        assert!(matches!(
-            with(&format!(
-                "{}{}",
-                acc("x", "a", "default=true"),
-                acc("y", "b", "default=true")
-            )),
+            with(&format!("{}{}", acc("x", "a", "default=true"), acc("y", "b", "default=true"))),
             Err(ConfigError::MultipleDefaults)
         ));
         assert!(matches!(
@@ -2729,12 +2534,7 @@ url = "http://b.example"
     #[test]
     fn xdg_dirs() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |k: &str| {
-                pairs
-                    .iter()
-                    .find(|(n, _)| *n == k)
-                    .map(|(_, v)| (*v).to_owned())
-            }
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
         };
         let d =
             Dirs::from_env_fn(env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/run/user/1")])).unwrap();
@@ -2764,10 +2564,7 @@ url = "http://b.example"
         )
         .unwrap();
         assert_eq!(c.quick_unlock.method, QuickMethod::Polkit);
-        assert_eq!(
-            c.accounts[0].unlock,
-            vec![UnlockMethod::Device, UnlockMethod::Password]
-        );
+        assert_eq!(c.accounts[0].unlock, vec![UnlockMethod::Device, UnlockMethod::Password]);
         assert_eq!(c.accounts[0].quick_unlock, Some(false));
         assert!(with("[[account]]\nid='x'\ninstance='b'\nemail='e'\nunlock=[]\n").is_err());
         assert!(
@@ -2775,10 +2572,7 @@ url = "http://b.example"
                 .is_err()
         );
         assert!(with("[quick_unlock]\nmax_pin_attempts=0\n").is_err());
-        assert_eq!(
-            "fprintd".parse::<QuickMethod>().unwrap(),
-            QuickMethod::Fprint
-        );
+        assert_eq!("fprintd".parse::<QuickMethod>().unwrap(), QuickMethod::Fprint);
         assert!("x".parse::<QuickMethod>().is_err());
     }
 
@@ -2801,36 +2595,17 @@ url = "http://b.example"
             "default 2m == max 2m"
         );
         // out of range, malformed and every spelling of "unlimited"
-        for bad in [
-            "25h",
-            "2d",
-            "soon",
-            "0",
-            "0s",
-            "never",
-            "unlimited",
-            "-1m",
-            "",
-        ] {
+        for bad in ["25h", "2d", "soon", "0", "0s", "never", "unlimited", "-1m", ""] {
             let toml = format!("[mcp]\nmax_exec_timeout = \"{bad}\"\n");
-            assert!(
-                matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))),
-                "{bad}"
-            );
+            assert!(matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))), "{bad}");
             let toml = format!("[mcp]\ndefault_exec_timeout = \"{bad}\"\n");
-            assert!(
-                matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))),
-                "{bad}"
-            );
+            assert!(matches!(Config::from_toml_str(&toml), Err(ConfigError::BadMcp(_))), "{bad}");
         }
         let e = Config::from_toml_str("[mcp]\nmax_exec_timeout = \"never\"\n").unwrap_err();
         assert!(e.to_string().contains("unlimited"), "{e}");
         assert!(Config::from_toml_str("[mcp]\nbogus = 1\n").is_err());
         // a held maximum below the default clamps the default
-        let m = McpConfig {
-            max_exec_timeout: "1m".into(),
-            default_exec_timeout: "10m".into(),
-        };
+        let m = McpConfig { max_exec_timeout: "1m".into(), default_exec_timeout: "10m".into() };
         assert_eq!(m.exec_limits(), (60, 60));
     }
 }

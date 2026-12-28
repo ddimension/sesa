@@ -6,10 +6,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     /// The daemon socket cannot be reached (daemon not running or wrong path).
     #[error("cannot connect to sesad at {path}: {source}")]
-    Connect {
-        path: String,
-        source: std::io::Error,
-    },
+    Connect { path: String, source: std::io::Error },
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("protocol error: {0}")]

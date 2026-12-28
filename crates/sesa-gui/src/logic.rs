@@ -109,20 +109,15 @@ impl DecideInput {
             }
             d.duration = dur;
         }
-        d.renew_secs = self
-            .renew_secs
-            .map(|s| check_renew(s).map_err(|e| e.to_string()))
-            .transpose()?;
+        d.renew_secs =
+            self.renew_secs.map(|s| check_renew(s).map_err(|e| e.to_string())).transpose()?;
         d.mapping = match self.mapping.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(m) => Some(Mapping::from_str(m).map_err(|e| e.to_string())?.to_string()),
         };
         d.extend_grant = self.extend_grant;
         d.scope = self.scope;
-        d.item = self
-            .item
-            .map(|i| i.trim().to_owned())
-            .filter(|i| !i.is_empty());
+        d.item = self.item.map(|i| i.trim().to_owned()).filter(|i| !i.is_empty());
         d.groups = self
             .groups
             .into_iter()
@@ -157,13 +152,8 @@ impl DecideInput {
             Some(c) => sesa_core::oidc::parse_constraints(c).map_err(|e| e.to_string())?,
             None => Vec::new(),
         };
-        let host = self
-            .host
-            .map(|h| h.trim().to_owned())
-            .filter(|h| !h.is_empty());
-        let container = self
-            .container
-            .and_then(sesa_core::container::ContainerBinding::normalized);
+        let host = self.host.map(|h| h.trim().to_owned()).filter(|h| !h.is_empty());
+        let container = self.container.and_then(sesa_core::container::ContainerBinding::normalized);
         d.bindings = if host.is_some() || !claims.is_empty() || container.is_some() {
             Some(sesa_core::model::Bindings {
                 cwd_prefix: None,
@@ -175,10 +165,8 @@ impl DecideInput {
         } else {
             None
         };
-        d.command_pattern = self
-            .command_pattern
-            .map(|p| p.trim().to_owned())
-            .filter(|p| !p.is_empty());
+        d.command_pattern =
+            self.command_pattern.map(|p| p.trim().to_owned()).filter(|p| !p.is_empty());
         Ok(d)
     }
 }
@@ -187,24 +175,13 @@ impl DecideInput {
 /// (`SSH_SIGN=ssh.sign`) and must not be edited; a command pattern (host restriction) has to
 /// match the request's own `ssh.command`, otherwise the grant would never apply.
 pub fn check_ssh_decision(p: &PendingApproval, input: &DecideInput) -> Result<(), String> {
-    let PendingKind::Access {
-        ssh: Some(info), ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { ssh: Some(info), .. } = &p.kind else {
         return Ok(());
     };
-    if input
-        .mapping
-        .as_deref()
-        .is_some_and(|m| !m.trim().is_empty())
-    {
+    if input.mapping.as_deref().is_some_and(|m| !m.trim().is_empty()) {
         return Err("the fields of an ssh signature request cannot be edited".into());
     }
-    if let Some(pat) = input
-        .command_pattern
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if let Some(pat) = input.command_pattern.as_deref().map(str::trim).filter(|s| !s.is_empty())
         && !glob_match(pat, &info.command)
     {
         return Err(format!(
@@ -218,10 +195,7 @@ pub fn check_ssh_decision(p: &PendingApproval, input: &DecideInput) -> Result<()
 
 /// Finds the vault item a pending access request refers to (same matching as `sesa approve`).
 pub fn find_item<'a>(items: &'a [ListedItem], p: &PendingApproval) -> Option<&'a ListedItem> {
-    let PendingKind::Access {
-        item, item_display, ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { item, item_display, .. } = &p.kind else {
         return None;
     };
     find_ref(items, item, item_display.as_deref())
@@ -307,23 +281,11 @@ pub fn check_reprompt(
 /// True if approving this request only renews the lease (no grant parameters apply).
 /// True for the light confirmation of one use of a live grant (I1): no grant parameters apply.
 pub fn is_use_confirmation(p: &PendingApproval) -> bool {
-    matches!(
-        &p.kind,
-        PendingKind::Access {
-            why: ApprovalReason::ConfirmUse,
-            ..
-        }
-    )
+    matches!(&p.kind, PendingKind::Access { why: ApprovalReason::ConfirmUse, .. })
 }
 
 pub fn is_renewal(p: &PendingApproval) -> bool {
-    matches!(
-        &p.kind,
-        PendingKind::Access {
-            why: ApprovalReason::LeaseExpired,
-            ..
-        }
-    )
+    matches!(&p.kind, PendingKind::Access { why: ApprovalReason::LeaseExpired, .. })
 }
 
 /// Limits the approver chose for a send request, as sent by the frontend.
@@ -343,25 +305,15 @@ pub fn build_send_decision(
     kind: &PendingKind,
     input: &SendDecisionInput,
 ) -> Result<SendDecision, String> {
-    let PendingKind::Send {
-        max_access_cap,
-        max_expiry_secs,
-        url_to_agent,
-        deliver,
-        ..
-    } = kind
+    let PendingKind::Send { max_access_cap, max_expiry_secs, url_to_agent, deliver, .. } = kind
     else {
         return Err("request is not a send request".into());
     };
     if input.max_access_count == 0 || input.max_access_count > *max_access_cap {
-        return Err(format!(
-            "maximum access count must be between 1 and {max_access_cap}"
-        ));
+        return Err(format!("maximum access count must be between 1 and {max_access_cap}"));
     }
     if input.expires_in_secs == 0 || input.expires_in_secs > *max_expiry_secs {
-        return Err(format!(
-            "expiry must be between 1 second and {max_expiry_secs} seconds"
-        ));
+        return Err(format!("expiry must be between 1 second and {max_expiry_secs} seconds"));
     }
     if input.deliver == SendDeliver::Agent && (*deliver != SendDeliver::Agent || !*url_to_agent) {
         return Err("the URL can only be delivered to the agent if it was requested and allowed by the policy".into());
@@ -385,10 +337,7 @@ pub struct MapEntry {
 fn to_entries(m: &Mapping) -> Vec<MapEntry> {
     m.entries()
         .iter()
-        .map(|e| MapEntry {
-            target: e.target.to_string(),
-            selector: e.selector.to_string(),
-        })
+        .map(|e| MapEntry { target: e.target.to_string(), selector: e.selector.to_string() })
         .collect()
 }
 
@@ -425,9 +374,7 @@ pub fn mapping_suggest(prefix: &str, selectors: &[String]) -> Result<Vec<MapEntr
         .iter()
         .map(|s| FieldSelector::from_str(s).map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(suggest_mapping(&env_slug(prefix), &sels)
-        .map(|m| to_entries(&m))
-        .unwrap_or_default())
+    Ok(suggest_mapping(&env_slug(prefix), &sels).map(|m| to_entries(&m)).unwrap_or_default())
 }
 
 /// Selectable selectors of an item (no `*`, no `agent_*`).
@@ -465,74 +412,41 @@ pub fn pending_label(pending: usize) -> String {
 pub fn notification_text(p: &PendingApproval) -> (String, String) {
     let agent = clean(&p.agent_name);
     match &p.kind {
-        PendingKind::Access {
-            helper: Some(info), ..
+        PendingKind::Access { helper: Some(info), .. }
+        | PendingKind::PickItem { helper: Some(info), .. }
+            if info.helper == sesa_core::credential::HelperKind::Vault =>
+        {
+            (
+                "sesa approval request".into(),
+                format!("{agent} reads {} through the Vault API", clean(&info.target)),
+            )
         }
-        | PendingKind::PickItem {
-            helper: Some(info), ..
-        } if info.helper == sesa_core::credential::HelperKind::Vault => (
+        PendingKind::Access { helper: Some(info), .. }
+        | PendingKind::PickItem { helper: Some(info), .. } => (
             "sesa approval request".into(),
-            format!(
-                "{agent} reads {} through the Vault API",
-                clean(&info.target)
-            ),
+            format!("{agent} wants the {} credential for {}", info.helper, clean(&info.target)),
         ),
-        PendingKind::Access {
-            helper: Some(info), ..
-        }
-        | PendingKind::PickItem {
-            helper: Some(info), ..
-        } => (
-            "sesa approval request".into(),
-            format!(
-                "{agent} wants the {} credential for {}",
-                info.helper,
-                clean(&info.target)
-            ),
-        ),
-        PendingKind::Access {
-            ssh: Some(info), ..
-        } => (
+        PendingKind::Access { ssh: Some(info), .. } => (
             "sesa approval request".into(),
             format!(
                 "{agent} wants to sign with the ssh key {}{}",
                 clean(&info.key_name),
-                info.host
-                    .as_deref()
-                    .map(|h| format!(" for {}", clean(h)))
-                    .unwrap_or_default()
+                info.host.as_deref().map(|h| format!(" for {}", clean(h))).unwrap_or_default()
             ),
         ),
-        PendingKind::Access {
-            item, item_display, ..
-        } => {
+        PendingKind::Access { item, item_display, .. } => {
             let name = item_display.clone().unwrap_or_else(|| item.to_string());
-            (
-                "sesa approval request".into(),
-                format!("{agent} requests {}", clean(&name)),
-            )
+            ("sesa approval request".into(), format!("{agent} requests {}", clean(&name)))
         }
         PendingKind::PickItem { targets, hint, .. } => (
             "sesa approval request".into(),
             format!(
                 "{agent} asks for {}{}",
-                clean(
-                    &targets
-                        .iter()
-                        .map(|t| t.target.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                hint.as_deref()
-                    .map(|h| format!(" (item hint: {})", clean(h)))
-                    .unwrap_or_default()
+                clean(&targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(", ")),
+                hint.as_deref().map(|h| format!(" (item hint: {})", clean(h))).unwrap_or_default()
             ),
         ),
-        PendingKind::Multi {
-            parts,
-            pick_targets,
-            ..
-        } => (
+        PendingKind::Multi { parts, pick_targets, .. } => (
             "sesa approval request".into(),
             format!(
                 "{agent} requests {} item(s) in one request",
@@ -541,16 +455,9 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
         ),
         PendingKind::CaptureCommand { command, .. } => (
             "sesa approval request".into(),
-            format!(
-                "{agent} wants to run a command outside its sandbox: {}",
-                clean(command)
-            ),
+            format!("{agent} wants to run a command outside its sandbox: {}", clean(command)),
         ),
-        PendingKind::Send {
-            item_display,
-            recipient_hint,
-            ..
-        } => (
+        PendingKind::Send { item_display, recipient_hint, .. } => (
             "sesa approval request".into(),
             format!(
                 "{agent} wants to share {} with a third party ({}) through a Send link",
@@ -558,9 +465,7 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 clean(recipient_hint)
             ),
         ),
-        PendingKind::Pairing {
-            workload: Some(w), ..
-        } => (
+        PendingKind::Pairing { workload: Some(w), .. } => (
             "sesa workload pairing request".into(),
             format!(
                 "CI workload {} (issuer {}) wants to pair",
@@ -587,10 +492,7 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
 pub fn unlock_needed_text(account: &str) -> (String, String) {
     (
         "sesa: unlock needed".into(),
-        format!(
-            "An ssh client asked for a key of account {}",
-            clean(account)
-        ),
+        format!("An ssh client asked for a key of account {}", clean(account)),
     )
 }
 
@@ -623,9 +525,7 @@ pub fn config_pending_text(count: usize) -> (String, String) {
 
 /// Replaces control characters in agent-supplied strings.
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { '?' } else { c })
-        .collect()
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 /// Reconnect delay: 1 s, 2 s, 4 s, 8 s, then 10 s.
@@ -666,11 +566,7 @@ impl PendingQueue {
 
     /// Replaces the content with the daemon's list; returns the requests that are new.
     pub fn replace(&mut self, list: Vec<PendingApproval>) -> Vec<PendingApproval> {
-        let new = list
-            .iter()
-            .filter(|p| !self.0.iter().any(|x| x.id == p.id))
-            .cloned()
-            .collect();
+        let new = list.iter().filter(|p| !self.0.iter().any(|x| x.id == p.id)).cloned().collect();
         self.0 = list;
         new
     }
@@ -827,27 +723,14 @@ mod tests {
     fn decide_input_carries_the_container_binding() {
         use sesa_core::container::ContainerBinding;
         let mut i = input(true);
-        i.container = Some(ContainerBinding {
-            compose_service: Some("web".into()),
-            ..Default::default()
-        });
+        i.container =
+            Some(ContainerBinding { compose_service: Some("web".into()), ..Default::default() });
         let d = i.clone().into_params().unwrap();
-        assert_eq!(
-            d.bindings
-                .unwrap()
-                .container
-                .unwrap()
-                .compose_service
-                .as_deref(),
-            Some("web")
-        );
+        assert_eq!(d.bindings.unwrap().container.unwrap().compose_service.as_deref(), Some("web"));
         // an empty binding is no binding; a denial ignores it
         i.container = Some(ContainerBinding::default());
         assert!(i.clone().into_params().unwrap().bindings.is_none());
-        i.container = Some(ContainerBinding {
-            image: Some("x".into()),
-            ..Default::default()
-        });
+        i.container = Some(ContainerBinding { image: Some("x".into()), ..Default::default() });
         i.approve = false;
         assert!(i.into_params().unwrap().bindings.is_none());
     }
@@ -856,9 +739,7 @@ mod tests {
     fn decide_input_carries_the_pairing_scope() {
         use sesa_core::scope::{ScopeEntry, ScopeTarget};
         let mut i = input(true);
-        i.scope = Some(vec![ScopeEntry::new(ScopeTarget::Account {
-            account: "alice".into(),
-        })]);
+        i.scope = Some(vec![ScopeEntry::new(ScopeTarget::Account { account: "alice".into() })]);
         assert_eq!(i.clone().into_params().unwrap().scope.unwrap().len(), 1);
         // A denial ignores the scope.
         i.approve = false;
@@ -906,11 +787,7 @@ mod tests {
         let mut i = input(true);
         i.command_pattern = None;
         assert!(check_ssh_decision(&p, &i).is_ok());
-        for ok in [
-            "ssh-sign host.example *",
-            "ssh-sign * SHA256:hk",
-            " ssh-sign * * ",
-        ] {
+        for ok in ["ssh-sign host.example *", "ssh-sign * SHA256:hk", " ssh-sign * * "] {
             i.command_pattern = Some(ok.into());
             assert!(check_ssh_decision(&p, &i).is_ok(), "{ok}");
         }
@@ -963,30 +840,21 @@ mod tests {
     fn mapping_roundtrip_and_validation() {
         let e = mapping_parse("DB_USER=username,DB_PASS=password", None).unwrap();
         assert_eq!(e.len(), 2);
-        assert_eq!(
-            mapping_build(&e).unwrap(),
-            "DB_USER=username, DB_PASS=password"
-        );
+        assert_eq!(mapping_build(&e).unwrap(), "DB_USER=username, DB_PASS=password");
         let mut bad = e.clone();
         bad[0].target = "1x".into();
         assert!(mapping_build(&bad).is_err());
         bad[0].target = "DB_PASS".into();
         assert!(mapping_build(&bad).is_err(), "duplicate target");
         assert!(mapping_build(&[]).is_err());
-        let agent = [MapEntry {
-            target: "X".into(),
-            selector: "field:agent_foo".into(),
-        }];
+        let agent = [MapEntry { target: "X".into(), selector: "field:agent_foo".into() }];
         assert!(mapping_build(&agent).is_err());
     }
 
     #[test]
     fn suggestions_follow_convention() {
-        let s = mapping_suggest(
-            "prod db",
-            &["username".into(), "password".into(), "totp".into()],
-        )
-        .unwrap();
+        let s = mapping_suggest("prod db", &["username".into(), "password".into(), "totp".into()])
+            .unwrap();
         let t: Vec<_> = s.iter().map(|e| e.target.as_str()).collect();
         assert_eq!(t, ["PROD_DB_USER", "PROD_DB_PASS", "PROD_DB_TOTP"]);
         assert!(mapping_suggest("x", &["bogus!".into()]).is_err());
@@ -996,17 +864,11 @@ mod tests {
     fn suggestions_cover_attachments() {
         let s = mapping_suggest(
             "prod db",
-            &[
-                "attachment:client.pem".into(),
-                "attachment:keystore.p12".into(),
-            ],
+            &["attachment:client.pem".into(), "attachment:keystore.p12".into()],
         )
         .unwrap();
         let t: Vec<_> = s.iter().map(|e| e.target.as_str()).collect();
-        assert_eq!(
-            t,
-            ["PROD_DB_CLIENT_CERT_FILE", "PROD_DB_KEYSTORE_PKCS12_FILE"]
-        );
+        assert_eq!(t, ["PROD_DB_CLIENT_CERT_FILE", "PROD_DB_KEYSTORE_PKCS12_FILE"]);
     }
 
     #[test]
@@ -1021,10 +883,7 @@ mod tests {
             ],
         )
         .unwrap();
-        let t: Vec<_> = s
-            .iter()
-            .map(|e| (e.target.as_str(), e.selector.as_str()))
-            .collect();
+        let t: Vec<_> = s.iter().map(|e| (e.target.as_str(), e.selector.as_str())).collect();
         assert_eq!(
             t,
             [
@@ -1059,9 +918,7 @@ mod tests {
         assert!(check_reprompt(Some(&li), None).is_err());
         assert!(check_reprompt(Some(&li), Some("prod db")).is_err());
         assert_eq!(
-            check_reprompt(Some(&li), Some("Prod DB"))
-                .unwrap()
-                .as_deref(),
+            check_reprompt(Some(&li), Some("Prod DB")).unwrap().as_deref(),
             Some(REPROMPT_NOTE)
         );
         assert_eq!(check_reprompt(None, None).unwrap(), None);
@@ -1070,9 +927,7 @@ mod tests {
         assert!(check_reprompt_all(&[&li], &[]).is_err());
         assert!(check_reprompt_all(&[&li], &["other".into()]).is_err());
         assert_eq!(
-            check_reprompt_all(&[&li], &["Prod DB".into()])
-                .unwrap()
-                .as_deref(),
+            check_reprompt_all(&[&li], &["Prod DB".into()]).unwrap().as_deref(),
             Some(REPROMPT_NOTE)
         );
         assert_eq!(check_reprompt_all(&[], &[]).unwrap(), None);
@@ -1104,10 +959,7 @@ mod tests {
             local_agent: false,
         };
         let (_, body) = notification_text(&c);
-        assert_eq!(
-            body,
-            "ag?[2Jent wants to run a command outside its sandbox: kube?ctl token"
-        );
+        assert_eq!(body, "ag?[2Jent wants to run a command outside its sandbox: kube?ctl token");
         assert!(!is_renewal(&p));
         assert!(is_renewal(&pending(ApprovalReason::LeaseExpired)));
         assert!(!is_renewal(&pending(ApprovalReason::ConfirmUse)));
@@ -1194,9 +1046,7 @@ mod tests {
     #[test]
     fn sesad_lookup() {
         let d = tempfile::tempdir().unwrap();
-        let bin = d
-            .path()
-            .join(format!("sesad{}", std::env::consts::EXE_SUFFIX));
+        let bin = d.path().join(format!("sesad{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&bin, b"").unwrap();
         let path = std::env::join_paths([std::path::Path::new("/nonexistent"), d.path()]).unwrap();
         assert_eq!(find_sesad(None, path.to_str()), Some(bin));

@@ -15,10 +15,7 @@ pub fn limit_text(max_secs: u64) -> String {
     if max_secs == 0 {
         "once".to_owned()
     } else {
-        format!(
-            "once or up to {}",
-            sesa_core::duration::format_secs(max_secs)
-        )
+        format!("once or up to {}", sesa_core::duration::format_secs(max_secs))
     }
 }
 
@@ -42,27 +39,17 @@ pub fn duration_ok(d: GrantDuration, max_secs: u64) -> bool {
 impl Inner {
     /// `[relay] shared_max_grant` in seconds.
     pub(crate) fn shared_max_secs(&self) -> u64 {
-        self.cfg()
-            .shared_max_grant_secs()
-            .unwrap_or(DEFAULT_SHARED_MAX_GRANT_SECS)
+        self.cfg().shared_max_grant_secs().unwrap_or(DEFAULT_SHARED_MAX_GRANT_SECS)
     }
 
     /// The record of a paired relay.
     pub(crate) fn relay_record(&self, id: AgentId) -> Option<Agent> {
-        self.store
-            .agent(id)
-            .ok()
-            .flatten()
-            .filter(|a| a.relay.is_some())
+        self.store.agent(id).ok().flatten().filter(|a| a.relay.is_some())
     }
 
     /// The per-agent trust override (ADR 0033), if the agent has one.
     pub(crate) fn agent_remote_trust(&self, agent: Option<AgentId>) -> Option<RelayTrust> {
-        self.store
-            .agent(agent?)
-            .ok()
-            .flatten()
-            .and_then(|a| a.remote_trust)
+        self.store.agent(agent?).ok().flatten().and_then(|a| a.remote_trust)
     }
 
     /// Sets the authoritative trust fields of a remote caller from the stored relay record and,
@@ -78,10 +65,7 @@ impl Inner {
         let Some(r) = caller.relay.as_mut() else {
             return;
         };
-        let relay = self
-            .relay_record(r.relay_id)
-            .and_then(|a| a.relay)
-            .and_then(|i| i.trust);
+        let relay = self.relay_record(r.relay_id).and_then(|a| a.relay).and_then(|i| i.trust);
         let trust = over.or(relay);
         r.trust = trust;
         r.trust_override = over.is_some();
@@ -93,11 +77,8 @@ impl Inner {
     /// shared), `None` otherwise (also for a host that is no relay).
     pub(crate) fn shared_limit_for_host(&self, host: &str, agent: Option<AgentId>) -> Option<u64> {
         let agents = self.store.agents().ok()?;
-        let mut relays = agents
-            .iter()
-            .filter_map(|a| a.relay.as_ref())
-            .filter(|r| r.host == host)
-            .peekable();
+        let mut relays =
+            agents.iter().filter_map(|a| a.relay.as_ref()).filter(|r| r.host == host).peekable();
         relays.peek()?;
         let relay_shared = relays.any(|r| r.trust == Some(RelayTrust::Shared));
         let shared = match self.agent_remote_trust(agent) {
@@ -191,10 +172,6 @@ mod tests {
         assert!(m.contains("build-1") && m.contains("shared"), "{m}");
         assert!(m.contains("once or up to 15m"), "{m}");
         assert!(m.contains("--relay-trust personal"), "{m}");
-        assert!(
-            refusal("h", 0).contains("limited to once "),
-            "{}",
-            refusal("h", 0)
-        );
+        assert!(refusal("h", 0).contains("limited to once "), "{}", refusal("h", 0));
     }
 }

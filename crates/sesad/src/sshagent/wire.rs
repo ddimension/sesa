@@ -97,18 +97,11 @@ pub fn parse(payload: &[u8]) -> Result<Message, Malformed> {
             let key_blob = r.string()?.to_vec();
             let data = r.string()?.to_vec();
             let flags = r.u32()?;
-            Ok(Message::SignRequest {
-                key_blob,
-                data,
-                flags,
-            })
+            Ok(Message::SignRequest { key_blob, data, flags })
         }
         EXTENSION => {
             let name = r.utf8()?.to_owned();
-            Ok(Message::Extension {
-                name,
-                body: r.rest().to_vec(),
-            })
+            Ok(Message::Extension { name, body: r.rest().to_vec() })
         }
         other => Ok(Message::Other(other)),
     }
@@ -184,12 +177,7 @@ pub fn parse_session_bind(body: &[u8]) -> Result<SessionBind, Malformed> {
     let session_id = r.string()?.to_vec();
     let signature = r.string()?.to_vec();
     let is_forwarding = r.u8()? != 0;
-    Ok(SessionBind {
-        host_key,
-        session_id,
-        signature,
-        is_forwarding,
-    })
+    Ok(SessionBind { host_key, session_id, signature, is_forwarding })
 }
 
 /// What the data of a sign request is (never kept beyond this classification).
@@ -228,9 +216,7 @@ pub fn classify(data: &[u8]) -> DataKind {
             Ok(ns) => DataKind::SshSig {
                 namespace: ns.chars().filter(|c| !c.is_control()).take(64).collect(),
             },
-            Err(_) => DataKind::SshSig {
-                namespace: String::new(),
-            },
+            Err(_) => DataKind::SshSig { namespace: String::new() },
         };
     }
     let mut r = Reader::new(data);
@@ -256,21 +242,14 @@ mod tests {
 
     #[test]
     fn parses_identities_and_sign_requests() {
-        assert_eq!(
-            parse(&[REQUEST_IDENTITIES]).unwrap(),
-            Message::RequestIdentities
-        );
+        assert_eq!(parse(&[REQUEST_IDENTITIES]).unwrap(), Message::RequestIdentities);
         let mut p = vec![SIGN_REQUEST];
         s(&mut p, b"blob");
         s(&mut p, b"data");
         put_u32(&mut p, 4);
         assert_eq!(
             parse(&p).unwrap(),
-            Message::SignRequest {
-                key_blob: b"blob".to_vec(),
-                data: b"data".to_vec(),
-                flags: 4
-            }
+            Message::SignRequest { key_blob: b"blob".to_vec(), data: b"data".to_vec(), flags: 4 }
         );
         // Truncated and over-long strings are rejected, unknown types are passed through.
         assert!(parse(&p[..p.len() - 2]).is_err());
@@ -281,10 +260,8 @@ mod tests {
 
     #[test]
     fn encodes_identities_answer() {
-        let a = identities_answer(&[
-            (b"k1".to_vec(), "one".into()),
-            (b"k2".to_vec(), "two".into()),
-        ]);
+        let a =
+            identities_answer(&[(b"k1".to_vec(), "one".into()), (b"k2".to_vec(), "two".into())]);
         let mut r = Reader::new(&a);
         assert_eq!(r.u8().unwrap(), IDENTITIES_ANSWER);
         assert_eq!(r.u32().unwrap(), 2);
@@ -327,20 +304,12 @@ mod tests {
         s(&mut ua, b"publickey");
         assert_eq!(
             classify(&ua),
-            DataKind::UserAuth {
-                session_id: vec![7u8; 32],
-                user: "alice".into()
-            }
+            DataKind::UserAuth { session_id: vec![7u8; 32], user: "alice".into() }
         );
         let mut sig = b"SSHSIG".to_vec();
         s(&mut sig, b"git");
         s(&mut sig, b"");
-        assert_eq!(
-            classify(&sig),
-            DataKind::SshSig {
-                namespace: "git".into()
-            }
-        );
+        assert_eq!(classify(&sig), DataKind::SshSig { namespace: "git".into() });
         assert_eq!(classify(b"random bytes"), DataKind::Unknown);
         assert_eq!(classify(b""), DataKind::Unknown);
         assert_eq!(DataKind::Unknown.label(), "unknown");
@@ -354,9 +323,7 @@ mod tests {
         drop(a);
         assert!(read_frame(&mut b).await.unwrap().is_none());
         let (mut a, mut b) = tokio::io::duplex(64);
-        a.write_all(&u32::to_be_bytes(u32::try_from(MAX_MESSAGE).unwrap() + 1))
-            .await
-            .unwrap();
+        a.write_all(&u32::to_be_bytes(u32::try_from(MAX_MESSAGE).unwrap() + 1)).await.unwrap();
         assert!(read_frame(&mut b).await.is_err());
     }
 }

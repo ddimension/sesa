@@ -45,8 +45,7 @@ async fn approved_access(agent: &mut Client, ap: &mut Client, approve: bool) -> 
     let Response::AccessPending { request_id } = r else {
         return r;
     };
-    ap.decide(request_id, approve, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, approve, GrantDuration::For(3600), Some(3600)).await;
     agent.call(Request::WaitDecision { request_id }).await
 }
 
@@ -135,16 +134,7 @@ async fn agents_are_not_allowed_to_read_the_report() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let r = agent.call(Request::StatusReport { window: None }).await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::Forbidden,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::Forbidden, .. }), "{r:?}");
 }
 
 #[tokio::test]
@@ -202,20 +192,14 @@ async fn start_relay(upstream: &Path) -> Remote {
     );
     opts.forward_dir = dir.path().join("fwd");
     let relay = Relay::start(opts).await.unwrap();
-    Remote {
-        _relay: relay,
-        dir,
-        key,
-    }
+    Remote { _relay: relay, dir, key }
 }
 
 #[cfg(unix)]
 async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust>) -> AgentId {
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:build-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:build-1".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -267,13 +251,9 @@ async fn pair_relay(h: &H, ap: &mut Client, r: &Remote, trust: Option<RelayTrust
 #[cfg(unix)]
 /// Pairs a bearer agent through the relay and returns its open connection.
 async fn remote_agent(h: &H, ap: &mut Client, r: &Remote) -> Client {
-    let (mut p, _) = Client::connect(
-        &r.socket(),
-        ClientAuth::Pairing {
-            display_name: "remote-agent".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(&r.socket(), ClientAuth::Pairing { display_name: "remote-agent".into() })
+            .await;
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
             display_name: "remote-agent".into(),
@@ -288,19 +268,14 @@ async fn remote_agent(h: &H, ap: &mut Client, r: &Remote) -> Client {
         panic!("pair_start")
     };
     let _ = h;
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { token, .. } = p.call(Request::PairWait { request_id }).await else {
         panic!("pair_wait")
     };
     let token = token.unwrap().expose().to_owned();
-    let (c, reply) = Client::connect(
-        &r.socket(),
-        ClientAuth::AgentToken {
-            token: SecretValue::new(token),
-        },
-    )
-    .await;
+    let (c, reply) =
+        Client::connect(&r.socket(), ClientAuth::AgentToken { token: SecretValue::new(token) })
+            .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
     c
 }
@@ -368,11 +343,7 @@ async fn expired_session_asks_for_a_sign_in() {
     b.expire_session();
     b.lock().await.unwrap();
     let mut ap = h.approver().await;
-    let r = ap
-        .call(Request::PlacementOptions {
-            account: Some(alice.clone()),
-        })
-        .await;
+    let r = ap.call(Request::PlacementOptions { account: Some(alice.clone()) }).await;
     let Response::Error { code, message } = r else {
         panic!("expected an error, got {r:?}");
     };
@@ -385,18 +356,9 @@ async fn expired_session_asks_for_a_sign_in() {
     let Response::Status { accounts } = ap.call(Request::Status).await else {
         panic!("status");
     };
-    assert!(
-        accounts
-            .iter()
-            .any(|a| a.account == alice && a.session_expired)
-    );
+    assert!(accounts.iter().any(|a| a.account == alice && a.session_expired));
     let report = report(&mut ap, None).await;
-    assert!(
-        report
-            .accounts
-            .iter()
-            .any(|a| a.account == alice && a.session_expired)
-    );
+    assert!(report.accounts.iter().any(|a| a.account == alice && a.session_expired));
 }
 
 fn reconnected(r: Response) -> Vec<ReconnectOutcome> {
@@ -417,27 +379,17 @@ async fn reconnect_retries_a_down_hub_and_reports_locked_accounts() {
     let a = report(&mut ap, None).await.accounts.remove(0);
     assert_eq!(a.notifications, NotificationsState::Reconnecting);
     assert!(a.next_retry_at.is_some());
-    assert_eq!(
-        reconnected(ap.call(all()).await),
-        [ReconnectOutcome::Reconnecting]
-    );
-    assert_eq!(
-        reconnected(ap.call(all()).await),
-        [ReconnectOutcome::Connected]
-    );
+    assert_eq!(reconnected(ap.call(all()).await), [ReconnectOutcome::Reconnecting]);
+    assert_eq!(reconnected(ap.call(all()).await), [ReconnectOutcome::Connected]);
 
     b.lock().await.unwrap();
-    let one = Request::Reconnect {
-        account: Some("alice".into()),
-    };
+    let one = Request::Reconnect { account: Some("alice".into()) };
     assert_eq!(reconnected(ap.call(one).await), [ReconnectOutcome::Locked]);
     let a = report(&mut ap, None).await.accounts.remove(0);
     assert_eq!(a.notifications_reason, Some(NotificationsReason::Locked));
     assert_eq!(a.next_retry_at, None);
 
-    let unknown = Request::Reconnect {
-        account: Some("nobody".into()),
-    };
+    let unknown = Request::Reconnect { account: Some("nobody".into()) };
     assert!(matches!(ap.call(unknown).await, Response::Error { .. }));
 }
 

@@ -18,13 +18,11 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `(desktop id, name)` of the daemon behind a forward; `None` if nothing sesa answers.
 pub async fn desktop_of(forward: &Path) -> Option<(String, String)> {
-    let c = tokio::time::timeout(
-        TIMEOUT,
-        Client::connect_pairing(forward, "relay", ClientKind::Relay),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let c =
+        tokio::time::timeout(TIMEOUT, Client::connect_pairing(forward, "relay", ClientKind::Relay))
+            .await
+            .ok()?
+            .ok()?;
     tokio::time::timeout(TIMEOUT, c.desktop_info())
         .await
         .ok()?
@@ -72,10 +70,7 @@ pub async fn probe(forward: &Path, key: &AgentKey, identity: (String, String, St
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
-                auth: ClientAuth::Relay {
-                    relay_id,
-                    hello: hello.clone(),
-                },
+                auth: ClientAuth::Relay { relay_id, hello: hello.clone() },
                 hints: None,
             },
         )
@@ -96,9 +91,5 @@ pub async fn probe(forward: &Path, key: &AgentKey, identity: (String, String, St
             _ => Probe::Unreachable,
         })
     };
-    tokio::time::timeout(TIMEOUT, step)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or(Probe::Unreachable)
+    tokio::time::timeout(TIMEOUT, step).await.ok().flatten().unwrap_or(Probe::Unreachable)
 }

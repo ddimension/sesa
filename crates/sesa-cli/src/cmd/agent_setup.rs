@@ -59,19 +59,13 @@ pub fn hook_entry(bin: &Path, windows: bool) -> Value {
 
 /// The tools the hook watches (Windows: Claude Code also has a PowerShell tool).
 fn hook_matcher() -> &'static str {
-    if cfg!(windows) {
-        "Bash|PowerShell"
-    } else {
-        "Bash"
-    }
+    if cfg!(windows) { "Bash|PowerShell" } else { "Bash" }
 }
 
 /// The command string of the hook: the absolute path of the binary (single-quoted if needed).
 pub fn hook_command(bin: &Path) -> String {
     let p = bin.to_string_lossy();
-    if p.chars()
-        .all(|c| c.is_ascii_alphanumeric() || "/._-+@:,".contains(c))
-    {
+    if p.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@:,".contains(c)) {
         format!("{p} {HOOK_ARGS}")
     } else {
         format!("'{}' {HOOK_ARGS}", p.replace('\'', "'\\''"))
@@ -85,9 +79,7 @@ fn bad(msg: &str) -> CliError {
 /// Adds (or updates the path of) our PreToolUse hook. Everything else stays. Returns whether
 /// the document changed.
 pub fn add_hook(doc: &mut Value, want: &Value) -> Result<bool, CliError> {
-    let root = doc
-        .as_object_mut()
-        .ok_or_else(|| bad("the settings file is not a JSON object"))?;
+    let root = doc.as_object_mut().ok_or_else(|| bad("the settings file is not a JSON object"))?;
     let hooks = root
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()))
@@ -238,9 +230,7 @@ fn find_block(text: &str) -> Result<Option<(usize, usize)>, CliError> {
             }
             Ok(Some((a, b)))
         }
-        _ => Err(bad(
-            "the sesa markers in the instruction file are incomplete; fix them by hand",
-        )),
+        _ => Err(bad("the sesa markers in the instruction file are incomplete; fix them by hand")),
     }
 }
 
@@ -264,10 +254,7 @@ fn read_opt(path: &Path) -> Res<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(CliError::err(format!(
-            "cannot read {}: {e}",
-            path.display()
-        ))),
+        Err(e) => Err(CliError::err(format!("cannot read {}: {e}", path.display()))),
     }
 }
 
@@ -280,36 +267,18 @@ fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Re
     } else {
         add_hook(&mut doc, &hook_entry(bin, cfg!(windows)))?
     };
-    let new = if changed {
-        render_settings(&doc)
-    } else {
-        old.clone().unwrap_or_default()
-    };
+    let new = if changed { render_settings(&doc) } else { old.clone().unwrap_or_default() };
     // removing from a file that does not exist changes nothing and must not create it
     let old = if old.is_none() && !changed { None } else { old };
-    Ok(Plan {
-        path,
-        roots,
-        old,
-        new,
-    })
+    Ok(Plan { path, roots, old, new })
 }
 
 fn plan_snippet(path: PathBuf, roots: Vec<PathBuf>, remove: bool) -> Res<Plan> {
     let old = read_opt(&path)?;
     let text = old.as_deref().unwrap_or("");
-    let new = if remove {
-        remove_snippet(text)
-    } else {
-        update_snippet(text)
-    }
-    .map_err(|e| CliError::err(format!("{}: {}", path.display(), e.msg)))?;
-    Ok(Plan {
-        path,
-        roots,
-        old,
-        new,
-    })
+    let new = if remove { remove_snippet(text) } else { update_snippet(text) }
+        .map_err(|e| CliError::err(format!("{}: {}", path.display(), e.msg)))?;
+    Ok(Plan { path, roots, old, new })
 }
 
 /// Keeps the previous content next to `path`: `<name>.bak` holds the very first version and is
@@ -321,13 +290,9 @@ fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
     use std::io::Write;
     #[cfg(unix)]
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     #[cfg(unix)]
-    let mode = std::fs::metadata(path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777);
+    let mode = std::fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o7777);
     // Windows: the backup gets an owner-only DACL
     #[cfg(windows)]
     let write_new = |target: &Path| -> std::io::Result<()> {
@@ -335,11 +300,8 @@ fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
     };
     #[cfg(unix)]
     let write_new = |target: &Path| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(target)?;
+        let mut f =
+            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(target)?;
         f.write_all(old.as_bytes())?;
         if let Some(m) = mode {
             f.set_permissions(std::fs::Permissions::from_mode(m))?;
@@ -384,15 +346,8 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
             continue;
         }
         any = true;
-        println!(
-            "{}{}:",
-            p.path.display(),
-            if dry_run { " (dry run)" } else { "" }
-        );
-        print!(
-            "{}",
-            super::integrate::diff(p.old.as_deref().unwrap_or(""), &p.new)
-        );
+        println!("{}{}:", p.path.display(), if dry_run { " (dry run)" } else { "" });
+        print!("{}", super::integrate::diff(p.old.as_deref().unwrap_or(""), &p.new));
         if !dry_run && let Some(b) = apply(p, *bak)? {
             println!("  backup: {}", b.display());
         }
@@ -411,15 +366,9 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
 }
 
 fn home() -> Res<PathBuf> {
-    crate::ctx::home_dir()
-        .filter(|p| p.is_absolute())
-        .ok_or_else(|| {
-            CliError::err(if cfg!(windows) {
-                "USERPROFILE is not set"
-            } else {
-                "HOME is not set"
-            })
-        })
+    crate::ctx::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| {
+        CliError::err(if cfg!(windows) { "USERPROFILE is not set" } else { "HOME is not set" })
+    })
 }
 
 /// The `PATH` directory whose `sesa` is this very binary (same file after resolving links), if
@@ -458,11 +407,7 @@ fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
         sesa_platform::process::self_exe()
             .map_err(|e| CliError::err(format!("cannot find the sesa binary: {e}")))
     };
-    let dir = if user_level {
-        None
-    } else {
-        exe().ok().and_then(|e| sesa_on_path(&e))
-    };
+    let dir = if user_level { None } else { exe().ok().and_then(|e| sesa_on_path(&e)) };
     pick_hook_binary(user_level, remove, dir.as_deref(), exe)
 }
 
@@ -494,11 +439,8 @@ fn pick_hook_binary(
 
 pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     // without --hook and --instructions both are meant
-    let (hook, instr) = if a.hook || a.instructions {
-        (a.hook, a.instructions)
-    } else {
-        (true, true)
-    };
+    let (hook, instr) =
+        if a.hook || a.instructions { (a.hook, a.instructions) } else { (true, true) };
     // symlinks of the written files may only lead into this tree (the project, or ~/.claude)
     let (base, instr_file, root) = if a.user {
         let c = home()?.join(".claude");
@@ -514,12 +456,7 @@ pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
     let mut backup = Vec::new();
     if hook {
         let bin = hook_binary(a.user, a.remove)?;
-        plans.push(plan_hook(
-            base.join("settings.json"),
-            vec![root.clone()],
-            &bin,
-            a.remove,
-        )?);
+        plans.push(plan_hook(base.join("settings.json"), vec![root.clone()], &bin, a.remove)?);
         backup.push(true);
     }
     if instr {
@@ -534,11 +471,7 @@ pub fn agents_md(a: &AgentsMdArgs) -> Res<u8> {
     if !d.is_dir() {
         return Err(CliError::err(format!("{} is not a directory", d.display())));
     }
-    let plans = vec![plan_snippet(
-        d.join("AGENTS.md"),
-        vec![d.clone()],
-        a.remove,
-    )?];
+    let plans = vec![plan_snippet(d.join("AGENTS.md"), vec![d.clone()], a.remove)?];
     report(&plans, a.dry_run, a.remove, &[false])
 }
 
@@ -571,10 +504,7 @@ mod tests {
     fn project_hook_prefers_path_relative_command() {
         let exe = || Ok(PathBuf::from("/home/u/bin/sesa"));
         let dir = Path::new("/home/u/bin");
-        assert_eq!(
-            pick_hook_binary(false, false, Some(dir), exe).unwrap(),
-            PathBuf::from("sesa")
-        );
+        assert_eq!(pick_hook_binary(false, false, Some(dir), exe).unwrap(), PathBuf::from("sesa"));
         assert_eq!(
             pick_hook_binary(false, false, None, exe).unwrap(),
             PathBuf::from("/home/u/bin/sesa")
@@ -583,10 +513,7 @@ mod tests {
             pick_hook_binary(true, false, Some(dir), exe).unwrap(),
             PathBuf::from("/home/u/bin/sesa")
         );
-        assert_eq!(
-            hook_command(Path::new("sesa")),
-            "sesa hook claude-code-pretooluse"
-        );
+        assert_eq!(hook_command(Path::new("sesa")), "sesa hook claude-code-pretooluse");
         assert!(is_ours(&want("sesa hook claude-code-pretooluse")));
     }
 
@@ -600,20 +527,13 @@ mod tests {
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
         let b1 = write_backup(&f, "v1").unwrap();
         assert_eq!(b1, t.path().join("settings.json.bak"));
-        assert_eq!(
-            std::fs::metadata(&b1).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        assert_eq!(std::fs::metadata(&b1).unwrap().permissions().mode() & 0o777, 0o640);
         let b2 = write_backup(&f, "v2").unwrap();
         assert_eq!(b2, t.path().join("settings.json.bak.latest"));
         let b3 = write_backup(&f, "v3").unwrap();
         assert_eq!(b3, b2);
         assert_eq!(std::fs::read_to_string(&b1).unwrap(), "v1", "first stays");
-        assert_eq!(
-            std::fs::read_to_string(&b2).unwrap(),
-            "v3",
-            "latest replaced"
-        );
+        assert_eq!(std::fs::read_to_string(&b2).unwrap(), "v3", "latest replaced");
         // symlinks at both backup names are not written through
         let victim = t.path().join("victim");
         std::fs::write(&victim, "keep").unwrap();
@@ -658,11 +578,7 @@ mod tests {
             }
             r
         };
-        assert_eq!(
-            with(&[&linkdir]),
-            Some(linkdir.clone()),
-            "a link to this binary"
-        );
+        assert_eq!(with(&[&linkdir]), Some(linkdir.clone()), "a link to this binary");
         assert_eq!(with(&[&other, &linkdir]), None, "another sesa comes first");
         assert_eq!(with(&[&other]), None);
     }
@@ -695,11 +611,7 @@ mod tests {
         let plan = plan_snippet(link.clone(), vec![t.path().to_path_buf()], false).unwrap();
         apply(&plan, false).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
-        assert!(
-            std::fs::read_to_string(&real)
-                .unwrap()
-                .contains(SNIPPET_BEGIN)
-        );
+        assert!(std::fs::read_to_string(&real).unwrap().contains(SNIPPET_BEGIN));
     }
 
     fn doc(s: &str) -> Value {
@@ -732,10 +644,7 @@ mod tests {
         assert_eq!(d["model"], "x");
         assert_eq!(d["permissions"], before["permissions"]);
         assert_eq!(d["hooks"]["PostToolUse"], before["hooks"]["PostToolUse"]);
-        assert_eq!(
-            d["hooks"]["PreToolUse"][0],
-            before["hooks"]["PreToolUse"][0]
-        );
+        assert_eq!(d["hooks"]["PreToolUse"][0], before["hooks"]["PreToolUse"][0]);
         assert_eq!(d["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
         // removal restores the original exactly
         assert!(remove_hook(&mut d).unwrap());
@@ -793,9 +702,7 @@ mod tests {
             hook_command(Path::new("/home/a b/sesa")),
             "'/home/a b/sesa' hook claude-code-pretooluse"
         );
-        assert!(is_ours(&want(
-            "'/home/a b/sesa' hook claude-code-pretooluse"
-        )));
+        assert!(is_ours(&want("'/home/a b/sesa' hook claude-code-pretooluse")));
         assert!(!is_ours(&want("other hook")));
     }
 
@@ -844,22 +751,14 @@ mod tests {
         apply(&p, true).unwrap();
         let bak = std::fs::read_to_string(dir.path().join(".claude/settings.json.bak")).unwrap();
         assert!(bak.contains("/usr/bin/sesa"));
-        assert!(
-            !plan_hook(sp.clone(), vec![], bin2, false)
-                .unwrap()
-                .changed()
-        );
+        assert!(!plan_hook(sp.clone(), vec![], bin2, false).unwrap().changed());
         // invalid JSON is refused and untouched
         std::fs::write(&sp, "{oops").unwrap();
         assert!(plan_hook(sp.clone(), vec![], bin, false).is_err());
         assert_eq!(std::fs::read_to_string(&sp).unwrap(), "{oops");
         // removing from a missing file creates nothing
         let missing = dir.path().join("none/settings.json");
-        assert!(
-            !plan_hook(missing.clone(), vec![], bin, true)
-                .unwrap()
-                .changed()
-        );
+        assert!(!plan_hook(missing.clone(), vec![], bin, true).unwrap().changed());
         assert!(!missing.exists());
     }
 }

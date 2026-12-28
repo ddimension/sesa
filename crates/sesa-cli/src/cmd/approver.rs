@@ -72,11 +72,7 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     }
     let mut rows = vec![vec!["ACCOUNT".into(), "SERVER".into(), "STATE".into()]];
     for a in &accounts {
-        rows.push(vec![
-            a.account.to_string(),
-            a.instance.to_string(),
-            state_label(a),
-        ]);
+        rows.push(vec![a.account.to_string(), a.instance.to_string(), state_label(a)]);
     }
     print!("{}", table(&rows));
     // Only what the STATE column does not already say: an unlocked account that is waiting.
@@ -177,10 +173,7 @@ pub async fn do_login_with(
                 };
                 stream.input(session, SecretValue::new(v)).await?;
             }
-            LoginPromptKind::DeviceApproval {
-                fingerprint,
-                timeout_secs,
-            } => {
+            LoginPromptKind::DeviceApproval { fingerprint, timeout_secs } => {
                 eprintln!(
                     "Confirm on your other device; fingerprint: {fingerprint}\n\
                      Open the Bitwarden app (or web vault) on a device that is logged in, check that it shows \
@@ -220,9 +213,8 @@ pub async fn do_login_with(
                         "the account needs a TOTP code: run `sesa login` on a terminal",
                     ));
                 }
-                let code: String = Input::new()
-                    .with_prompt(format!("TOTP code for {account}"))
-                    .interact_text()?;
+                let code: String =
+                    Input::new().with_prompt(format!("TOTP code for {account}")).interact_text()?;
                 stream.input(session, SecretValue::new(code.trim())).await?;
             }
             LoginPromptKind::OpenBrowser { url, relay } => {
@@ -281,9 +273,7 @@ pub async fn do_login_with(
 /// path, another protocol handler) could start a program.
 fn is_web_url(url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
-        && !url
-            .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '"')
+        && !url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"')
 }
 
 /// The programs that may open `url` in the default browser, tried in order. No shell is
@@ -377,30 +367,19 @@ pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
         s.status != BackendStatus::Unlocked || s.session_expired
     })?;
     let Some(st) = accounts.iter().find(|s| s.account.as_str() == account) else {
-        return Err(CliError::err(format!(
-            "account `{account}` is not configured"
-        )));
+        return Err(CliError::err(format!("account `{account}` is not configured")));
     };
     if st.status == BackendStatus::Unlocked && !st.session_expired {
         println!("account `{account}` is already unlocked");
         return Ok(EXIT_OK);
     }
     // quick unlock needs the session, so an expired one goes straight to the full sign-in
-    if let Some(q) = st
-        .quick_unlock
-        .as_ref()
-        .filter(|q| q.available && !st.session_expired)
-    {
+    if let Some(q) = st.quick_unlock.as_ref().filter(|q| q.available && !st.session_expired) {
         let interactive = std::io::stdin().is_terminal() && !ctx.json;
         let mut attempts = 0;
         loop {
             let pin = if q.method == QuickMethod::Pin {
-                Some(SecretValue::new(read_pin(
-                    ctx,
-                    &format!("PIN for {account}"),
-                    a.pin,
-                    false,
-                )?))
+                Some(SecretValue::new(read_pin(ctx, &format!("PIN for {account}"), a.pin, false)?))
             } else {
                 eprintln!("Waiting for {} authentication ...", q.method.as_str());
                 None
@@ -457,11 +436,7 @@ pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
                     .collect();
                 return print_json(&v);
             }
-            let mut rows = vec![vec![
-                "ACCOUNT".into(),
-                "QUICK UNLOCK".into(),
-                "LIFETIME".into(),
-            ]];
+            let mut rows = vec![vec!["ACCOUNT".into(), "QUICK UNLOCK".into(), "LIFETIME".into()]];
             for a in &accounts {
                 rows.push(match &a.quick_unlock {
                     None => vec![a.account.to_string(), "off".into(), "-".into()],
@@ -488,27 +463,18 @@ pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
         QuickUnlockCmd::Disable { account } => {
             let accounts = c.status().await?;
             let account = pick_account(&accounts, account.as_deref(), |_| true)?;
-            c.set_quick_unlock(account.as_str().into(), false, None, None, None)
-                .await?;
+            c.set_quick_unlock(account.as_str().into(), false, None, None, None).await?;
             println!("quick unlock disabled for `{account}`");
             Ok(EXIT_OK)
         }
-        QuickUnlockCmd::Enable {
-            account,
-            method,
-            lifetime,
-            pin_stdin,
-        } => {
+        QuickUnlockCmd::Enable { account, method, lifetime, pin_stdin } => {
             let accounts = c.status().await?;
             let account = pick_account(&accounts, account.as_deref(), |s| {
                 s.status == BackendStatus::Unlocked
             })?;
             let st = accounts.iter().find(|s| s.account.as_str() == account);
-            let method: Option<QuickMethod> = method
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(CliError::err)?;
+            let method: Option<QuickMethod> =
+                method.as_deref().map(str::parse).transpose().map_err(CliError::err)?;
             let lifetime = lifetime
                 .as_deref()
                 .map(sesa_core::duration::parse_secs)
@@ -526,8 +492,7 @@ pub async fn quick_unlock(ctx: &Ctx, cmd: QuickUnlockCmd) -> Res<u8> {
             } else {
                 None
             };
-            c.set_quick_unlock(account.as_str().into(), true, method, pin, lifetime)
-                .await?;
+            c.set_quick_unlock(account.as_str().into(), true, method, pin, lifetime).await?;
             println!("quick unlock enabled for `{account}`");
             Ok(EXIT_OK)
         }
@@ -564,10 +529,7 @@ pub async fn reconnect(ctx: &Ctx, account: Option<String>) -> Res<u8> {
 }
 
 fn reconnects(o: ReconnectOutcome) -> bool {
-    matches!(
-        o,
-        ReconnectOutcome::Reconnecting | ReconnectOutcome::Connected
-    )
+    matches!(o, ReconnectOutcome::Reconnecting | ReconnectOutcome::Connected)
 }
 
 fn outcome_label(o: ReconnectOutcome) -> &'static str {
@@ -604,57 +566,33 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 Some(p) => format!("pairing, code {code}, project {}", p.display()),
                 None => format!("pairing, code {code}"),
             },
-            PendingKind::CaptureCommand {
-                command, captures, ..
-            } => format!(
+            PendingKind::CaptureCommand { command, captures, .. } => format!(
                 "capture-only command ({} capture(s)) cmd: {}",
                 captures.len(),
                 clean(command)
             ),
-            PendingKind::PickItem {
-                targets,
-                hint,
-                mode,
-                command,
-                renders,
-                not_found,
-                ..
-            } => format!(
-                "{}pick an item for [{}]{}{}{}{}",
-                not_found
-                    .as_deref()
-                    .map(|n| format!("NOT FOUND \"{}\": ", clean(n)))
-                    .unwrap_or_default(),
-                targets
-                    .iter()
-                    .map(|t| match &t.selector {
-                        Some(s) => format!("{}={}", t.target, s),
-                        None => t.target.clone(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                hint.as_deref()
-                    .map(|h| format!(", hint: {}", clean(h)))
-                    .unwrap_or_default(),
-                if *mode == AccessMode::Reveal {
-                    " REVEAL"
-                } else {
-                    ""
-                },
-                command
-                    .as_deref()
-                    .map(|c| format!(" cmd: {}", clean(c)))
-                    .unwrap_or_default(),
-                renders_note(renders)
-            ),
-            PendingKind::Multi {
-                parts,
-                pick_targets,
-                mode,
-                command,
-                renders,
-                ..
-            } => format!(
+            PendingKind::PickItem { targets, hint, mode, command, renders, not_found, .. } => {
+                format!(
+                    "{}pick an item for [{}]{}{}{}{}",
+                    not_found
+                        .as_deref()
+                        .map(|n| format!("NOT FOUND \"{}\": ", clean(n)))
+                        .unwrap_or_default(),
+                    targets
+                        .iter()
+                        .map(|t| match &t.selector {
+                            Some(s) => format!("{}={}", t.target, s),
+                            None => t.target.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    hint.as_deref().map(|h| format!(", hint: {}", clean(h))).unwrap_or_default(),
+                    if *mode == AccessMode::Reveal { " REVEAL" } else { "" },
+                    command.as_deref().map(|c| format!(" cmd: {}", clean(c))).unwrap_or_default(),
+                    renders_note(renders)
+                )
+            }
+            PendingKind::Multi { parts, pick_targets, mode, command, renders, .. } => format!(
                 "{} parts: {}{}{}{}",
                 parts.len() + usize::from(!pick_targets.is_empty()),
                 parts
@@ -681,11 +619,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                     )
                     .collect::<Vec<_>>()
                     .join("; "),
-                if *mode == AccessMode::Reveal {
-                    " REVEAL"
-                } else {
-                    ""
-                },
+                if *mode == AccessMode::Reveal { " REVEAL" } else { "" },
                 renders_note(renders),
                 command
                     .as_deref()
@@ -738,11 +672,7 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 } else {
                     ""
                 },
-                if *outside_scope {
-                    " OUTSIDE SEARCH SCOPE"
-                } else {
-                    ""
-                },
+                if *outside_scope { " OUTSIDE SEARCH SCOPE" } else { "" },
                 why_text(*why),
                 command
                     .as_deref()
@@ -800,11 +730,7 @@ pub fn renders_note(renders: &[String]) -> String {
         format!(
             " renders {} file(s): {}",
             renders.len(),
-            renders
-                .iter()
-                .map(|r| crate::cmd::approve::clean(r))
-                .collect::<Vec<_>>()
-                .join(", ")
+            renders.iter().map(|r| crate::cmd::approve::clean(r)).collect::<Vec<_>>().join(", ")
         )
     }
 }
@@ -849,11 +775,8 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         .into_iter()
         .find(|p| p.id == request_id)
         .is_some_and(|p| p.caller.relay.as_ref().is_some_and(|r| r.is_shared()));
-    let duration: GrantDuration = a
-        .duration
-        .as_deref()
-        .unwrap_or(if shared { "once" } else { "1h" })
-        .parse()?;
+    let duration: GrantDuration =
+        a.duration.as_deref().unwrap_or(if shared { "once" } else { "1h" }).parse()?;
     let renew_secs = a.renew.as_deref().map(parse_renew).transpose()?;
     let extend_grant: Option<GrantId> = a.extend.as_deref().map(str::parse).transpose()?;
     let scope = if a.no_scope {
@@ -884,12 +807,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             })
         },
         note: a.note,
-        output_mode: a
-            .output_mode
-            .as_deref()
-            .map(str::parse)
-            .transpose()
-            .map_err(CliError::err)?,
+        output_mode: a.output_mode.as_deref().map(str::parse).transpose().map_err(CliError::err)?,
         command_pattern: a.command_pattern,
         extend_grant,
         item: a.item,
@@ -897,10 +815,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
             .group
             .chunks(2)
             .filter(|c| c.len() == 2)
-            .map(|c| sesa_client::PickGroup {
-                item: c[0].clone(),
-                mapping: c[1].clone(),
-            })
+            .map(|c| sesa_client::PickGroup { item: c[0].clone(), mapping: c[1].clone() })
             .collect(),
         relay_trust: a.relay_trust,
         confirm_each_use: a.confirm_each_use,
@@ -910,18 +825,13 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
     if ctx.json {
         return print_json(&serde_json::json!({"request": request_id, "approved": a.approve}));
     }
-    println!(
-        "{} {request_id}",
-        if a.approve { "approved" } else { "denied" }
-    );
+    println!("{} {request_id}", if a.approve { "approved" } else { "denied" });
     Ok(EXIT_OK)
 }
 
 /// `sesa approve <request-id> [--item REF --map M ...]`: headless approval.
 pub async fn approve_headless(ctx: &Ctx, a: ApproveArgs) -> Res<u8> {
-    let id = a
-        .request_id
-        .ok_or_else(|| CliError::err("a request id is needed"))?;
+    let id = a.request_id.ok_or_else(|| CliError::err("a request id is needed"))?;
     decide(
         ctx,
         DecideArgs {
@@ -959,9 +869,7 @@ async fn resolve_agent(c: &Client, who: &str) -> Res<AgentId> {
     match hits.as_slice() {
         [one] => Ok(one.id),
         [] => Err(CliError::err(format!("no agent `{who}`"))),
-        _ => Err(CliError::err(format!(
-            "several agents are named `{who}`; use the id"
-        ))),
+        _ => Err(CliError::err(format!("several agents are named `{who}`; use the id"))),
     }
 }
 
@@ -995,11 +903,7 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
             g.item.display_name.clone(),
             mapping_names(&g.mapping),
             g.status.to_string(),
-            if g.once {
-                "once".into()
-            } else {
-                ts_opt(g.expires_at)
-            },
+            if g.once { "once".into() } else { ts_opt(g.expires_at) },
             g.uses.to_string(),
             g.output_mode.to_string(),
             g.command_pattern.clone().unwrap_or_else(|| "-".into()),
@@ -1008,10 +912,7 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
             } else {
                 clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
             },
-            g.bindings
-                .container
-                .as_ref()
-                .map_or_else(|| "-".into(), |c| clean(&c.to_line())),
+            g.bindings.container.as_ref().map_or_else(|| "-".into(), |c| clean(&c.to_line())),
         ]);
     }
     print!("{}", table(&rows));
@@ -1024,12 +925,7 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
         expires: a.expires.as_deref().map(str::parse).transpose()?,
         mapping: a.map.clone(),
         reason: a.reason.clone(),
-        output_mode: a
-            .output
-            .as_deref()
-            .map(str::parse)
-            .transpose()
-            .map_err(CliError::err)?,
+        output_mode: a.output.as_deref().map(str::parse).transpose().map_err(CliError::err)?,
         command_pattern: if a.clear_command_pattern {
             Some(None)
         } else {
@@ -1040,17 +936,9 @@ pub fn changes_from_args(a: &GrantEditArgs) -> Res<GrantChanges> {
         } else {
             a.cwd_prefix.clone().map(|p| Some(p.into()))
         },
-        host: if a.local_only {
-            Some(None)
-        } else {
-            a.host.clone().map(Some)
-        },
+        host: if a.local_only { Some(None) } else { a.host.clone().map(Some) },
         confirm_each_use: a.confirm_each_use,
-        container: if a.clear_container {
-            Some(None)
-        } else {
-            a.container.binding().map(Some)
-        },
+        container: if a.clear_container { Some(None) } else { a.container.binding().map(Some) },
         claims: if a.clear_claims {
             Some(Vec::new())
         } else if a.claims.is_empty() {
@@ -1070,34 +958,24 @@ fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
         g.expires_at.map_or_else(|| "unlimited".to_owned(), ts)
     };
     let exp: String = Input::new()
-        .with_prompt(format!(
-            "Expires from now (keep, once, unlimited, <n>[smhd]); now: {cur_exp}"
-        ))
+        .with_prompt(format!("Expires from now (keep, once, unlimited, <n>[smhd]); now: {cur_exp}"))
         .default("keep".to_owned())
         .interact_text()?;
     if exp.trim() != "keep" {
         ch.expires = Some(exp.trim().parse()?);
     }
     let cur_map = g.mapping.to_string();
-    let m: String = Input::new()
-        .with_prompt("Mapping")
-        .with_initial_text(cur_map.clone())
-        .interact_text()?;
+    let m: String =
+        Input::new().with_prompt("Mapping").with_initial_text(cur_map.clone()).interact_text()?;
     if m.trim() != cur_map {
         ch.mapping = Some(m.trim().to_owned());
     }
-    let r: String = Input::new()
-        .with_prompt("Reason")
-        .with_initial_text(g.reason.clone())
-        .interact_text()?;
+    let r: String =
+        Input::new().with_prompt("Reason").with_initial_text(g.reason.clone()).interact_text()?;
     if r.trim() != g.reason {
         ch.reason = Some(r.trim().to_owned());
     }
-    let modes = [
-        OutputMode::Masked,
-        OutputMode::ExitCodeOnly,
-        OutputMode::None,
-    ];
+    let modes = [OutputMode::Masked, OutputMode::ExitCodeOnly, OutputMode::None];
     let i = Select::new()
         .with_prompt("Output the agent may see")
         .items(modes.map(|m| m.as_str()))
@@ -1115,12 +993,7 @@ fn prompt_changes(g: &Grant) -> Res<GrantChanges> {
     if p.trim() != cur {
         ch.command_pattern = Some(Some(p.trim().to_owned()).filter(|s| !s.is_empty()));
     }
-    let cur = g
-        .bindings
-        .cwd_prefix
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
+    let cur = g.bindings.cwd_prefix.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
     let d: String = Input::new()
         .with_prompt("Working directory prefix (empty = anywhere)")
         .with_initial_text(cur.clone())
@@ -1173,41 +1046,20 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
     println!("updated {}", g.id);
     println!("  status:   {}", g.status);
     println!("  mapping:  {}", mapping_names(&g.mapping));
-    println!(
-        "  expires:  {}",
-        if g.once {
-            "once".into()
-        } else {
-            ts_opt(g.expires_at)
-        }
-    );
+    println!("  expires:  {}", if g.once { "once".into() } else { ts_opt(g.expires_at) });
     println!("  reason:   {}", clean(&g.reason));
     println!("  output:   {}", g.output_mode);
-    println!(
-        "  command:  {}",
-        g.command_pattern
-            .as_deref()
-            .map_or_else(|| "-".to_owned(), clean)
-    );
+    println!("  command:  {}", g.command_pattern.as_deref().map_or_else(|| "-".to_owned(), clean));
     println!(
         "  cwd:      {}",
-        g.bindings
-            .cwd_prefix
-            .as_ref()
-            .map_or_else(|| "-".to_owned(), |p| p.display().to_string())
+        g.bindings.cwd_prefix.as_ref().map_or_else(|| "-".to_owned(), |p| p.display().to_string())
     );
     println!(
         "  host:     {}",
-        g.bindings
-            .host
-            .as_deref()
-            .map_or_else(|| "local only".to_owned(), host_label)
+        g.bindings.host.as_deref().map_or_else(|| "local only".to_owned(), host_label)
     );
     if !g.bindings.claims.is_empty() {
-        println!(
-            "  claims:   {}",
-            clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
-        );
+        println!("  claims:   {}", clean(&sesa_core::oidc::constraints_text(&g.bindings.claims)));
     }
     if let Some(c) = &g.bindings.container {
         println!("  container: {}", clean(&c.to_line()));
@@ -1220,21 +1072,9 @@ fn print_grant(g: &Grant) {
     println!("  agent:    {}", g.agent_id);
     println!("  item:     {}", clean(&g.item.display_name));
     println!("  mapping:  {}", mapping_names(&g.mapping));
-    println!(
-        "  expires:  {}",
-        if g.once {
-            "once".into()
-        } else {
-            ts_opt(g.expires_at)
-        }
-    );
+    println!("  expires:  {}", if g.once { "once".into() } else { ts_opt(g.expires_at) });
     println!("  output:   {}", g.output_mode);
-    println!(
-        "  command:  {}",
-        g.command_pattern
-            .as_deref()
-            .map_or_else(|| "-".to_owned(), clean)
-    );
+    println!("  command:  {}", g.command_pattern.as_deref().map_or_else(|| "-".to_owned(), clean));
     if g.confirm_each_use {
         println!("  confirm:  every use");
     }
@@ -1242,10 +1082,7 @@ fn print_grant(g: &Grant) {
         println!("  container: {}", clean(&c.to_line()));
     }
     if !g.bindings.claims.is_empty() {
-        println!(
-            "  claims:   {}",
-            clean(&sesa_core::oidc::constraints_text(&g.bindings.claims))
-        );
+        println!("  claims:   {}", clean(&sesa_core::oidc::constraints_text(&g.bindings.claims)));
     }
 }
 
@@ -1261,12 +1098,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
             mapping: a.map,
             reason: a.reason,
             duration,
-            output_mode: a
-                .output
-                .as_deref()
-                .map(str::parse)
-                .transpose()
-                .map_err(CliError::err)?,
+            output_mode: a.output.as_deref().map(str::parse).transpose().map_err(CliError::err)?,
             command_pattern: a.command_pattern,
             cwd_prefix: a.cwd_prefix.map(Into::into),
             host: a.host,
@@ -1317,9 +1149,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
     let cwd_prefix = if a.clear_cwd_prefix {
         None
     } else {
-        a.cwd_prefix
-            .map(Into::into)
-            .or_else(|| g.bindings.cwd_prefix.clone())
+        a.cwd_prefix.map(Into::into).or_else(|| g.bindings.cwd_prefix.clone())
     };
     let n = c
         .create_grant(sesa_client::CreateGrantParams {
@@ -1341,9 +1171,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             container: if a.clear_container {
                 None
             } else {
-                a.container
-                    .binding()
-                    .or_else(|| g.bindings.container.clone())
+                a.container.binding().or_else(|| g.bindings.container.clone())
             },
         })
         .await?;
@@ -1403,20 +1231,10 @@ pub async fn agents(ctx: &Ctx) -> Res<u8> {
             sesa_core::duration::format_secs(a.renew_interval_secs),
             ts(a.lease_expires_at),
             ts(a.created_at),
-            a.project
-                .as_ref()
-                .map(|p| clean(&p.display().to_string()))
-                .unwrap_or_default(),
-            if a.scope.is_empty() {
-                "-".into()
-            } else {
-                format!("{} entries", a.scope.len())
-            },
-            a.relay
-                .as_ref()
-                .map_or_else(|| "-".into(), |r| crate::fmt::relay_trust_label(r.trust)),
-            a.remote_trust
-                .map_or_else(|| "-".into(), |t| format!("{t} (override)")),
+            a.project.as_ref().map(|p| clean(&p.display().to_string())).unwrap_or_default(),
+            if a.scope.is_empty() { "-".into() } else { format!("{} entries", a.scope.len()) },
+            a.relay.as_ref().map_or_else(|| "-".into(), |r| crate::fmt::relay_trust_label(r.trust)),
+            a.remote_trust.map_or_else(|| "-".into(), |t| format!("{t} (override)")),
         ]);
     }
     print!("{}", table(&rows));
@@ -1476,11 +1294,7 @@ pub async fn agent_scope(ctx: &Ctx, cmd: crate::cli::ScopeCmd) -> Res<u8> {
             );
             return Ok(EXIT_OK);
         }
-        ScopeCmd::Add {
-            entry,
-            this_level_only,
-            ..
-        } => {
+        ScopeCmd::Add { entry, this_level_only, .. } => {
             let e = c.scope_resolve(&entry, this_level_only).await?;
             if !entries.iter().any(|x| x.target == e.entry.target) {
                 entries.push(e.entry);
@@ -1537,8 +1351,7 @@ pub async fn agent_set(ctx: &Ctx, a: crate::cli::AgentSetArgs) -> Res<u8> {
         c.set_remote_trust(id, t.0).await?;
     }
     if a.show_uri_hosts.is_some() || a.restrict_requests.is_some() {
-        c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests)
-            .await?;
+        c.set_agent_scope(id, None, a.show_uri_hosts, a.restrict_requests).await?;
     }
     if ctx.json {
         return print_json(&serde_json::json!({"agent": id}));
@@ -1566,10 +1379,7 @@ pub async fn agent_renew_interval(ctx: &Ctx, id: &str, duration: &str) -> Res<u8
     if ctx.json {
         return print_json(&serde_json::json!({"agent": id, "renew_secs": secs}));
     }
-    println!(
-        "renewal interval of {id} is now {}",
-        sesa_core::duration::format_secs(secs)
-    );
+    println!("renewal interval of {id} is now {}", sesa_core::duration::format_secs(secs));
     Ok(EXIT_OK)
 }
 
@@ -1600,23 +1410,14 @@ fn audit_line(e: &AuditEvent) -> String {
 /// True if the event mentions `needle` (case-insensitive) in its caller or detail.
 pub fn audit_mentions(e: &AuditEvent, needle: &str) -> bool {
     let n = needle.to_lowercase();
-    [&e.caller, &e.detail]
-        .into_iter()
-        .flatten()
-        .any(|t| t.to_lowercase().contains(&n))
+    [&e.caller, &e.detail].into_iter().flatten().any(|t| t.to_lowercase().contains(&n))
 }
 
 pub async fn log(ctx: &Ctx, n: usize, follow: bool, container: Option<&str>) -> Res<u8> {
     let c = ctx.approver().await?;
-    let mut rx = if follow {
-        Some(c.subscribe().await?)
-    } else {
-        None
-    };
+    let mut rx = if follow { Some(c.subscribe().await?) } else { None };
     // A filter looks through more entries than it shows: the log is mostly other callers.
-    let tail = c
-        .audit_tail(if container.is_some() { n.max(1000) } else { n })
-        .await?;
+    let tail = c.audit_tail(if container.is_some() { n.max(1000) } else { n }).await?;
     let keep = |e: &AuditEvent| container.is_none_or(|t| audit_mentions(e, t));
     let tail: Vec<AuditEvent> = {
         let mut v: Vec<_> = tail.into_iter().filter(|e| keep(e)).collect();
@@ -1661,10 +1462,9 @@ pub async fn item_policy(ctx: &Ctx, a: crate::cli::ItemPolicyArgs) -> Res<u8> {
         }));
     }
     match a.confirm {
-        sesa_core::item_policy::ConfirmMode::Always => println!(
-            "\"{}\" ({account}): every use now needs a fresh confirmation",
-            clean(&name)
-        ),
+        sesa_core::item_policy::ConfirmMode::Always => {
+            println!("\"{}\" ({account}): every use now needs a fresh confirmation", clean(&name))
+        }
         sesa_core::item_policy::ConfirmMode::Off => {
             println!("\"{}\" ({account}): item policy removed", clean(&name));
         }
@@ -1690,11 +1490,7 @@ pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> 
         println!("Unsigned grants of this machine (not served until adopted):");
         for r in &list.rows {
             println!("  {}  account {}", r.id, r.account);
-            println!(
-                "    agent    {} ({})",
-                clean(&r.agent),
-                clean(&r.agent_auth)
-            );
+            println!("    agent    {} ({})", clean(&r.agent), clean(&r.agent_auth));
             println!(
                 "    agent id {}  project {}  created {}  (the name above is not signed; id, project and date identify the record)",
                 clean(&r.agent_id),
@@ -1707,19 +1503,11 @@ pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> 
                 "    kind     {}  output {}{}",
                 clean(&r.kind),
                 clean(&r.output_mode),
-                if r.confirm_each_use {
-                    "  confirm each use"
-                } else {
-                    ""
-                }
+                if r.confirm_each_use { "  confirm each use" } else { "" }
             );
             println!(
                 "    fields   {}",
-                if r.fields.is_empty() {
-                    "-".to_owned()
-                } else {
-                    r.fields.join(",")
-                }
+                if r.fields.is_empty() { "-".to_owned() } else { r.fields.join(",") }
             );
             println!(
                 "    command  {}",
@@ -1727,16 +1515,11 @@ pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> 
             );
             println!(
                 "    bindings {}",
-                if r.bindings.is_empty() {
-                    "none".to_owned()
-                } else {
-                    clean(&r.bindings)
-                }
+                if r.bindings.is_empty() { "none".to_owned() } else { clean(&r.bindings) }
             );
             println!(
                 "    until    {}{}",
-                r.expires_at
-                    .map_or("unlimited".to_owned(), |t| t.to_rfc3339()),
+                r.expires_at.map_or("unlimited".to_owned(), |t| t.to_rfc3339()),
                 if r.once { "  (once)" } else { "" },
             );
             println!("    digest   {}", r.digest);
@@ -1764,10 +1547,7 @@ pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> 
     let rows: Vec<sesa_client::proto::AdoptSelection> = list
         .rows
         .iter()
-        .map(|r| sesa_client::proto::AdoptSelection {
-            id: r.id,
-            digest: r.digest.clone(),
-        })
+        .map(|r| sesa_client::proto::AdoptSelection { id: r.id, digest: r.digest.clone() })
         .collect();
     let done = c.grants_adopt(account, Some(rows)).await?;
     if ctx.json {
@@ -1780,19 +1560,13 @@ pub async fn grants_adopt(ctx: &Ctx, a: crate::cli::GrantsAdoptArgs) -> Res<u8> 
     for e in &done.errors {
         eprintln!("failed: {e}");
     }
-    Ok(if done.errors.is_empty() && done.changed.is_empty() {
-        EXIT_OK
-    } else {
-        1
-    })
+    Ok(if done.errors.is_empty() && done.changed.is_empty() { EXIT_OK } else { 1 })
 }
 
 /// `sesa grants purge-invalid [--account X]` (ADR 0039).
 pub async fn grants_purge_invalid(ctx: &Ctx, a: crate::cli::GrantsPurgeArgs) -> Res<u8> {
     let c = ctx.approver().await?;
-    let gone = c
-        .grants_purge_invalid(a.account.as_deref().map(Into::into))
-        .await?;
+    let gone = c.grants_purge_invalid(a.account.as_deref().map(Into::into)).await?;
     if ctx.json {
         return print_json(&gone);
     }
@@ -1808,9 +1582,7 @@ pub async fn grants_purge_invalid(ctx: &Ctx, a: crate::cli::GrantsPurgeArgs) -> 
 /// `sesa grants rekey [--account X] [--drop-previous]` (ADR 0039).
 pub async fn grants_rekey(ctx: &Ctx, a: crate::cli::GrantsRekeyArgs) -> Res<u8> {
     let c = ctx.approver().await?;
-    let r = c
-        .grants_rekey(a.account.as_deref().map(Into::into), a.drop_previous)
-        .await?;
+    let r = c.grants_rekey(a.account.as_deref().map(Into::into), a.drop_previous).await?;
     if ctx.json {
         return print_json(&r);
     }

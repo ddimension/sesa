@@ -51,11 +51,7 @@ impl TestKey {
         self.private.fingerprint(HashAlg::Sha256).to_string()
     }
     fn item(&self, name: &str) -> MockItem {
-        MockItem::ssh_key(
-            name,
-            &self.text,
-            &self.private.public_key().to_openssh().unwrap(),
-        )
+        MockItem::ssh_key(name, &self.text, &self.private.public_key().to_openssh().unwrap())
     }
 }
 
@@ -158,11 +154,7 @@ struct Env {
 impl ProcEnv for Env {
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
-        (pid == std::process::id()).then(|| ProcNode {
-            ppid: 1,
-            uid,
-            title: "ssh".into(),
-        })
+        (pid == std::process::id()).then(|| ProcNode { ppid: 1, uid, title: "ssh".into() })
     }
     fn listener_pid(&self, path: &Path) -> Option<u32> {
         self.listeners.lock().unwrap().get(path).copied()
@@ -208,11 +200,7 @@ impl Setup {
                 cmdline: cl.clone(),
                 cwd: Some("/srv/app".into()),
                 chain: vec![
-                    RelayProc {
-                        pid: 4242,
-                        exe: Some("/usr/bin/ssh".into()),
-                        cmdline: cl,
-                    },
+                    RelayProc { pid: 4242, exe: Some("/usr/bin/ssh".into()), cmdline: cl },
                     RelayProc {
                         pid: 4200,
                         exe: Some("/usr/bin/bash".into()),
@@ -223,19 +211,14 @@ impl Setup {
             },
             route: None,
         };
-        let mut s = UnixStream::connect(self.h.daemon.socket_path())
-            .await
-            .unwrap();
+        let mut s = UnixStream::connect(self.h.daemon.socket_path()).await.unwrap();
         write_frame(
             &mut s,
             &ClientHello {
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
                 client: ClientKind::Relay,
-                auth: ClientAuth::Relay {
-                    relay_id: self.relay_id,
-                    hello: hello.clone(),
-                },
+                auth: ClientAuth::Relay { relay_id: self.relay_id, hello: hello.clone() },
                 hints: None,
             },
         )
@@ -246,9 +229,7 @@ impl Setup {
         };
         let ch = B64.decode(challenge).unwrap();
         let signature = B64.encode(self.relay_key.sign(&relay_message(&ch, &hello)).to_bytes());
-        write_frame(&mut s, &ClientProof { signature })
-            .await
-            .unwrap();
+        write_frame(&mut s, &ClientProof { signature }).await.unwrap();
         assert!(matches!(
             read_frame::<_, HelloReply>(&mut s).await.unwrap(),
             HelloReply::Accepted(_)
@@ -267,13 +248,7 @@ impl Setup {
         .unwrap();
         let reply: HelloReply = read_frame(&mut s).await.unwrap();
         assert!(
-            matches!(
-                reply,
-                HelloReply::Accepted(ServerHello {
-                    role: Role::SshAgent,
-                    ..
-                })
-            ),
+            matches!(reply, HelloReply::Accepted(ServerHello { role: Role::SshAgent, .. })),
             "{reply:?}"
         );
         Agent(s)
@@ -283,10 +258,7 @@ impl Setup {
 async fn setup(config: &str, trust: RelayTrust) -> Setup {
     let h = H::start(config, MockFactory::new().unlocked()).await;
     let key = TestKey::new();
-    h.factory
-        .backend(&AccountId::new("alice"))
-        .unwrap()
-        .add_item(key.item("deploy key"));
+    h.factory.backend(&AccountId::new("alice")).unwrap().add_item(key.item("deploy key"));
     let mut ap = h.approver().await;
     let dir = tempfile::tempdir().unwrap();
     let relay_key = SigningKey::from_bytes(&[9u8; 32]);
@@ -304,9 +276,7 @@ async fn setup(config: &str, trust: RelayTrust) -> Setup {
     // pair
     let (mut p, _) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "relay:build-1".into(),
-        },
+        ClientAuth::Pairing { display_name: "relay:build-1".into() },
     )
     .await;
     let Response::PairPending { request_id, .. } = p
@@ -328,14 +298,7 @@ async fn setup(config: &str, trust: RelayTrust) -> Setup {
         panic!("pair_start")
     };
     assert_eq!(
-        ap.call(decide_req(
-            request_id,
-            true,
-            GrantDuration::Once,
-            None,
-            Some(trust)
-        ))
-        .await,
+        ap.call(decide_req(request_id, true, GrantDuration::Once, None, Some(trust))).await,
         Response::Ok
     );
     let Response::Paired { agent_id, .. } = p.call(Request::PairWait { request_id }).await else {
@@ -346,23 +309,12 @@ async fn setup(config: &str, trust: RelayTrust) -> Setup {
         let path = dir.path().join("relay.key");
         std::fs::write(
             &path,
-            format!(
-                "{}\nagent_id: {agent_id}\n",
-                B64.encode(relay_key.to_bytes())
-            ),
+            format!("{}\nagent_id: {agent_id}\n", B64.encode(relay_key.to_bytes())),
         )
         .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    Setup {
-        h,
-        ap,
-        key,
-        dir,
-        relay,
-        relay_key,
-        relay_id: agent_id,
-    }
+    Setup { h, ap, key, dir, relay, relay_key, relay_id: agent_id }
 }
 
 async fn next_pending(ap: &mut Client) -> PendingApproval {
@@ -411,8 +363,7 @@ async fn identities_and_signature_through_the_relay_with_approval() {
     assert_eq!(p.agent_name, "ssh client@build-1");
     assert!(!info.process_chain.is_empty());
     assert_eq!(
-        s.ap.call(decide_req(p.id, true, GrantDuration::Once, None, None))
-            .await,
+        s.ap.call(decide_req(p.id, true, GrantDuration::Once, None, None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_some(), "signature delivered");
@@ -423,8 +374,7 @@ async fn identities_and_signature_through_the_relay_with_approval() {
     let t = tokio::spawn(async move { c.sign(&blob, &data).await });
     let p = next_pending(&mut s.ap).await;
     assert_eq!(
-        s.ap.call(decide_req(p.id, false, GrantDuration::Once, None, None))
-            .await,
+        s.ap.call(decide_req(p.id, false, GrantDuration::Once, None, None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_none());
@@ -435,15 +385,10 @@ async fn identities_and_signature_through_the_relay_with_approval() {
         .iter()
         .find(|e| {
             e.kind == AuditKind::SshSign
-                && e.detail
-                    .as_deref()
-                    .is_some_and(|d| d.contains("outcome=signed"))
+                && e.detail.as_deref().is_some_and(|d| d.contains("outcome=signed"))
         })
         .expect("signed audit event");
-    assert!(
-        signed.detail.as_deref().unwrap().contains("remote=build-1"),
-        "{signed:?}"
-    );
+    assert!(signed.detail.as_deref().unwrap().contains("remote=build-1"), "{signed:?}");
     assert!(signed.caller.as_deref().unwrap().contains("build-1"));
     drop(s.dir);
 }
@@ -466,24 +411,11 @@ async fn reported_host_name_and_host_bound_grant_cover_the_next_signature() {
     assert_eq!(info.remote.as_deref(), Some("build-1"));
     assert_eq!(info.user.as_deref(), Some("root"));
     assert_eq!(info.process_chain.len(), 2);
-    assert!(
-        info.command
-            .starts_with("ssh-sign target.example.invalid SHA256:")
-    );
+    assert!(info.command.starts_with("ssh-sign target.example.invalid SHA256:"));
     // remembered for an hour, bound to the relay host (what the GUI proposes)
-    let b = Bindings {
-        host: Some("build-1".into()),
-        ..Default::default()
-    };
+    let b = Bindings { host: Some("build-1".into()), ..Default::default() };
     assert_eq!(
-        s.ap.call(decide_req(
-            p.id,
-            true,
-            GrantDuration::For(3600),
-            Some(b),
-            None
-        ))
-        .await,
+        s.ap.call(decide_req(p.id, true, GrantDuration::For(3600), Some(b), None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_some());
@@ -503,10 +435,7 @@ async fn reported_host_name_and_host_bound_grant_cover_the_next_signature() {
         };
         panic!("not covered: pending {requests:?}\n grants {grants:?}");
     }
-    assert!(
-        t.await.unwrap().is_some(),
-        "grant covers the next signature"
-    );
+    assert!(t.await.unwrap().is_some(), "grant covers the next signature");
     // and the key is listed now (expose = list anyway), plus through the real relay path
     assert_eq!(s.client().await.list().await.unwrap().len(), 1);
 }
@@ -520,14 +449,11 @@ async fn shared_relay_only_gets_short_grants() {
     let p = next_pending(&mut s.ap).await;
     assert!(p.caller.relay.as_ref().unwrap().is_shared());
     let m = error_message(
-        &s.ap
-            .call(decide_req(p.id, true, GrantDuration::For(3600), None, None))
-            .await,
+        &s.ap.call(decide_req(p.id, true, GrantDuration::For(3600), None, None)).await,
     );
     assert!(m.contains("is shared"), "{m}");
     assert_eq!(
-        s.ap.call(decide_req(p.id, true, GrantDuration::For(900), None, None))
-            .await,
+        s.ap.call(decide_req(p.id, true, GrantDuration::For(900), None, None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_some());
@@ -547,19 +473,12 @@ async fn no_upstream_means_agent_failure() {
     opts.forward_dir = dir.path().join("fwd");
     opts.ssh_socket = Some(dir.path().join("run/ssh-agent.sock"));
     let relay = Relay::start(opts).await.unwrap();
-    let mut c = Agent(
-        UnixStream::connect(relay.ssh_socket_path().unwrap())
-            .await
-            .unwrap(),
-    );
+    let mut c = Agent(UnixStream::connect(relay.ssh_socket_path().unwrap()).await.unwrap());
     // ssh treats FAILURE as "no keys" and tries its other methods
     assert!(c.list().await.is_none());
     assert!(c.sign(b"blob", b"data").await.is_none());
     use std::os::unix::fs::PermissionsExt;
-    let mode = std::fs::metadata(relay.ssh_socket_path().unwrap())
-        .unwrap()
-        .permissions()
-        .mode();
+    let mode = std::fs::metadata(relay.ssh_socket_path().unwrap()).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
 
@@ -574,31 +493,18 @@ async fn disabled_agent_and_hello_without_relay_are_refused() {
     let (_c, reply) = Client::connect(s.h.daemon.socket_path(), ClientAuth::SshAgent).await;
     assert!(matches!(
         reply,
-        HelloReply::Rejected {
-            code: ErrorCode::Forbidden | ErrorCode::Unauthorized,
-            ..
-        }
+        HelloReply::Rejected { code: ErrorCode::Forbidden | ErrorCode::Unauthorized, .. }
     ));
 }
 
 #[tokio::test]
 async fn two_desktops_without_a_session_match_are_refused() {
-    let h1 = H::start(
-        &format!("{BASE_CONFIG}{CFG}"),
-        MockFactory::new().unlocked(),
-    )
-    .await;
-    let h2 = H::start(
-        &format!("{BASE_CONFIG}{CFG}"),
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let h1 = H::start(&format!("{BASE_CONFIG}{CFG}"), MockFactory::new().unlocked()).await;
+    let h2 = H::start(&format!("{BASE_CONFIG}{CFG}"), MockFactory::new().unlocked()).await;
     let dir = tempfile::tempdir().unwrap();
     let fwd = dir.path().join("fwd");
     forward::ensure_private_dir(&fwd).unwrap();
-    let env = Arc::new(Env {
-        listeners: Mutex::new(HashMap::new()),
-    });
+    let env = Arc::new(Env { listeners: Mutex::new(HashMap::new()) });
     let mut proxies = Vec::new();
     for (name, h) in [("aaa", &h1), ("bbb", &h2)] {
         let path = fwd.join(format!("upstream-{name}.sock"));
@@ -628,11 +534,7 @@ async fn two_desktops_without_a_session_match_are_refused() {
     opts.ssh_socket = Some(dir.path().join("run/ssh-agent.sock"));
     opts.env = env;
     let relay = Relay::start(opts).await.unwrap();
-    let mut c = Agent(
-        UnixStream::connect(relay.ssh_socket_path().unwrap())
-            .await
-            .unwrap(),
-    );
+    let mut c = Agent(UnixStream::connect(relay.ssh_socket_path().unwrap()).await.unwrap());
     // cannot tell which desktop: no request reaches any of them
     assert!(c.list().await.is_none());
     assert!(c.sign(b"blob", b"data").await.is_none());
@@ -654,8 +556,7 @@ async fn reported_host_name_defaults_to_a_host_key_pattern() {
     assert!(ssh_info(&p).host_reported);
     // remembered without an explicit pattern: bound to the verified host key, not the name
     assert_eq!(
-        s.ap.call(decide_req(p.id, true, GrantDuration::For(3600), None, None))
-            .await,
+        s.ap.call(decide_req(p.id, true, GrantDuration::For(3600), None, None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_some());
@@ -669,11 +570,7 @@ async fn reported_host_name_defaults_to_a_host_key_pattern() {
     // the same host key under another reported name is covered ...
     let mut c2 = s.fake_relay_conn(&["ssh", "alias.example.invalid"]).await;
     assert_eq!(c2.bind(&dest, &sid).await, wire::SUCCESS);
-    assert!(
-        c2.sign(&s.key.blob(), &userauth_data(&sid, "root"))
-            .await
-            .is_some()
-    );
+    assert!(c2.sign(&s.key.blob(), &userauth_data(&sid, "root")).await.is_some());
     // ... another host key is not (it asks again)
     let mut c3 = s.fake_relay_conn(&CMDLINE).await;
     assert_eq!(c3.bind(&other, &sid).await, wire::SUCCESS);
@@ -681,8 +578,7 @@ async fn reported_host_name_defaults_to_a_host_key_pattern() {
     let t = tokio::spawn(async move { c3.sign(&blob, &data).await });
     let p2 = next_pending(&mut s.ap).await;
     assert_eq!(
-        s.ap.call(decide_req(p2.id, false, GrantDuration::Once, None, None))
-            .await,
+        s.ap.call(decide_req(p2.id, false, GrantDuration::Once, None, None)).await,
         Response::Ok
     );
     assert!(t.await.unwrap().is_none());

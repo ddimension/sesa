@@ -145,10 +145,7 @@ pub fn nt_file_name(path: &str) -> &str {
 /// second name.
 pub fn check_plain_path(path: &Path, allow_hard_links: bool) -> io::Result<()> {
     let refuse = |what: &str, p: &Path| {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!("{what}: {}", p.display()),
-        ))
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{what}: {}", p.display())))
     };
     for p in path.ancestors().filter(|p| p.file_name().is_some()) {
         let f = std::fs::OpenOptions::new()
@@ -182,14 +179,8 @@ mod tests {
         let global = global_nt_path(&exe).unwrap();
         assert!(same_nt_path(&image, &global), "{image} != {global}");
         assert!(image.starts_with('\\'), "{image}");
-        assert_eq!(
-            nt_file_name(&image),
-            exe.file_name().unwrap().to_str().unwrap()
-        );
-        assert_eq!(
-            format!("{}\\{}", nt_parent(&image), nt_file_name(&image)),
-            image
-        );
+        assert_eq!(nt_file_name(&image), exe.file_name().unwrap().to_str().unwrap());
+        assert_eq!(format!("{}\\{}", nt_parent(&image), nt_file_name(&image)), image);
     }
 
     #[test]

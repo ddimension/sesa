@@ -47,10 +47,7 @@ impl Ui {
     fn prompt(&self, kind: LoginPromptKind) {
         let _ = self.out.send(ServerMessage::Response(ResponseEnvelope {
             id: self.request_id,
-            body: Response::LoginPrompt {
-                session: self.session,
-                kind,
-            },
+            body: Response::LoginPrompt { session: self.session, kind },
         }));
     }
 
@@ -76,10 +73,7 @@ impl LoginInteractor for Ui {
         self.ask(LoginPromptKind::Totp).await
     }
     async fn open_browser(&self, url: &str) -> Result<(), BackendError> {
-        self.prompt(LoginPromptKind::OpenBrowser {
-            url: url.to_owned(),
-            relay: self.relay,
-        });
+        self.prompt(LoginPromptKind::OpenBrowser { url: url.to_owned(), relay: self.relay });
         Ok(())
     }
     fn sso_relay(&self) -> bool {
@@ -106,11 +100,7 @@ impl LoginInteractor for Ui {
         _account: &AccountId,
         allowed: &[UnlockMethod],
     ) -> Result<UnlockMethod, BackendError> {
-        let answer = self
-            .ask(LoginPromptKind::ChooseMethod {
-                methods: allowed.to_vec(),
-            })
-            .await?;
+        let answer = self.ask(LoginPromptKind::ChooseMethod { methods: allowed.to_vec() }).await?;
         let m = match answer.trim() {
             "device" => UnlockMethod::Device,
             "password" | "" => UnlockMethod::Password,
@@ -155,10 +145,7 @@ impl Inner {
     ) -> (Response, bool) {
         let Some(entry) = self.accounts.get(&account) else {
             return (
-                err(
-                    ErrorCode::NotFound,
-                    format!("account `{account}` is not configured"),
-                ),
+                err(ErrorCode::NotFound, format!("account `{account}` is not configured")),
                 false,
             );
         };
@@ -168,13 +155,7 @@ impl Inner {
         self.login_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(
-                session,
-                Session {
-                    tx,
-                    cancel: cancel.clone(),
-                },
-            );
+            .insert(session, Session { tx, cancel: cancel.clone() });
         let ui = Ui {
             cancel,
             device_timeout: Duration::from_secs(self.cfg().device_login_timeout_secs.max(1)),
@@ -187,10 +168,7 @@ impl Inner {
             relay,
         };
         let res = entry.backend.login_and_unlock(&ui).await;
-        self.login_sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&session);
+        self.login_sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
         match res {
             Ok(()) => {
                 self.grant_keys_open(&account).await;
@@ -203,10 +181,7 @@ impl Inner {
                     status: entry.backend.status().await,
                 });
                 (
-                    Response::LoginPrompt {
-                        session,
-                        kind: LoginPromptKind::Done,
-                    },
+                    Response::LoginPrompt { session, kind: LoginPromptKind::Done },
                     ui.password_given.load(Ordering::SeqCst),
                 )
             }
@@ -215,9 +190,7 @@ impl Inner {
                 (
                     Response::LoginPrompt {
                         session,
-                        kind: LoginPromptKind::Failed {
-                            message: e.to_string(),
-                        },
+                        kind: LoginPromptKind::Failed { message: e.to_string() },
                     },
                     false,
                 )
@@ -240,12 +213,7 @@ impl Inner {
 
     /// Aborts the wait of a running login (device approval).
     pub fn login_cancel(&self, session: Uuid) -> Response {
-        match self
-            .login_sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&session)
-        {
+        match self.login_sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&session) {
             Some(s) => {
                 s.cancel.store(true, Ordering::SeqCst);
                 Response::Ok
@@ -260,10 +228,7 @@ impl Inner {
             Some(a) => match self.accounts.get(&a) {
                 Some(e) => vec![(a, e)],
                 None => {
-                    return err(
-                        ErrorCode::NotFound,
-                        format!("account `{a}` is not configured"),
-                    );
+                    return err(ErrorCode::NotFound, format!("account `{a}` is not configured"));
                 }
             },
             None => self.accounts.all(),
@@ -300,10 +265,7 @@ impl Inner {
             Some(a) => match self.accounts.get(a) {
                 Some(e) => vec![(a.clone(), e)],
                 None => {
-                    return err(
-                        ErrorCode::NotFound,
-                        format!("account `{a}` is not configured"),
-                    );
+                    return err(ErrorCode::NotFound, format!("account `{a}` is not configured"));
                 }
             },
             None => self.accounts.all(),
@@ -329,10 +291,9 @@ impl Inner {
                 None => format!("account={id}"),
             });
             self.audit.record(ev);
-            let _ = self.events.send(Event::LockStateChanged {
-                account: id,
-                status: e.backend.status().await,
-            });
+            let _ = self
+                .events
+                .send(Event::LockStateChanged { account: id, status: e.backend.status().await });
         }
         Response::Ok
     }

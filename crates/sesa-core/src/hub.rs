@@ -47,8 +47,7 @@ pub const ALLOWED_SSH_OPTIONS: &[&str] = &[
 pub fn valid_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= 32
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// An ssh destination `[user@]host`: no option, no whitespace, no shell or ssh_config syntax.
@@ -79,10 +78,7 @@ pub fn valid_ssh_option(o: &str) -> Result<(), String> {
     let Some((k, v)) = o.split_once('=') else {
         return Err(format!("`{o}` is not Key=Value"));
     };
-    if !ALLOWED_SSH_OPTIONS
-        .iter()
-        .any(|a| a.eq_ignore_ascii_case(k))
-    {
+    if !ALLOWED_SSH_OPTIONS.iter().any(|a| a.eq_ignore_ascii_case(k)) {
         return Err(format!(
             "option `{k}` is not allowed (allowed: {})",
             ALLOWED_SSH_OPTIONS.join(", ")
@@ -92,9 +88,7 @@ pub fn valid_ssh_option(o: &str) -> Result<(), String> {
         return Err(format!("value of `{k}` must be 1 to 512 characters"));
     }
     if v.chars().any(|c| c.is_control() || c == '"' || c == '\'') {
-        return Err(format!(
-            "value of `{k}` contains a control or quote character"
-        ));
+        return Err(format!("value of `{k}` contains a control or quote character"));
     }
     if v.starts_with('-') && !k.eq_ignore_ascii_case("ConnectTimeout") {
         // `-o Key=-x` is harmless for ssh, but a leading dash is never a legitimate value.
@@ -109,9 +103,7 @@ pub fn valid_forward_dir(d: &str) -> Result<(), String> {
     if !d.starts_with('/') || d.len() > 200 {
         return Err("must be an absolute path of at most 200 characters".into());
     }
-    if d.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == ':')
-    {
+    if d.chars().any(|c| c.is_whitespace() || c.is_control() || c == ':') {
         return Err("must not contain whitespace, control characters or `:`".into());
     }
     Ok(())
@@ -125,9 +117,7 @@ pub struct HubPaths {
 
 impl HubPaths {
     pub fn new(state_dir: &Path) -> Self {
-        Self {
-            dir: state_dir.join(HUB_DIR),
-        }
+        Self { dir: state_dir.join(HUB_DIR) }
     }
     /// Managed ssh client configuration (`ssh -F`), rewritten by the daemon.
     pub fn ssh_config(&self) -> PathBuf {
@@ -209,11 +199,7 @@ fn base_args(
     let mut a: Vec<OsString> = vec!["-F".into(), paths.ssh_config().into_os_string()];
     push_o(&mut a, "BatchMode", "yes");
     push_o(&mut a, "StrictHostKeyChecking", "yes");
-    push_o(
-        &mut a,
-        "UserKnownHostsFile",
-        opt_path(&paths.known_hosts())?,
-    );
+    push_o(&mut a, "UserKnownHostsFile", opt_path(&paths.known_hosts())?);
     push_o(&mut a, "GlobalKnownHostsFile", "/dev/null");
     push_o(&mut a, "UpdateHostKeys", "no");
     push_o(&mut a, "ControlMaster", "no");
@@ -297,11 +283,8 @@ pub fn scan_target(gw: &HubGateway) -> (String, Option<u16>) {
                 .map(|(_, v)| v.to_owned())
         })
     };
-    let host = opt("HostName").unwrap_or_else(|| {
-        dest.trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_owned()
-    });
+    let host = opt("HostName")
+        .unwrap_or_else(|| dest.trim_start_matches('[').trim_end_matches(']').to_owned());
     (host, opt("Port").and_then(|p| p.parse().ok()))
 }
 
@@ -317,8 +300,7 @@ pub fn backoff_delay(attempt: u32, min: Duration, max: Duration, jitter: f64) ->
 pub fn valid_fingerprint(f: &str) -> bool {
     f.strip_prefix("SHA256:").is_some_and(|b| {
         (40..=50).contains(&b.len())
-            && b.chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
+            && b.chars().all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/')
     })
 }
 
@@ -370,11 +352,7 @@ pub fn parse_ssh_ed25519(line: &str) -> Result<[u8; 32], String> {
 pub fn ed25519_line(key: &[u8; 32], comment: &str) -> String {
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(ed25519_blob(key));
-    let comment: String = comment
-        .chars()
-        .filter(|c| c.is_ascii_graphic())
-        .take(64)
-        .collect();
+    let comment: String = comment.chars().filter(|c| c.is_ascii_graphic()).take(64).collect();
     if comment.is_empty() {
         format!("{SSH_ED25519} {b64}")
     } else {
@@ -387,10 +365,7 @@ pub fn ed25519_fingerprint(key: &[u8; 32]) -> String {
     use base64::Engine as _;
     use sha2::{Digest, Sha256};
     let d = Sha256::digest(ed25519_blob(key));
-    format!(
-        "SHA256:{}",
-        base64::engine::general_purpose::STANDARD_NO_PAD.encode(d)
-    )
+    format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(d))
 }
 
 /// A Unix group name as `/etc/group` lists it (conservative).
@@ -398,8 +373,7 @@ pub fn valid_group_name(g: &str) -> bool {
     !g.is_empty()
         && g.len() <= 32
         && !g.starts_with('-')
-        && g.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && g.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// A notification URL: `https`, or `http` to a loopback host (a relay on the hub itself); no
@@ -429,10 +403,7 @@ pub struct NotifyItem {
 
 /// Keeps a name short and printable for a notification.
 fn clip(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(48)
-        .collect::<String>()
+    s.chars().filter(|c| !c.is_control()).take(48).collect::<String>()
 }
 
 /// Title and body of a notification. `minimal` only counts; `names` adds agent and item names.
@@ -471,12 +442,7 @@ pub struct Debounce {
 
 impl Debounce {
     pub fn new(window: Duration, min_interval: Duration) -> Self {
-        Self {
-            window,
-            min_interval,
-            first: None,
-            last_sent: None,
-        }
+        Self { window, min_interval, first: None, last_sent: None }
     }
 
     /// An event at time `now` (any monotonic origin).
@@ -518,13 +484,7 @@ mod tests {
         assert!(valid_name("runner-1") && valid_name("a_b"));
         assert!(!valid_name("") && !valid_name("a b") && !valid_name("a/b"));
         assert!(!valid_name(&"x".repeat(33)));
-        for ok in [
-            "host",
-            "sesa@runner-1",
-            "u@10.0.0.1",
-            "u@[::1]",
-            "u@fe80::1%eth0",
-        ] {
+        for ok in ["host", "sesa@runner-1", "u@10.0.0.1", "u@[::1]", "u@fe80::1%eth0"] {
             assert!(valid_destination(ok).is_ok(), "{ok}");
         }
         for bad in [
@@ -593,10 +553,7 @@ mod tests {
         let pos = |s: &str| a.iter().position(|x| x == s).unwrap();
         assert!(pos("StrictHostKeyChecking=yes") < pos("Port=2222"));
         let r = pos("-R");
-        assert_eq!(
-            a[r + 1],
-            "/tmp/sesa-%r/upstream-%C.sock:/run/sesa/sesad.sock"
-        );
+        assert_eq!(a[r + 1], "/tmp/sesa-%r/upstream-%C.sock:/run/sesa/sesad.sock");
         assert_eq!(a[r + 2], "--");
         assert_eq!(a[r + 3], "sesa@runner-1.example.org");
         assert_eq!(a.len(), r + 4);
@@ -604,11 +561,7 @@ mod tests {
         let with_key =
             strs(&tunnel_args(&g, &paths, Path::new("/run/sesa/sesad.sock"), true).unwrap());
         // `Path` equality: Windows joins with `\`.
-        assert!(
-            with_key
-                .iter()
-                .any(|a| Path::new(a) == Path::new("/var/lib/sesa/hub/id_ed25519"))
-        );
+        assert!(with_key.iter().any(|a| Path::new(a) == Path::new("/var/lib/sesa/hub/id_ed25519")));
         assert!(with_key.contains(&"IdentitiesOnly=yes".to_owned()));
     }
 
@@ -672,14 +625,10 @@ mod tests {
 
     #[test]
     fn fingerprints() {
-        assert!(valid_fingerprint(
-            "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"
-        ));
+        assert!(valid_fingerprint("SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"));
         assert!(!valid_fingerprint("MD5:aa:bb"));
         assert!(!valid_fingerprint("SHA256:short"));
-        assert!(!valid_fingerprint(
-            "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8;x"
-        ));
+        assert!(!valid_fingerprint("SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8;x"));
     }
 
     #[test]
@@ -731,10 +680,7 @@ mod tests {
     #[test]
     fn notify_text_is_minimal_or_names() {
         use crate::config::NotifyDetail::{Minimal, Names};
-        let p = |a: &str, i: &str| NotifyItem {
-            agent: a.into(),
-            item: i.into(),
-        };
+        let p = |a: &str, i: &str| NotifyItem { agent: a.into(), item: i.into() };
         let one = [p("ci-runner", "DB prod")];
         let (t, b) = notify_text("hub1", &one, Minimal);
         assert_eq!(t, "sesa hub hub1");

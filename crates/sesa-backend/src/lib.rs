@@ -482,10 +482,7 @@ pub struct MoveItem {
 /// attachment; both are zeroized after use.
 pub enum NewSendContent {
     Text(SecretString),
-    File {
-        file_name: String,
-        content: zeroize::Zeroizing<Vec<u8>>,
-    },
+    File { file_name: String, content: zeroize::Zeroizing<Vec<u8>> },
 }
 
 /// A Send to create. `name`/`notes` are encrypted with the send key like the content and must
@@ -702,10 +699,7 @@ pub trait VaultBackend: Send + Sync {
     ) -> Result<()> {
         let mut cur = std::collections::HashMap::new();
         for n in names {
-            match self
-                .read_fields(id, &[FieldSelector::Custom(n.clone())])
-                .await
-            {
+            match self.read_fields(id, &[FieldSelector::Custom(n.clone())]).await {
                 Ok(v) => {
                     if let Some((_, s)) = v.into_iter().next() {
                         cur.insert(n, secrecy::ExposeSecret::expose_secret(&s).to_owned());
@@ -803,10 +797,8 @@ mod sync_info_tests {
 
     #[test]
     fn success_moves_the_sync_error_to_history() {
-        let mut s = SyncInfo {
-            last_error: Some("network error: timeout".into()),
-            ..Default::default()
-        };
+        let mut s =
+            SyncInfo { last_error: Some("network error: timeout".into()), ..Default::default() };
         s.resolve_sync_error();
         assert_eq!(s.last_error, None);
         assert_eq!(s.recovered_error.as_deref(), Some("network error: timeout"));
@@ -870,10 +862,7 @@ mod sync_info_tests {
         s.hub_error = Some("websocket: HTTP error: 502 Bad Gateway".into());
         s.resolve_hub_error();
         assert_eq!(s.hub_failures, 0);
-        assert_eq!(
-            s.recovered_error.as_deref(),
-            Some("websocket: HTTP error: 502 Bad Gateway")
-        );
+        assert_eq!(s.recovered_error.as_deref(), Some("websocket: HTTP error: 502 Bad Gateway"));
         // The hub error does not touch a sync error.
         s.last_error = Some("x".into());
         s.resolve_hub_error();

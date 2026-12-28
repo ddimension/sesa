@@ -9,16 +9,10 @@ struct Env {
     cwd: tempfile::TempDir,
 }
 fn env() -> Env {
-    Env {
-        rt: tempfile::tempdir().unwrap(),
-        cwd: tempfile::tempdir().unwrap(),
-    }
+    Env { rt: tempfile::tempdir().unwrap(), cwd: tempfile::tempdir().unwrap() }
 }
 fn vals() -> Vec<(String, String)> {
-    vec![
-        ("DB_PASS".into(), PW.into()),
-        ("USER_X".into(), "alice".into()),
-    ]
+    vec![("DB_PASS".into(), PW.into()), ("USER_X".into(), "alice".into())]
 }
 fn tpl(env: &Env, name: &str, body: &str) -> PathBuf {
     let p = env.cwd.path().join(name);
@@ -26,18 +20,10 @@ fn tpl(env: &Env, name: &str, body: &str) -> PathBuf {
     p
 }
 fn spec(t: PathBuf, target: Option<PathBuf>) -> RenderSpec {
-    RenderSpec {
-        template: t,
-        target,
-    }
+    RenderSpec { template: t, target }
 }
 fn render(env: &Env, specs: &[RenderSpec]) -> Result<Rendered> {
-    Rendered::create(
-        specs,
-        &vals(),
-        env.cwd.path(),
-        Some(env.rt.path().to_owned()),
-    )
+    Rendered::create(specs, &vals(), env.cwd.path(), Some(env.rt.path().to_owned()))
 }
 fn content(r: &Rendered) -> String {
     fs::read_to_string(&r.placeholders()[0].1).unwrap()
@@ -68,19 +54,9 @@ fn errors_never_leak_values() {
     let err = render(&env, &[spec(bad, None)]).unwrap_err().to_string();
     assert!(err.contains("NOPE") && !err.contains("dummy-p@ss") && !err.contains("alice"));
     let f = tpl(&env, "f", "{{ DB_PASS | rot13 }}");
-    assert!(
-        render(&env, &[spec(f, None)])
-            .unwrap_err()
-            .to_string()
-            .contains("unknown filter")
-    );
+    assert!(render(&env, &[spec(f, None)]).unwrap_err().to_string().contains("unknown filter"));
     let u = tpl(&env, "u", "line1\n{{ DB_PASS");
-    assert!(
-        render(&env, &[spec(u, None)])
-            .unwrap_err()
-            .to_string()
-            .contains(":2:")
-    );
+    assert!(render(&env, &[spec(u, None)]).unwrap_err().to_string().contains(":2:"));
     let n = tpl(&env, "n", "{{ 1bad }}");
     assert!(render(&env, &[spec(n, None)]).is_err());
     assert!(!env.rt.path().join("sesa").exists());
@@ -114,23 +90,10 @@ fn perms_and_cleanup() {
     let mut r = render(&env, &[spec(t.clone(), None)]).unwrap();
     let (name, path) = r.placeholders().remove(0);
     assert_eq!(name, "a.conf");
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     let dir = path.parent().unwrap().to_owned();
-    assert_eq!(
-        fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
-    assert_eq!(
-        fs::metadata(dir.parent().unwrap())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o700
-    );
+    assert_eq!(fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(dir.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::read_to_string(&path).unwrap(), "alice");
     r.cleanup();
     r.cleanup();
@@ -159,19 +122,10 @@ fn symlink_targets() {
     assert!(fs::symlink_metadata(&link).is_err());
     // regular file refused
     fs::write(&link, "mine").unwrap();
-    let err = render(&env, &[spec(t.clone(), Some(link.clone()))])
-        .unwrap_err()
-        .to_string();
+    let err = render(&env, &[spec(t.clone(), Some(link.clone()))]).unwrap_err().to_string();
     assert!(err.contains("not a symlink"));
     assert_eq!(fs::read_to_string(&link).unwrap(), "mine");
-    assert!(
-        !env.rt
-            .path()
-            .join("sesa/render")
-            .read_dir()
-            .unwrap()
-            .any(|_| true)
-    );
+    assert!(!env.rt.path().join("sesa/render").read_dir().unwrap().any(|_| true));
     fs::remove_file(&link).unwrap();
     // foreign symlink refused
     std::os::unix::fs::symlink("/etc/hostname", &link).unwrap();
@@ -234,15 +188,9 @@ fn argv_substitution() {
     let t = tpl(&env, "a.conf", "x");
     let r = render(&env, &[spec(t, None)]).unwrap();
     let p = r.placeholders()[0].1.to_string_lossy().into_owned();
-    let out = r.substitute_argv(&[
-        "--cfg={{file:a.conf}}".into(),
-        "{{file:zzz}}".into(),
-        "$HOME".into(),
-    ]);
-    assert_eq!(
-        out,
-        [format!("--cfg={p}"), "{{file:zzz}}".into(), "$HOME".into()]
-    );
+    let out =
+        r.substitute_argv(&["--cfg={{file:a.conf}}".into(), "{{file:zzz}}".into(), "$HOME".into()]);
+    assert_eq!(out, [format!("--cfg={p}"), "{{file:zzz}}".into(), "$HOME".into()]);
 }
 
 #[test]
@@ -251,22 +199,14 @@ fn runtime_dir_required_and_tmpfs_warning() {
     let t = tpl(&env, "a", "x");
     let s = [spec(t, None)];
     assert!(Rendered::create(&s, &vals(), env.cwd.path(), Some("rel".into())).is_err());
-    let r = Rendered::create_with(
-        &s,
-        &vals(),
-        env.cwd.path(),
-        Some(env.rt.path().into()),
-        &|_| Some(false),
-    )
+    let r = Rendered::create_with(&s, &vals(), env.cwd.path(), Some(env.rt.path().into()), &|_| {
+        Some(false)
+    })
     .unwrap();
     assert_eq!(r.warnings().len(), 1);
-    let r = Rendered::create_with(
-        &s,
-        &vals(),
-        env.cwd.path(),
-        Some(env.rt.path().into()),
-        &|_| Some(true),
-    )
+    let r = Rendered::create_with(&s, &vals(), env.cwd.path(), Some(env.rt.path().into()), &|_| {
+        Some(true)
+    })
     .unwrap();
     assert!(r.warnings().is_empty());
     assert!(is_memfs_magic(0x0102_1994) && !is_memfs_magic(1));
@@ -288,11 +228,9 @@ fn sweep() {
         fs::write(d.join("f"), "x").unwrap();
     }
     let f = fs::File::open(&old).unwrap();
-    f.set_modified(SystemTime::now() - Duration::from_secs(7200))
-        .unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
     let f = fs::File::open(&other).unwrap();
-    f.set_modified(SystemTime::now() - Duration::from_secs(7200))
-        .unwrap();
+    f.set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
     assert_eq!(sweep_stale(env.rt.path(), Duration::from_secs(3600)), 1);
     assert!(!old.exists() && new.exists() && other.exists());
 }

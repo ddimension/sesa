@@ -82,10 +82,7 @@ pub async fn bind(path: &Path) -> Result<LocalListener> {
     }
     if path.exists() {
         if LocalStream::connect(path).await.is_ok() {
-            return Err(Error::Other(format!(
-                "a daemon already answers on {}",
-                path.display()
-            )));
+            return Err(Error::Other(format!("a daemon already answers on {}", path.display())));
         }
         std::fs::remove_file(path)?;
     }
@@ -113,10 +110,7 @@ pub async fn bind(path: &Path) -> Result<LocalListener> {
     while LocalStream::connect(path).await.is_ok() {
         tries += 1;
         if tries > 25 {
-            return Err(Error::Other(format!(
-                "a daemon already answers on {}",
-                path.display()
-            )));
+            return Err(Error::Other(format!("a daemon already answers on {}", path.display())));
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -182,9 +176,7 @@ pub(crate) async fn caller_with_chain(
     peer: &PeerCred,
 ) -> (CallerContext, Vec<sesa_ipc::peer::ProcessInfo>) {
     let pid = peer.pid;
-    let chain = tokio::task::spawn_blocking(move || process_chain(pid))
-        .await
-        .unwrap_or_default();
+    let chain = tokio::task::spawn_blocking(move || process_chain(pid)).await.unwrap_or_default();
     let rules = AnchorRule::defaults();
     let anchor = find_anchor(&chain, &rules).and_then(|i| chain.get(i));
     let mut ctx = CallerContext {
@@ -240,9 +232,7 @@ fn authenticate(
                     found = Some(a.id);
                 }
             }
-            found
-                .map(|agent_id| Role::Agent { agent_id })
-                .ok_or_else(unauthorized)
+            found.map(|agent_id| Role::Agent { agent_id }).ok_or_else(unauthorized)
         }
         ClientAuth::Pairing { .. } => Ok(Role::Pairing),
         ClientAuth::Helper { .. } => Ok(Role::Helper),
@@ -314,8 +304,7 @@ pub(crate) fn verify_proof(
     let Ok(sig) = Signature::from_slice(&sig_bytes) else {
         return false;
     };
-    key.verify(&auth_message(challenge, socket_inode), &sig)
-        .is_ok()
+    key.verify(&auth_message(challenge, socket_inode), &sig).is_ok()
 }
 
 /// Ed25519 handshake step: random challenge, signed proof. Unknown agents and agents without a
@@ -330,10 +319,7 @@ async fn ed25519_handshake(
     let unauthorized = || (ErrorCode::Unauthorized, "authentication failed".to_owned());
     let mut challenge = [0u8; CHALLENGE_LEN];
     rand::rng().fill_bytes(&mut challenge);
-    let reply = HelloReply::Challenge {
-        challenge: B64.encode(challenge),
-        hub_id: None,
-    };
+    let reply = HelloReply::Challenge { challenge: B64.encode(challenge), hub_id: None };
     write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
     let proof: ClientProof =
         match tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
@@ -363,10 +349,7 @@ async fn relay_handshake(
     hello.validate().map_err(|m| (ErrorCode::BadRequest, m))?;
     let mut challenge = [0u8; CHALLENGE_LEN];
     rand::rng().fill_bytes(&mut challenge);
-    let reply = HelloReply::Challenge {
-        challenge: B64.encode(challenge),
-        hub_id: None,
-    };
+    let reply = HelloReply::Challenge { challenge: B64.encode(challenge), hub_id: None };
     write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
     let proof: ClientProof =
         match tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
@@ -435,17 +418,11 @@ fn is_ssh_peer(clients: &[String], exe: Option<&Path>) -> bool {
 }
 
 async fn bypass_rejected(inner: &Inner, caller: &CallerContext, reason: &str) {
-    tracing::warn!(
-        pid = caller.pid,
-        "ssh-forwarded connection without relay: {reason}"
-    );
+    tracing::warn!(pid = caller.pid, "ssh-forwarded connection without relay: {reason}");
     let mut ev = inner.ev(AuditKind::RelayBypassRejected);
     ev.detail = Some(format!(
         "peer exe {}, pid {}: {reason}",
-        caller
-            .exe
-            .as_deref()
-            .map_or_else(|| "?".to_owned(), |e| e.display().to_string()),
+        caller.exe.as_deref().map_or_else(|| "?".to_owned(), |e| e.display().to_string()),
         caller.pid
     ));
     inner.audit.record(ev);
@@ -489,19 +466,11 @@ pub(crate) async fn connection(
         || (kind == SockKind::Main
             && is_ssh_peer(&inner.cfg().ssh_forward.ssh_clients, caller.exe.as_deref()));
     // Exception: the one-time relay pairing (restricted to `pair_start` with relay info below).
-    if via_ssh
-        && !matches!(
-            hello.auth,
-            ClientAuth::Relay { .. } | ClientAuth::Pairing { .. }
-        )
-    {
+    if via_ssh && !matches!(hello.auth, ClientAuth::Relay { .. } | ClientAuth::Pairing { .. }) {
         bypass_rejected(&inner, &caller, "no relay hello").await;
         let _ = write_frame(
             &mut wr,
-            &HelloReply::Rejected {
-                code: ErrorCode::Forbidden,
-                message: BYPASS_MSG.to_owned(),
-            },
+            &HelloReply::Rejected { code: ErrorCode::Forbidden, message: BYPASS_MSG.to_owned() },
         )
         .await;
         return;
@@ -510,11 +479,7 @@ pub(crate) async fn connection(
     // connection the relay's local socket (what the agent really connected to).
     let mut socket_inode = inner.socket_inode;
     let mut relay_chain = Vec::new();
-    if let ClientAuth::Relay {
-        relay_id,
-        hello: rh,
-    } = &hello.auth
-    {
+    if let ClientAuth::Relay { relay_id, hello: rh } = &hello.auth {
         let relayed = if hello.version < 2 || hello.client != sesa_ipc::proto::ClientKind::Relay {
             Err((
                 ErrorCode::VersionMismatch,
@@ -542,9 +507,7 @@ pub(crate) async fn connection(
         }
         // A hub remembers which gateway tunnel (ssh process) this relay arrived through.
         if via_ssh {
-            inner
-                .hub
-                .note_relay(&inner.state_dir, caller.pid, *relay_id);
+            inner.hub.note_relay(&inner.state_dir, caller.pid, *relay_id);
         }
         // Authoritative trust level of this pairing (from the daemon's own record).
         let mut remote = remote_caller_context(*relay_id, rh);
@@ -553,9 +516,7 @@ pub(crate) async fn connection(
         let trust = remote.relay.as_ref().and_then(|r| r.trust);
         let ok = HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
-            role: Role::Relay {
-                relay_id: *relay_id,
-            },
+            role: Role::Relay { relay_id: *relay_id },
             daemon_version: Some(inner.version.clone()),
             relay_trust: Some(trust.unwrap_or(sesa_core::model::RelayTrust::Personal)),
             relay_trust_legacy: trust.is_none(),
@@ -575,10 +536,7 @@ pub(crate) async fn connection(
             Ok(Ok(h)) => h,
             _ => return,
         };
-        if matches!(
-            hello.auth,
-            ClientAuth::Approver { .. } | ClientAuth::Relay { .. }
-        ) {
+        if matches!(hello.auth, ClientAuth::Approver { .. } | ClientAuth::Relay { .. }) {
             // An agent on the remote host must never approve its own requests.
             let _ = write_frame(
                 &mut wr,
@@ -620,10 +578,7 @@ pub(crate) async fn connection(
         if let Some(m) = refusal {
             let _ = write_frame(
                 &mut wr,
-                &HelloReply::Rejected {
-                    code: ErrorCode::Forbidden,
-                    message: m.to_owned(),
-                },
+                &HelloReply::Rejected { code: ErrorCode::Forbidden, message: m.to_owned() },
             )
             .await;
             return;
@@ -659,10 +614,7 @@ pub(crate) async fn connection(
         if let Some(m) = refusal {
             let _ = write_frame(
                 &mut wr,
-                &HelloReply::Rejected {
-                    code: ErrorCode::Forbidden,
-                    message: m.to_owned(),
-                },
+                &HelloReply::Rejected { code: ErrorCode::Forbidden, message: m.to_owned() },
             )
             .await;
             return;
@@ -750,18 +702,15 @@ pub(crate) async fn connection(
             ErrorCode::VersionMismatch,
             "OIDC authentication needs protocol version 2".to_owned(),
         )),
-        ClientAuth::Relay { .. } => Err((
-            ErrorCode::Forbidden,
-            "unexpected relay authentication".to_owned(),
-        )),
-        ClientAuth::SshAgent => Err((
-            ErrorCode::Forbidden,
-            "unexpected ssh-agent authentication".to_owned(),
-        )),
-        ClientAuth::VaultApi => Err((
-            ErrorCode::Forbidden,
-            "unexpected Vault API authentication".to_owned(),
-        )),
+        ClientAuth::Relay { .. } => {
+            Err((ErrorCode::Forbidden, "unexpected relay authentication".to_owned()))
+        }
+        ClientAuth::SshAgent => {
+            Err((ErrorCode::Forbidden, "unexpected ssh-agent authentication".to_owned()))
+        }
+        ClientAuth::VaultApi => {
+            Err((ErrorCode::Forbidden, "unexpected Vault API authentication".to_owned()))
+        }
         ClientAuth::Ed25519 { .. } => Err((
             ErrorCode::VersionMismatch,
             "Ed25519 authentication needs protocol version 2".to_owned(),
@@ -784,10 +733,7 @@ pub(crate) async fn connection(
         relay_trust_legacy: false,
         mcp_exec: (hello.client == sesa_ipc::proto::ClientKind::Mcp).then(|| {
             let (default_secs, max_secs) = inner.cfg().mcp.exec_limits();
-            sesa_ipc::proto::McpExecLimits {
-                default_secs,
-                max_secs,
-            }
+            sesa_ipc::proto::McpExecLimits { default_secs, max_secs }
         }),
         ssh_exec: Some({
             let c = inner.cfg();
@@ -825,11 +771,7 @@ pub(crate) async fn connection(
         &inner,
         act_agent,
         act_relay,
-        caller
-            .relay
-            .as_ref()
-            .and_then(|r| r.route.as_ref())
-            .and_then(|r| r.desktop_id.clone()),
+        caller.relay.as_ref().and_then(|r| r.route.as_ref()).and_then(|r| r.desktop_id.clone()),
         caller.container.as_ref().map(|c| c.summary()),
     );
     let approver = if remote.is_some() {
@@ -844,9 +786,8 @@ pub(crate) async fn connection(
     };
     // A remote approver whose enrollment is removed or changed loses its connection.
     let kick = Arc::new(tokio::sync::Notify::new());
-    let _live = remote
-        .as_ref()
-        .map(|r| crate::remote_approver::LiveGuard::open(&inner, r, kick.clone()));
+    let _live =
+        remote.as_ref().map(|r| crate::remote_approver::LiveGuard::open(&inner, r, kick.clone()));
     let conn = Arc::new(Conn {
         role,
         approver,
@@ -878,9 +819,7 @@ pub(crate) async fn connection(
             },
             () = kick.notified() => break,
         };
-        inner
-            .activity
-            .touch(act_agent, act_relay, inner.clock.now());
+        inner.activity.touch(act_agent, act_relay, inner.clock.now());
         // A workload's rights end with its token (ADR 0029): a long-lived connection cannot
         // outlive the JWT it was opened with.
         if let Some(o) = &conn.caller.oidc
@@ -966,10 +905,7 @@ pub(crate) async fn connection(
             } else {
                 crate::err(ErrorCode::Forbidden, "request not allowed for this role")
             };
-            let _ = conn.out.send(ServerMessage::Response(ResponseEnvelope {
-                id: env.id,
-                body,
-            }));
+            let _ = conn.out.send(ServerMessage::Response(ResponseEnvelope { id: env.id, body }));
         });
     }
     tasks.abort_all();

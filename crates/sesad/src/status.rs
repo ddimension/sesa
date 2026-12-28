@@ -127,10 +127,7 @@ impl Inner {
                 enabled: cfg.ssh_agent.enabled,
                 running: self.ssh.socket().is_some(),
                 socket: crate::os::endpoint_name(
-                    &self
-                        .ssh
-                        .socket()
-                        .unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket)),
+                    &self.ssh.socket().unwrap_or_else(|| cfg.ssh_socket(&self.daemon_socket)),
                 )
                 .display()
                 .to_string(),
@@ -140,10 +137,7 @@ impl Inner {
                 enabled: cfg.vault_api.enabled,
                 running: self.vault.socket().is_some(),
                 socket: crate::os::endpoint_name(
-                    &self
-                        .vault
-                        .socket()
-                        .unwrap_or_else(|| cfg.vault_socket(&self.daemon_socket)),
+                    &self.vault.socket().unwrap_or_else(|| cfg.vault_socket(&self.daemon_socket)),
                 )
                 .display()
                 .to_string(),
@@ -153,13 +147,7 @@ impl Inner {
             docker_entries: count(cfg.credential_helpers.docker.len()),
             git_entries: count(cfg.credential_helpers.git.len()),
             pending_approvals: count(self.broker.list().len()),
-            inbox: count(
-                self.secrets
-                    .all()
-                    .iter()
-                    .filter(|e| e.inbox.is_some())
-                    .count(),
-            ),
+            inbox: count(self.secrets.all().iter().filter(|e| e.inbox.is_some()).count()),
         };
 
         let mut approver = self.approver_report();
@@ -176,9 +164,7 @@ impl Inner {
                     pid: std::process::id(),
                     started_at: self.started_at,
                     uptime_secs: uptime.unsigned_abs(),
-                    socket: crate::os::endpoint_name(&self.daemon_socket)
-                        .display()
-                        .to_string(),
+                    socket: crate::os::endpoint_name(&self.daemon_socket).display().to_string(),
                     config_path: self.config_path.as_ref().map(|p| p.display().to_string()),
                     desktop_id: self.desktop_id.clone(),
                     hostname: self.hostname.clone(),
@@ -202,11 +188,7 @@ pub(crate) fn live_updates(info: &SyncInfo, status: BackendStatus) -> LiveUpdate
     use NotificationsReason as Reason;
     // An open connection stays one, whatever happened to the tokens since.
     if info.notifications == NotificationsState::Connected {
-        return LiveUpdates {
-            state: info.notifications,
-            reason: None,
-            next_retry_at: None,
-        };
+        return LiveUpdates { state: info.notifications, reason: None, next_retry_at: None };
     }
     let reason = if info.session_expired {
         Some(Reason::SessionExpired)
@@ -219,11 +201,7 @@ pub(crate) fn live_updates(info: &SyncInfo, status: BackendStatus) -> LiveUpdate
     };
     let off = info.session_expired || status != BackendStatus::Unlocked;
     LiveUpdates {
-        state: if off {
-            NotificationsState::Off
-        } else {
-            info.notifications
-        },
+        state: if off { NotificationsState::Off } else { info.notifications },
         reason,
         next_retry_at: info.next_retry.filter(|_| !off),
     }
@@ -255,10 +233,7 @@ mod live_tests {
             (State::Connected, None, None)
         );
         assert_eq!(
-            of(
-                info(State::Reconnecting, false, Some(Reason::NoHub)),
-                unlocked
-            ),
+            of(info(State::Reconnecting, false, Some(Reason::NoHub)), unlocked),
             (State::Reconnecting, Some(Reason::NoHub), Some(due))
         );
         assert_eq!(

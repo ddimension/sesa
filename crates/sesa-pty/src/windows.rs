@@ -53,11 +53,7 @@ const RESIZE_POLL: Duration = Duration::from_millis(200);
 const DRAIN_LIMIT: Duration = Duration::from_secs(5);
 
 fn check(ok: i32) -> io::Result<()> {
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Takes ownership of a handle that the API returned (null on failure).
@@ -98,11 +94,7 @@ pub struct PtySignals {
 impl PtySignals {
     /// Registers the handlers (must run inside a tokio runtime).
     pub fn install() -> io::Result<Self> {
-        Ok(Self {
-            int: ctrl_c()?,
-            term: ctrl_break()?,
-            hup: ctrl_close()?,
-        })
+        Ok(Self { int: ctrl_c()?, term: ctrl_break()?, hup: ctrl_close()? })
     }
 }
 
@@ -135,14 +127,7 @@ impl RawGuard {
         };
         // SAFETY: plain console queries.
         let (in_cp, out_cp) = unsafe { (GetConsoleCP(), GetConsoleOutputCP()) };
-        let guard = Self {
-            input,
-            output,
-            in_mode,
-            out_mode,
-            in_cp,
-            out_cp,
-        };
+        let guard = Self { input, output, in_mode, out_mode, in_cp, out_cp };
         let raw_in = (in_mode & !(ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT))
             | ENABLE_VIRTUAL_TERMINAL_INPUT;
         let vt_out = out_mode
@@ -359,47 +344,27 @@ impl Session {
                 "inherited descriptors are not supported on Windows",
             )));
         }
-        let spawn_error = |source| PtyError::Spawn {
-            program: program.clone(),
-            source,
-        };
+        let spawn_error = |source| PtyError::Spawn { program: program.clone(), source };
         let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_owned());
 
-        let base = std::env::vars_os().map(|(k, v)| {
-            (
-                k.to_string_lossy().into_owned(),
-                v.to_string_lossy().into_owned(),
-            )
-        });
+        let base = std::env::vars_os()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.to_string_lossy().into_owned()));
         // Values that are not valid Unicode are passed on lossily.
         let env = cmdline::merge_env(base, &cmd.env, &cmd.env_remove)
             .map_err(|m| spawn_error(invalid(m)))?;
-        let path = env
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
-            .map(|(_, v)| v.as_str());
+        let path =
+            env.iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.as_str());
         let file = resolve(&program, path, cmd.cwd.as_deref()).map_err(spawn_error)?;
         let name = file.to_string_lossy();
         let (application, line) = if cmdline::is_batch_file(&name) {
-            (
-                system_cmd().map_err(spawn_error)?,
-                cmdline::batch_command_line(&name, &cmd.argv[1..]),
-            )
+            (system_cmd().map_err(spawn_error)?, cmdline::batch_command_line(&name, &cmd.argv[1..]))
         } else {
-            (
-                file.clone(),
-                cmdline::command_line(&cmd.argv, cmd.quote_args),
-            )
+            (file.clone(), cmdline::command_line(&cmd.argv, cmd.quote_args))
         };
         let line = line.map_err(|m| spawn_error(invalid(m)))?;
         let application = wide(application).map_err(spawn_error)?;
         let mut line = wide(line).map_err(spawn_error)?;
-        let cwd = cmd
-            .cwd
-            .as_ref()
-            .map(wide)
-            .transpose()
-            .map_err(spawn_error)?;
+        let cwd = cmd.cwd.as_ref().map(wide).transpose().map_err(spawn_error)?;
 
         let (input_read, input_write) = pipe()?;
         let (output_read, output_write) = pipe()?;
@@ -407,10 +372,7 @@ impl Session {
         // SAFETY: valid pipe handles and out pointer.
         let hr = unsafe {
             CreatePseudoConsole(
-                COORD {
-                    X: size.0,
-                    Y: size.1,
-                },
+                COORD { X: size.0, Y: size.1 },
                 input_read.as_raw_handle(),
                 output_write.as_raw_handle(),
                 0,
@@ -476,13 +438,7 @@ impl Session {
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             return Err(io::Error::last_os_error().into());
         }
-        Ok(Self {
-            job,
-            process,
-            input,
-            output,
-            console,
-        })
+        Ok(Self { job, process, input, output, console })
     }
 }
 
@@ -575,10 +531,7 @@ impl InputThread {
                 }
             }
         });
-        Ok(Self {
-            stop,
-            thread: Some(thread),
-        })
+        Ok(Self { stop, thread: Some(thread) })
     }
 
     fn request_stop(&self) {
@@ -638,13 +591,7 @@ pub async fn run_pty_with(
     let mut size = console_size().unwrap_or((80, 24));
     // Before the spawn: the child's first terminal queries are answered through our console.
     let guard = RawGuard::enter()?;
-    let Session {
-        job,
-        process,
-        input,
-        output,
-        console,
-    } = Session::spawn(&cmd, size)?;
+    let Session { job, process, input, output, console } = Session::spawn(&cmd, size)?;
 
     let mut output = read_output(output);
     let mut exited = watch_exit(process);
@@ -728,10 +675,7 @@ pub async fn run_pty_with(
     finish(&mut out);
     stdout.write_all(&out)?;
     drop(guard);
-    Ok(PtyOutcome {
-        exit_code: exit_code(status),
-        timed_out,
-    })
+    Ok(PtyOutcome { exit_code: exit_code(status), timed_out })
 }
 
 #[cfg(test)]

@@ -55,10 +55,9 @@ pub(crate) enum GrantPlan {
 /// The approver's decision, or the behaviour of `[inbox] auto_grant` when there is none.
 pub(crate) fn plan_grant(adjust: Option<&AutoGrantAdjust>, mode: AutoGrant) -> GrantPlan {
     match adjust {
-        Some(a) if a.keep => GrantPlan::Keep {
-            expires_in: a.expires_in,
-            confirm_each_use: a.confirm_each_use,
-        },
+        Some(a) if a.keep => {
+            GrantPlan::Keep { expires_in: a.expires_in, confirm_each_use: a.confirm_each_use }
+        }
         Some(_) => GrantPlan::Revoke,
         None => match mode {
             AutoGrant::UntilPlaced => GrantPlan::Revoke,
@@ -81,11 +80,7 @@ pub struct SecretEntry {
 
 impl SecretEntry {
     pub fn status(&self) -> SecretStatus {
-        if self.inbox.is_some() {
-            SecretStatus::Inbox
-        } else {
-            SecretStatus::Placed
-        }
+        if self.inbox.is_some() { SecretStatus::Inbox } else { SecretStatus::Placed }
     }
 }
 
@@ -146,24 +141,12 @@ pub(crate) fn generate_value(spec: &GenSpec) -> Result<String, String> {
 
 /// Names of the writable collections for error messages (`(none)` when empty).
 fn writable_names(cols: &[sesa_backend::CollectionInfo]) -> String {
-    let v: Vec<&str> = cols
-        .iter()
-        .filter(|c| c.writable)
-        .map(|c| c.name.as_str())
-        .collect();
-    if v.is_empty() {
-        "(none)".to_owned()
-    } else {
-        v.join(", ")
-    }
+    let v: Vec<&str> = cols.iter().filter(|c| c.writable).map(|c| c.name.as_str()).collect();
+    if v.is_empty() { "(none)".to_owned() } else { v.join(", ") }
 }
 
 fn one_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 /// Looks a folder/org/collection up by id or name (exact, then case-insensitive).
@@ -295,8 +278,7 @@ impl Inner {
         if entry.backend.status().await != BackendStatus::Unlocked {
             return Err(err(
                 ErrorCode::Locked,
-                self.locked_text(&account, format!("inbox account `{account}` is locked"))
-                    .await,
+                self.locked_text(&account, format!("inbox account `{account}` is locked")).await,
             ));
         }
         Ok((account, entry.backend))
@@ -317,12 +299,7 @@ impl Inner {
         backend: &Arc<dyn VaultBackend>,
         id: Uuid,
     ) -> Result<(ItemRef, ItemSummary), BackendError> {
-        let inst = self
-            .accounts
-            .get(account)
-            .ok_or(BackendError::NotFound)?
-            .instance
-            .id;
+        let inst = self.accounts.get(account).ok_or(BackendError::NotFound)?.instance.id;
         let s = backend
             .list_items()
             .await?
@@ -361,11 +338,7 @@ impl Inner {
                 .selector
                 .parse()
                 .map_err(|_| bad("secret has an unreadable field selector"))?;
-            vec![
-                auto_target(&e.item_name, &sel)
-                    .map_err(|er| bad(er.to_string()))?
-                    .to_string(),
-            ]
+            vec![auto_target(&e.item_name, &sel).map_err(|er| bad(er.to_string()))?.to_string()]
         } else {
             match sesa_core::mapping::parse_targets(mapping) {
                 Ok(t) => t.into_iter().map(|t| t.target.to_string()).collect(),
@@ -398,9 +371,7 @@ impl Inner {
         let Some(entry) = self.accounts.get(&e.account) else {
             return Ok(g);
         };
-        let Ok((item_ref, summary)) = self
-            .item_ref_of(&e.account, &entry.backend, e.item_id)
-            .await
+        let Ok((item_ref, summary)) = self.item_ref_of(&e.account, &entry.backend, e.item_id).await
         else {
             return Ok(g);
         };
@@ -424,10 +395,7 @@ impl Inner {
             g.mapping
                 .entries()
                 .iter()
-                .map(|e| MappingEntry {
-                    target: e.target.clone(),
-                    selector: sel.clone(),
-                })
+                .map(|e| MappingEntry { target: e.target.clone(), selector: sel.clone() })
                 .collect(),
         )
         .ok()?;
@@ -435,10 +403,7 @@ impl Inner {
         {
             return Some(g);
         }
-        g.item = ResolvedItem {
-            item_ref: item_ref.clone(),
-            display_name: item_name.to_owned(),
-        };
+        g.item = ResolvedItem { item_ref: item_ref.clone(), display_name: item_name.to_owned() };
         g.mapping = new_map;
         self.store.put_grant(&g).ok()?;
         Some(g)
@@ -642,12 +607,7 @@ impl Inner {
             if !t_summary.writable {
                 return bad(format!("item \"{}\" is read-only", t_summary.name));
             }
-            if self
-                .secrets
-                .all()
-                .iter()
-                .any(|e| e.item_id == t_summary.id && e.inbox.is_some())
-            {
+            if self.secrets.all().iter().any(|e| e.item_id == t_summary.id && e.inbox.is_some()) {
                 return bad("the target must not be an inbox entry");
             }
             let (t_ref, _) = match self.item_ref_of(&t_account, &t_backend, t_summary.id).await {
@@ -689,19 +649,15 @@ impl Inner {
         let mut create = create;
         let mut doc = SecretFieldDoc::default();
         doc.upsert(line.clone());
-        create.meta = vec![
-            (SECRET_ID_FIELD.into(), doc.render()),
-            (INBOX_FIELD.into(), meta.render()),
-        ];
+        create.meta =
+            vec![(SECRET_ID_FIELD.into(), doc.render()), (INBOX_FIELD.into(), meta.render())];
         let item_id = match backend.create_item(create).await {
             Ok(i) => i,
             Err(e) => return backend_err(&e),
         };
         if let Some(bytes) = &att_bytes
             && let FieldSelector::Attachment(att_name) = &sel
-            && let Err(e) = backend
-                .add_attachment(item_id, att_name, bytes.as_slice())
-                .await
+            && let Err(e) = backend.add_attachment(item_id, att_name, bytes.as_slice()).await
         {
             // No half-created inbox entry without its attachment.
             let _ = backend.delete_item_permanent(item_id).await;
@@ -730,20 +686,16 @@ impl Inner {
                     Ok(t) => t,
                     Err(e) => return bad(e.to_string()),
                 };
-            let mapping = match Mapping::new(vec![MappingEntry {
-                target: target_name,
-                selector: grant_sel,
-            }]) {
-                Ok(m) => m,
-                Err(e) => return bad(e.to_string()),
-            };
+            let mapping =
+                match Mapping::new(vec![MappingEntry { target: target_name, selector: grant_sel }])
+                {
+                    Ok(m) => m,
+                    Err(e) => return bad(e.to_string()),
+                };
             let g = Grant {
                 id: GrantId::new(),
                 agent_id,
-                item: ResolvedItem {
-                    item_ref,
-                    display_name: summary.name.clone(),
-                },
+                item: ResolvedItem { item_ref, display_name: summary.name.clone() },
                 mapping,
                 reason: if purpose.is_empty() {
                     "agent-created secret".into()
@@ -759,10 +711,7 @@ impl Inner {
                 // The bindings the approval dialog would suggest for this caller.
                 bindings: crate::broker::suggested_bindings(
                     caller,
-                    agent
-                        .project
-                        .as_deref()
-                        .or(agent.bindings.cwd_prefix.as_deref()),
+                    agent.project.as_deref().or(agent.bindings.cwd_prefix.as_deref()),
                 ),
                 status: GrantStatus::Active,
                 output_mode: OutputMode::Masked,
@@ -790,16 +739,11 @@ impl Inner {
         ev.detail = Some(format!(
             "secret_id={id} selector={sel} origin={origin} kind={detail_kind} auto_grant={mode}{}{}",
             spec_text.map(|s| format!(" spec={s}")).unwrap_or_default(),
-            source_path
-                .map(|p| format!(" source={p}"))
-                .unwrap_or_default()
+            source_path.map(|p| format!(" source={p}")).unwrap_or_default()
         ));
         self.audit.record(ev);
         if let Some(g) = &grant {
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: g.id,
-                status: g.status,
-            });
+            let _ = self.events.send(Event::GrantChanged { grant_id: g.id, status: g.status });
         }
         let _ = self.events.send(Event::InboxChanged);
         Response::SecretCreated {
@@ -836,9 +780,7 @@ impl Inner {
                 }
             }
             Some(Err(e)) => return Err(bad(e.0)),
-            None => item
-                .parse()
-                .map_err(|e| bad(format!("invalid item reference: {e}")))?,
+            None => item.parse().map_err(|e| bad(format!("invalid item reference: {e}")))?,
         };
         let (account, backend, summary, _) =
             self.resolve_item(input).await.map_err(|r| match r {
@@ -852,10 +794,9 @@ impl Inner {
 
     fn secret_info(&self, e: &SecretEntry, grant: Option<GrantId>) -> SecretInfo {
         let selector = match &e.inbox {
-            Some(m) if m.kind == InboxKind::Existing => m
-                .target_field
-                .clone()
-                .unwrap_or_else(|| e.line.selector.clone()),
+            Some(m) if m.kind == InboxKind::Existing => {
+                m.target_field.clone().unwrap_or_else(|| e.line.selector.clone())
+            }
             _ => e.line.selector.clone(),
         };
         SecretInfo {
@@ -919,12 +860,8 @@ impl Inner {
             }
         };
         let mut entries = Vec::new();
-        let mut all: Vec<SecretEntry> = self
-            .secrets
-            .all()
-            .into_iter()
-            .filter(|e| e.inbox.is_some())
-            .collect();
+        let mut all: Vec<SecretEntry> =
+            self.secrets.all().into_iter().filter(|e| e.inbox.is_some()).collect();
         all.sort_by_key(|a| a.id);
         let mut summaries: HashMap<AccountId, Vec<ItemSummary>> = HashMap::new();
         for e in all {
@@ -933,14 +870,10 @@ impl Inner {
                 continue;
             };
             let proposal = if m.kind == InboxKind::New {
-                acc.backend
-                    .read_proposal(e.item_id)
-                    .await
-                    .ok()
-                    .map(|mut p| {
-                        p.hints = m.hints.clone();
-                        p
-                    })
+                acc.backend.read_proposal(e.item_id).await.ok().map(|mut p| {
+                    p.hints = m.hints.clone();
+                    p
+                })
             } else {
                 None
             };
@@ -1024,12 +957,7 @@ impl Inner {
             let orgs = e.backend.list_orgs().await.unwrap_or_default();
             // All collections of the organizations; read-only ones carry the reason.
             let collections = e.backend.list_collections().await.unwrap_or_default();
-            accounts.push(AccountPlacements {
-                account: id,
-                folders,
-                orgs,
-                collections,
-            });
+            accounts.push(AccountPlacements { account: id, folders, orgs, collections });
         }
         Response::Placements { accounts }
     }
@@ -1054,10 +982,7 @@ impl Inner {
             let Some(org) = find_named(&orgs, o, |x| x.id, |x| &x.name) else {
                 return Err(bad(format!("unknown organization \"{o}\"")));
             };
-            let cols = backend
-                .list_collections()
-                .await
-                .map_err(|e| backend_err(&e))?;
+            let cols = backend.list_collections().await.map_err(|e| backend_err(&e))?;
             let in_org: Vec<_> = cols.into_iter().filter(|c| c.org_id == org.id).collect();
             if p.collections.is_empty() && p.new_collections.is_empty() {
                 return Err(bad(format!(
@@ -1171,8 +1096,7 @@ impl Inner {
         if backend.status().await != BackendStatus::Unlocked {
             return err(
                 ErrorCode::Locked,
-                self.locked_text(&e.account, "inbox account is locked")
-                    .await,
+                self.locked_text(&e.account, "inbox account is locked").await,
             );
         }
         let res = match meta.kind {
@@ -1214,12 +1138,7 @@ impl Inner {
         ev.detail = Some(format!("secret_id={secret_id} {detail}{grant_note}"));
         self.audit.record(ev);
         let _ = self.events.send(Event::InboxChanged);
-        Response::Placed {
-            account,
-            item_id,
-            item_name,
-            notes,
-        }
+        Response::Placed { account, item_id, item_name, notes }
     }
 
     /// Validation of an adjustment before anything is placed.
@@ -1228,11 +1147,9 @@ impl Inner {
             Some(GrantDuration::Once) => {
                 Err("the automatic grant cannot be limited to one use".into())
             }
-            Some(d @ GrantDuration::For(_)) if a.keep => self
-                .cfg()
-                .policy
-                .check_duration(d)
-                .map_err(|e| e.to_string()),
+            Some(d @ GrantDuration::For(_)) if a.keep => {
+                self.cfg().policy.check_duration(d).map_err(|e| e.to_string())
+            }
             _ => Ok(()),
         }
     }
@@ -1244,11 +1161,7 @@ impl Inner {
             return String::new();
         }
         let now = self.clock.now();
-        let source = if explicit {
-            "adjusted at placement"
-        } else {
-            "until_placed"
-        };
+        let source = if explicit { "adjusted at placement" } else { "until_placed" };
         let grants: Vec<Grant> = self
             .store
             .all_grants()
@@ -1269,10 +1182,7 @@ impl Inner {
                         n += 1;
                     }
                 }
-                GrantPlan::Keep {
-                    expires_in,
-                    confirm_each_use,
-                } => {
+                GrantPlan::Keep { expires_in, confirm_each_use } => {
                     let mut changed = Vec::new();
                     let before = (g.expires_at, g.once);
                     match expires_in {
@@ -1308,15 +1218,11 @@ impl Inner {
                     ev.agent_id = Some(g.agent_id);
                     ev.grant_id = Some(g.id);
                     ev.item = Some(g.item.display_name.clone());
-                    ev.detail = Some(format!(
-                        "adjusted at placement changed={}",
-                        changed.join(",")
-                    ));
+                    ev.detail =
+                        Some(format!("adjusted at placement changed={}", changed.join(",")));
                     self.audit.record(ev);
-                    let _ = self.events.send(Event::GrantChanged {
-                        grant_id: g.id,
-                        status: g.status,
-                    });
+                    let _ =
+                        self.events.send(Event::GrantChanged { grant_id: g.id, status: g.status });
                     n += 1;
                 }
             }
@@ -1338,10 +1244,7 @@ impl Inner {
         backend: &Arc<dyn VaultBackend>,
     ) -> Result<PlaceOutcome, Response> {
         let target_account = p.account.clone().unwrap_or_else(|| e.account.clone());
-        let proposal = backend
-            .read_proposal(e.item_id)
-            .await
-            .map_err(|er| backend_err(&er))?;
+        let proposal = backend.read_proposal(e.item_id).await.map_err(|er| backend_err(&er))?;
         let merged = apply_edits(proposal.clone(), &p.edits);
         merged.validate().map_err(|er| bad(er.0))?;
         let tgt = if target_account == e.account {
@@ -1367,10 +1270,7 @@ impl Inner {
         let folder_id = match (&rp.folder, &rp.create_folder) {
             (Some(f), _) => Some(f.id),
             (None, Some(name)) => {
-                let f = tgt
-                    .create_folder(name)
-                    .await
-                    .map_err(|er| backend_err(&er))?;
+                let f = tgt.create_folder(name).await.map_err(|er| backend_err(&er))?;
                 let mut ev = self.ev(AuditKind::FolderCreated);
                 ev.detail = Some(format!("account={target_account} name={name}"));
                 self.audit.record(ev);
@@ -1382,14 +1282,10 @@ impl Inner {
         let mut rp = rp;
         if let Some((org_id, org_name)) = rp.org.clone() {
             for name in std::mem::take(&mut rp.create_collections) {
-                let c = tgt
-                    .create_collection(org_id, &name)
-                    .await
-                    .map_err(|er| backend_err(&er))?;
+                let c =
+                    tgt.create_collection(org_id, &name).await.map_err(|er| backend_err(&er))?;
                 let mut ev = self.ev(AuditKind::CollectionCreated);
-                ev.detail = Some(format!(
-                    "account={target_account} org={org_name} name={name}"
-                ));
+                ev.detail = Some(format!("account={target_account} org={org_name} name={name}"));
                 self.audit.record(ev);
                 notes.push(format!("created collection \"{name}\" in \"{org_name}\""));
                 rp.collections.push((c.id, c.name));
@@ -1412,11 +1308,7 @@ impl Inner {
             if rp.collections.is_empty() {
                 "-".to_owned()
             } else {
-                rp.collections
-                    .iter()
-                    .map(|c| c.1.as_str())
-                    .collect::<Vec<_>>()
-                    .join("|")
+                rp.collections.iter().map(|c| c.1.as_str()).collect::<Vec<_>>().join("|")
             },
             rp.folder
                 .as_ref()
@@ -1445,10 +1337,7 @@ impl Inner {
                     .await
                     .map_err(|er| backend_err(&er))?;
             }
-            backend
-                .move_item(e.item_id, mv)
-                .await
-                .map_err(|er| backend_err(&er))?;
+            backend.move_item(e.item_id, mv).await.map_err(|er| backend_err(&er))?;
             backend
                 .set_meta_field(e.item_id, INBOX_FIELD, None)
                 .await
@@ -1462,11 +1351,8 @@ impl Inner {
             return Ok((e.account.clone(), e.item_id, merged.name, detail, notes));
         }
         // other account: create there, then delete the inbox cipher
-        let sel: FieldSelector = e
-            .line
-            .selector
-            .parse()
-            .map_err(|_| bad("secret has an unreadable field selector"))?;
+        let sel: FieldSelector =
+            e.line.selector.parse().map_err(|_| bad("secret has an unreadable field selector"))?;
         let max = self.cfg().limits.attachment_max_bytes;
         let (value, att) = if sel.is_attachment() {
             let b = backend
@@ -1513,9 +1399,7 @@ impl Inner {
             return Err(backend_err(&er));
         }
         if mv.org.is_some() || folder_id.is_some() {
-            tgt.move_item(new_id, mv)
-                .await
-                .map_err(|er| backend_err(&er))?;
+            tgt.move_item(new_id, mv).await.map_err(|er| backend_err(&er))?;
         }
         // grants first, so the deletion event does not revoke them
         self.refresh_secrets(&target_account).await;
@@ -1533,10 +1417,7 @@ impl Inner {
             }
         }
         let _ = meta;
-        backend
-            .delete_item_permanent(e.item_id)
-            .await
-            .map_err(|er| backend_err(&er))?;
+        backend.delete_item_permanent(e.item_id).await.map_err(|er| backend_err(&er))?;
         self.refresh_secrets(&e.account).await;
         Ok((target_account, new_id, merged.name, detail, notes))
     }
@@ -1554,46 +1435,32 @@ impl Inner {
             .parse()
             .map_err(|_| err(ErrorCode::Internal, "inbox entry has an unreadable target"))?;
         let ItemKey::Id(t_id) = t_ref.item else {
-            return Err(err(
-                ErrorCode::Internal,
-                "inbox entry has an unreadable target",
-            ));
+            return Err(err(ErrorCode::Internal, "inbox entry has an unreadable target"));
         };
         let sel: FieldSelector = t_field
             .parse()
             .map_err(|_| err(ErrorCode::Internal, "inbox entry has an unreadable field"))?;
         let Some(te) = self.accounts.get(&t_ref.account) else {
-            return Err(bad(format!(
-                "target account `{}` is not configured",
-                t_ref.account
-            )));
+            return Err(bad(format!("target account `{}` is not configured", t_ref.account)));
         };
         let tb = te.backend;
         if tb.status().await != BackendStatus::Unlocked {
             return Err(err(
                 ErrorCode::Locked,
-                self.locked_text(
-                    &t_ref.account,
-                    format!("account `{}` is locked", t_ref.account),
-                )
-                .await,
+                self.locked_text(&t_ref.account, format!("account `{}` is locked", t_ref.account))
+                    .await,
             ));
         }
         let (target_ref, summary) =
-            self.item_ref_of(&t_ref.account, &tb, t_id)
-                .await
-                .map_err(|er| match er {
-                    BackendError::NotFound => bad("the target item no longer exists"),
-                    o => backend_err(&o),
-                })?;
+            self.item_ref_of(&t_ref.account, &tb, t_id).await.map_err(|er| match er {
+                BackendError::NotFound => bad("the target item no longer exists"),
+                o => backend_err(&o),
+            })?;
         if !summary.writable {
             return Err(bad(format!("item \"{}\" is read-only", summary.name)));
         }
-        let staged: FieldSelector = e
-            .line
-            .selector
-            .parse()
-            .map_err(|_| bad("secret has an unreadable field selector"))?;
+        let staged: FieldSelector =
+            e.line.selector.parse().map_err(|_| bad("secret has an unreadable field selector"))?;
         let max = self.cfg().limits.attachment_max_bytes;
         let value = if staged.is_attachment() {
             None
@@ -1633,14 +1500,12 @@ impl Inner {
             ));
         }
         match (value, &att, &sel) {
-            (Some(v), _, _) => tb
-                .write_secret_field(t_id, &sel, v)
-                .await
-                .map_err(|er| backend_err(&er))?,
-            (None, Some(b), FieldSelector::Attachment(n)) => tb
-                .add_attachment(t_id, n, b.as_slice())
-                .await
-                .map_err(|er| backend_err(&er))?,
+            (Some(v), _, _) => {
+                tb.write_secret_field(t_id, &sel, v).await.map_err(|er| backend_err(&er))?
+            }
+            (None, Some(b), FieldSelector::Attachment(n)) => {
+                tb.add_attachment(t_id, n, b.as_slice()).await.map_err(|er| backend_err(&er))?
+            }
             _ => return Err(err(ErrorCode::Internal, "staged value missing")),
         }
         let mut line = e.line.clone();
@@ -1660,19 +1525,13 @@ impl Inner {
         {
             self.repoint_grant(g.id, &target_ref, &summary.name, &sel.to_string());
         }
-        backend
-            .delete_item_permanent(e.item_id)
-            .await
-            .map_err(|er| backend_err(&er))?;
+        backend.delete_item_permanent(e.item_id).await.map_err(|er| backend_err(&er))?;
         self.refresh_secrets(&e.account).await;
         Ok((
             t_ref.account.clone(),
             t_id,
             summary.name.clone(),
-            format!(
-                "account={} field={sel} into=\"{}\"",
-                t_ref.account, summary.name
-            ),
+            format!("account={} field={sel} into=\"{}\"", t_ref.account, summary.name),
             Vec::new(),
         ))
     }
@@ -1714,11 +1573,7 @@ impl Inner {
         let value = (!policy.is_default()).then(|| policy.render());
         if value.as_deref() != raw.as_deref()
             && let Err(e) = backend
-                .set_meta_field(
-                    summary.id,
-                    sesa_core::item_policy::POLICY_FIELD,
-                    value.as_deref(),
-                )
+                .set_meta_field(summary.id, sesa_core::item_policy::POLICY_FIELD, value.as_deref())
                 .await
         {
             return backend_err(&e);
@@ -1727,12 +1582,7 @@ impl Inner {
         ev.item = Some(summary.name.clone());
         ev.detail = Some(format!("account={account} confirm={confirm}"));
         self.audit.record(ev);
-        Response::ItemPolicy {
-            account,
-            item_id: summary.id,
-            item_name: summary.name,
-            confirm,
-        }
+        Response::ItemPolicy { account, item_id: summary.id, item_name: summary.name, confirm }
     }
 
     // ----- discard -----
@@ -1751,8 +1601,7 @@ impl Inner {
         if acc.backend.status().await != BackendStatus::Unlocked {
             return err(
                 ErrorCode::Locked,
-                self.locked_text(&e.account, "inbox account is locked")
-                    .await,
+                self.locked_text(&e.account, "inbox account is locked").await,
             );
         }
         for g in self.store.all_grants().unwrap_or_default() {
@@ -1780,11 +1629,7 @@ mod tests {
     use super::*;
 
     fn adj(keep: bool, expires: Option<GrantDuration>, confirm: bool) -> AutoGrantAdjust {
-        AutoGrantAdjust {
-            keep,
-            expires_in: expires,
-            confirm_each_use: confirm,
-        }
+        AutoGrantAdjust { keep, expires_in: expires, confirm_each_use: confirm }
     }
 
     #[test]
@@ -1797,10 +1642,7 @@ mod tests {
     #[test]
     fn an_explicit_decision_wins_over_the_setting() {
         for mode in [AutoGrant::Unlimited, AutoGrant::UntilPlaced, AutoGrant::Off] {
-            assert_eq!(
-                plan_grant(Some(&adj(false, None, false)), mode),
-                GrantPlan::Revoke
-            );
+            assert_eq!(plan_grant(Some(&adj(false, None, false)), mode), GrantPlan::Revoke);
             assert_eq!(
                 plan_grant(Some(&adj(true, Some(GrantDuration::For(3600)), true)), mode),
                 GrantPlan::Keep {

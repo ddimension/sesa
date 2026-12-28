@@ -26,11 +26,7 @@ const MASTER: &str = "mock-master-password";
 fn config(extra: &str) -> String {
     let me = std::env::current_exe().unwrap();
     // the CLI approver is off by default on Windows
-    let cli = if extra.contains("cli =") {
-        ""
-    } else {
-        "cli = true\n"
-    };
+    let cli = if extra.contains("cli =") { "" } else { "cli = true\n" };
     format!(
         r#"
 [[instance]]
@@ -75,10 +71,7 @@ impl Env {
         opts.pairing_min_interval = Duration::ZERO;
         opts.session_source = None;
         opts.quick_kdf = sesad::quick::KdfParams::light();
-        Self {
-            daemon: Daemon::start(opts).await.unwrap(),
-            dir,
-        }
+        Self { daemon: Daemon::start(opts).await.unwrap(), dir }
     }
 
     /// The test process: classified as the GUI approver.
@@ -122,17 +115,11 @@ impl Env {
 
     async fn out(&self, args: &[&str]) -> Output {
         let mut c = self.cmd(args);
-        tokio::task::spawn_blocking(move || c.output().unwrap())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
     }
 
     fn audit_kinds(&self) -> Vec<AuditKind> {
-        self.daemon
-            .audit_tail(200)
-            .into_iter()
-            .map(|e| e.kind)
-            .collect()
+        self.daemon.audit_tail(200).into_iter().map(|e| e.kind).collect()
     }
 
     /// Runs `script` (sh) on a new terminal: new session, controlling tty, stdio = the tty.
@@ -140,14 +127,10 @@ impl Env {
         let (master, slave) = open_pty();
         let mut c = self.cmd(&["-c", script]);
         // `cmd` builds a `sesa` command; reuse its environment for sh
-        let envs: Vec<_> = c
-            .get_envs()
-            .filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned())))
-            .collect();
+        let envs: Vec<_> =
+            c.get_envs().filter_map(|(k, v)| v.map(|v| (k.to_owned(), v.to_owned()))).collect();
         let mut sh = Command::new("sh");
-        sh.env_clear()
-            .args(["-c", script])
-            .env("SESA", env!("CARGO_BIN_EXE_sesa"));
+        sh.env_clear().args(["-c", script]).env("SESA", env!("CARGO_BIN_EXE_sesa"));
         for (k, v) in envs {
             sh.env(k, v);
         }
@@ -164,28 +147,15 @@ impl Env {
         }
         let child = sh.spawn().unwrap();
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        Terminal {
-            master,
-            _slave: slave,
-            child,
-            out: String::new(),
-        }
+        Terminal { master, _slave: slave, child, out: String::new() }
     }
 }
 
 fn open_pty() -> (OwnedFd, OwnedFd) {
-    let ws = libc::winsize {
-        ws_row: 24,
-        ws_col: 200,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
+    let ws = libc::winsize { ws_row: 24, ws_col: 200, ws_xpixel: 0, ws_ypixel: 0 };
     let (mut m, mut s) = (0, 0);
     unsafe {
-        assert_eq!(
-            libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws),
-            0
-        );
+        assert_eq!(libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null(), &ws), 0);
         (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
     }
 }
@@ -206,8 +176,7 @@ impl Terminal {
             if n <= 0 {
                 break;
             }
-            self.out
-                .push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+            self.out.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
         }
     }
 
@@ -309,14 +278,8 @@ async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
     a.expect("via pin").await;
     a.expect("locked=0").await;
     a.kill();
-    assert!(
-        env.audit_kinds()
-            .contains(&AuditKind::ApproverSessionOpened)
-    );
-    assert!(
-        env.audit_kinds()
-            .contains(&AuditKind::ApproverSessionClosed)
-    );
+    assert!(env.audit_kinds().contains(&AuditKind::ApproverSessionOpened));
+    assert!(env.audit_kinds().contains(&AuditKind::ApproverSessionClosed));
 
     // Terminal B opens a session; terminal C (other session id and tty) does not share it.
     let mut b = env.terminal("$SESA approver unlock; echo unlock=$?; sleep 30");
@@ -410,8 +373,7 @@ async fn cli_disabled_and_presence_off() {
     let env = Env::start("cli = false", MockFactory::new().unlocked()).await;
     env.set_pin().await; // the GUI still works
     let mut t = env.terminal("$SESA pending; echo pending=$?; $SESA approver unlock; echo u=$?");
-    t.expect("the CLI approver is disabled; use the sesa GUI")
-        .await;
+    t.expect("the CLI approver is disabled; use the sesa GUI").await;
     t.expect("pending=5").await;
     t.expect("u=1").await;
     let _ = t.finish().await;
@@ -422,11 +384,7 @@ async fn cli_disabled_and_presence_off() {
     let o = env.out(&["pending"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let o = env.out(&["status"]).await;
-    assert!(
-        text(&o.stderr).contains("presence check is OFF"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("presence check is OFF"), "{}", text(&o.stderr));
     let o = env.out(&["status", "--verbose"]).await;
     assert!(text(&o.stdout).contains("presence check is OFF"));
     assert!(env.audit_kinds().contains(&AuditKind::ApproverPresenceOff));

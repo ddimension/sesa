@@ -151,10 +151,7 @@ mod tests {
         let r =
             tokio::time::timeout(std::time::Duration::from_secs(5), c.read_to_end(&mut rest)).await;
         assert!(r.is_ok(), "the open connection must end");
-        assert!(
-            TcpStream::connect(addr).await.is_err(),
-            "the listener must be gone"
-        );
+        assert!(TcpStream::connect(addr).await.is_err(), "the listener must be gone");
     }
 
     #[tokio::test]

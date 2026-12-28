@@ -42,10 +42,7 @@ pub fn attachment_patterns(bytes: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Vec::new();
     };
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
-    {
+    if text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return Vec::new();
     }
     let mut out: Vec<String> = Vec::new();
@@ -140,14 +137,8 @@ pub fn encodings(v: &[u8]) -> Vec<Vec<u8>> {
         all.push(full);
     }
     let hex = |upper: bool| {
-        let t: &[u8; 16] = if upper {
-            b"0123456789ABCDEF"
-        } else {
-            b"0123456789abcdef"
-        };
-        v.iter()
-            .flat_map(|b| [t[usize::from(b >> 4)], t[usize::from(b & 15)]])
-            .collect::<Vec<u8>>()
+        let t: &[u8; 16] = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+        v.iter().flat_map(|b| [t[usize::from(b >> 4)], t[usize::from(b & 15)]]).collect::<Vec<u8>>()
     };
     all.push(hex(false));
     all.push(hex(true));
@@ -165,10 +156,7 @@ pub fn encodings(v: &[u8]) -> Vec<Vec<u8>> {
 /// (12 to 19 digits, only digits, spaces and dashes).
 pub fn card_number_forms(v: &str) -> Vec<String> {
     let v = v.trim();
-    if !v
-        .chars()
-        .all(|c| c.is_ascii_digit() || c == ' ' || c == '-')
-    {
+    if !v.chars().all(|c| c.is_ascii_digit() || c == ' ' || c == '-') {
         return Vec::new();
     }
     let digits: String = v.chars().filter(char::is_ascii_digit).collect();
@@ -248,11 +236,7 @@ fn escape_at(b: &[u8]) -> Escape {
                     _ => return Escape::Not,
                 }
             }
-            if b.len() < MAX_CSI_LEN {
-                Escape::Partial
-            } else {
-                Escape::Not
-            }
+            if b.len() < MAX_CSI_LEN { Escape::Partial } else { Escape::Not }
         }
         b']' | b'P' | b'X' | b'^' | b'_' => {
             for (i, &c) in b.iter().enumerate().take(MAX_STRING_LEN).skip(2) {
@@ -269,11 +253,7 @@ fn escape_at(b: &[u8]) -> Escape {
                     _ => {}
                 }
             }
-            if b.len() < MAX_STRING_LEN {
-                Escape::Partial
-            } else {
-                Escape::Not
-            }
+            if b.len() < MAX_STRING_LEN { Escape::Partial } else { Escape::Not }
         }
         0x20..=0x2f => {
             for (i, &c) in b.iter().enumerate().take(8).skip(2) {
@@ -283,11 +263,7 @@ fn escape_at(b: &[u8]) -> Escape {
                     _ => return Escape::Not,
                 }
             }
-            if b.len() < 8 {
-                Escape::Partial
-            } else {
-                Escape::Not
-            }
+            if b.len() < 8 { Escape::Partial } else { Escape::Not }
         }
         0x30..=0x7e => Escape::Complete(2),
         _ => Escape::Not,
@@ -297,11 +273,7 @@ fn escape_at(b: &[u8]) -> Escape {
 /// Number of cells a "cursor forward" sequence (`ESC [ n C`) moves.
 fn cursor_forward(seq: &[u8]) -> Option<usize> {
     let n = seq.strip_prefix(b"\x1b[")?.strip_suffix(b"C")?;
-    let n = if n.is_empty() {
-        1
-    } else {
-        std::str::from_utf8(n).ok()?.parse::<usize>().ok()?
-    };
+    let n = if n.is_empty() { 1 } else { std::str::from_utf8(n).ok()?.parse::<usize>().ok()? };
     Some(n.clamp(1, 512))
 }
 
@@ -383,10 +355,8 @@ impl Masker {
         for v in values {
             let mut short = false;
             let forms = card_number_forms(v);
-            let lines: Vec<String> = [v, v.trim()]
-                .into_iter()
-                .flat_map(line_ending_forms)
-                .collect();
+            let lines: Vec<String> =
+                [v, v.trim()].into_iter().flat_map(line_ending_forms).collect();
             for cand in [v, v.trim()]
                 .into_iter()
                 .chain(forms.iter().map(String::as_str))
@@ -466,9 +436,7 @@ impl Masker {
         }
         for v in views {
             iv.extend(
-                self.intervals(&v.text)
-                    .into_iter()
-                    .map(|(s, e)| (v.range[s].0, v.range[e - 1].1)),
+                self.intervals(&v.text).into_iter().map(|(s, e)| (v.range[s].0, v.range[e - 1].1)),
             );
         }
         iv.sort_unstable();
@@ -512,11 +480,7 @@ impl Masker {
                 continue;
             }
             let i = self.patterns.partition_point(|p| p.as_slice() < suf);
-            if self.patterns[i..]
-                .iter()
-                .take(2)
-                .any(|p| p.len() > l && p.starts_with(suf))
-            {
+            if self.patterns[i..].iter().take(2).any(|p| p.len() > l && p.starts_with(suf)) {
                 return l;
             }
         }
@@ -606,14 +570,7 @@ mod tests {
         // text: every line of at least 8 characters, once
         let pem = b"-----BEGIN KEY-----\nAAAABBBBCCCCDDDD\r\nshort\n\n   \nAAAABBBBCCCCDDDD\n-----END KEY-----\n";
         let p = super::attachment_patterns(pem);
-        assert_eq!(
-            p,
-            [
-                "-----BEGIN KEY-----",
-                "AAAABBBBCCCCDDDD",
-                "-----END KEY-----"
-            ]
-        );
+        assert_eq!(p, ["-----BEGIN KEY-----", "AAAABBBBCCCCDDDD", "-----END KEY-----"]);
         // binary (invalid UTF-8, NUL) and large attachments are not masked
         assert!(super::attachment_patterns(&[0xff, 0xfe, 0x00, 0x01]).is_empty());
         assert!(super::attachment_patterns(b"AAAABBBBCCCC\0DDDD").is_empty());
@@ -703,11 +660,7 @@ mod tests {
         for out in conpty(true, "hunter2-secret", "x hunter2\r\n-sec\x1b[2;1Hret y") {
             assert_eq!(out, format!("x {MARKER} y"));
         }
-        for out in conpty(
-            true,
-            "correct horse  battery",
-            "correct\x1b[Chorse\x1b[2Cbattery!",
-        ) {
+        for out in conpty(true, "correct horse  battery", "correct\x1b[Chorse\x1b[2Cbattery!") {
             assert_eq!(out, format!("{MARKER}!"));
         }
         // without `screen_output` a line break separates
@@ -738,16 +691,8 @@ mod tests {
 
     #[test]
     fn card_number_variants() {
-        for shown in [
-            "4111111111111111",
-            "4111 1111 1111 1111",
-            "4111-1111-1111-1111",
-        ] {
-            for stored in [
-                "4111111111111111",
-                "4111 1111 1111 1111",
-                "4111-1111-1111-1111",
-            ] {
+        for shown in ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"] {
+            for stored in ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111"] {
                 let mut m = Masker::new([stored]);
                 let out =
                     String::from_utf8(run(&mut m, &[format!("n={shown}!").as_bytes()])).unwrap();
@@ -767,10 +712,7 @@ mod tests {
     fn simple_and_trimmed() {
         let mut m = Masker::new(["hunter2-pw", "line\n"]);
         let out = run(&mut m, &[b"a hunter2-pw b line c"]);
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            format!("a {MARKER} b {MARKER} c")
-        );
+        assert_eq!(String::from_utf8(out).unwrap(), format!("a {MARKER} b {MARKER} c"));
     }
 
     #[test]
@@ -804,10 +746,7 @@ mod tests {
         }
         // One secret containing another: the longer wins.
         let mut m = Masker::new(["pass", "password1"]);
-        assert_eq!(
-            String::from_utf8(run(&mut m, &[b"password1"])).unwrap(),
-            MARKER
-        );
+        assert_eq!(String::from_utf8(run(&mut m, &[b"password1"])).unwrap(), MARKER);
     }
 
     #[test]
@@ -867,10 +806,7 @@ mod tests {
         let input = format!("before {enc} after");
         let leak = &enc[..enc.len() - 4];
         for out in masked(input.as_bytes()) {
-            assert!(
-                out.contains(MARKER) && !out.contains(leak),
-                "encoding {enc}: {out}"
-            );
+            assert!(out.contains(MARKER) && !out.contains(leak), "encoding {enc}: {out}");
         }
     }
 
@@ -889,18 +825,10 @@ mod tests {
 
     #[test]
     fn base64_urlsafe_alphabet() {
-        for enc in [
-            "YWJjPj4+Pj4/Pz9hYg==",
-            "YWJjPj4+Pj4/Pz9hYg",
-            "YWJjPj4-Pj4_Pz9hYg",
-        ] {
+        for enc in ["YWJjPj4+Pj4/Pz9hYg==", "YWJjPj4+Pj4/Pz9hYg", "YWJjPj4-Pj4_Pz9hYg"] {
             let mut m = Masker::new(["abc>>>>>???ab"]);
             let out = run(&mut m, &[format!("x {enc} y").as_bytes()]);
-            assert_eq!(
-                String::from_utf8(out).unwrap(),
-                format!("x {MARKER} y"),
-                "{enc}"
-            );
+            assert_eq!(String::from_utf8(out).unwrap(), format!("x {MARKER} y"), "{enc}");
         }
     }
 
@@ -934,10 +862,7 @@ mod tests {
     #[test]
     fn plain_text_is_untouched() {
         let mut m = Masker::new([SECRET]);
-        let out = run(
-            &mut m,
-            &[b"nothing to see here, 70407373 and cEBz".as_slice()],
-        );
+        let out = run(&mut m, &[b"nothing to see here, 70407373 and cEBz".as_slice()]);
         assert_eq!(out, b"nothing to see here, 70407373 and cEBz");
     }
 

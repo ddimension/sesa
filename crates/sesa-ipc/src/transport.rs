@@ -153,10 +153,8 @@ pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
 /// either end first; the process ids of both ends rule that out.
 #[cfg(windows)]
 pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
-    let path = std::path::PathBuf::from(format!(
-        r"\\.\pipe\sesa-link-{}",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let path =
+        std::path::PathBuf::from(format!(r"\\.\pipe\sesa-link-{}", uuid::Uuid::new_v4().simple()));
     let listener = LocalListener::bind(&path)?;
     let (client, server) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         tokio::join!(LocalStream::connect(&path), listener.accept())
@@ -182,13 +180,8 @@ pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
 pub fn pipe_name(path: &Path) -> io::Result<String> {
     const PREFIX: &str = r"\\.\pipe\";
     let invalid = |m: &str| io::Error::new(io::ErrorKind::InvalidInput, m.to_owned());
-    let text = path
-        .to_str()
-        .ok_or_else(|| invalid("socket path is not valid Unicode"))?;
-    if text
-        .get(..PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
-    {
+    let text = path.to_str().ok_or_else(|| invalid("socket path is not valid Unicode"))?;
+    if text.get(..PREFIX.len()).is_some_and(|p| p.eq_ignore_ascii_case(PREFIX)) {
         return Ok(text.to_owned());
     }
     let file = path
@@ -252,11 +245,7 @@ mod windows_impl {
                     e
                 }
             })?;
-            Ok(Self {
-                name,
-                security,
-                next: tokio::sync::Mutex::new(first),
-            })
+            Ok(Self { name, security, next: tokio::sync::Mutex::new(first) })
         }
 
         /// Waits for the next client. The following instance exists before the connected one is

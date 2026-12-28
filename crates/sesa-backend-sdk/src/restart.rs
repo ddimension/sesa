@@ -41,9 +41,7 @@ impl Drop for Entry {
 
 impl std::fmt::Debug for Entry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Entry")
-            .field("expires_at", &self.expires_at)
-            .finish_non_exhaustive()
+        f.debug_struct("Entry").field("expires_at", &self.expires_at).finish_non_exhaustive()
     }
 }
 
@@ -88,10 +86,8 @@ fn piece_key(key: &str, n: usize) -> String {
 /// last, so that a half written value is never read.
 pub(crate) fn put(store: &dyn SecretStore, key: &str, value: &str) -> Result<(), StoreUnavailable> {
     let chars: Zeroizing<Vec<char>> = Zeroizing::new(value.chars().collect());
-    let pieces: Vec<Zeroizing<String>> = chars
-        .chunks(PIECE_CHARS)
-        .map(|c| Zeroizing::new(c.iter().collect()))
-        .collect();
+    let pieces: Vec<Zeroizing<String>> =
+        chars.chunks(PIECE_CHARS).map(|c| Zeroizing::new(c.iter().collect())).collect();
     if pieces.is_empty() || pieces.len() > MAX_PIECES {
         return Err(StoreUnavailable("value does not fit the keyring".into()));
     }
@@ -165,10 +161,7 @@ mod tests {
     #[test]
     fn roundtrip_and_expiry() {
         let e = entry(100);
-        assert_eq!(
-            decode(&e, binding(), 99).unwrap().expose_secret(),
-            "dummy-refresh"
-        );
+        assert_eq!(decode(&e, binding(), 99).unwrap().expose_secret(), "dummy-refresh");
         assert_eq!(decode(&e, binding(), 100).unwrap_err(), Rejected::Expired);
         assert_eq!(decode("{", binding(), 0).unwrap_err(), Rejected::Malformed);
     }
@@ -178,18 +171,9 @@ mod tests {
         let e = entry(100);
         let b = binding();
         for other in [
-            Binding {
-                url: "https://evil.example.invalid",
-                ..b
-            },
-            Binding {
-                email: "b@example.invalid",
-                ..b
-            },
-            Binding {
-                device_id: Uuid::from_u128(2),
-                ..b
-            },
+            Binding { url: "https://evil.example.invalid", ..b },
+            Binding { email: "b@example.invalid", ..b },
+            Binding { device_id: Uuid::from_u128(2), ..b },
         ] {
             assert_eq!(decode(&e, other, 1).unwrap_err(), Rejected::OtherAccount);
         }

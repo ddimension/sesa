@@ -85,24 +85,17 @@ pub(crate) fn task_check(task: Option<&Task>, expected: Option<&str>, exists: bo
         return Check::warn(id, "the logon task of sesad starts no program").fix(fix);
     };
     if command.contains('\u{fffd}') {
-        return Check::info(
-            id,
-            "the logon task exists; its program path cannot be compared",
-        )
-        .detail(command.clone());
+        return Check::info(id, "the logon task exists; its program path cannot be compared")
+            .detail(command.clone());
     }
     if !exists {
-        return Check::warn(
-            id,
-            format!("the logon task starts {command}, which does not exist"),
-        )
-        .fix(fix);
+        return Check::warn(id, format!("the logon task starts {command}, which does not exist"))
+            .fix(fix);
     }
     match expected {
         Some(e) if !same_path(e, command) => {
-            Check::warn(id, format!("the logon task starts {command}, not {e}")).fix(format!(
-                "{fix}, run from the installation that shall start at logon"
-            ))
+            Check::warn(id, format!("the logon task starts {command}, not {e}"))
+                .fix(format!("{fix}, run from the installation that shall start at logon"))
         }
         _ => Check::ok(id, format!("the logon task starts {command}")),
     }
@@ -110,12 +103,7 @@ pub(crate) fn task_check(task: Option<&Task>, expected: Option<&str>, exists: bo
 
 /// Windows paths ignore case; `\\?\` is only another spelling.
 fn same_path(a: &str, b: &str) -> bool {
-    let norm = |p: &str| {
-        p.strip_prefix(r"\\?\")
-            .unwrap_or(p)
-            .replace('/', "\\")
-            .to_lowercase()
-    };
+    let norm = |p: &str| p.strip_prefix(r"\\?\").unwrap_or(p).replace('/', "\\").to_lowercase();
     norm(a) == norm(b)
 }
 
@@ -134,18 +122,12 @@ pub(crate) fn gui_trust_check(found: &[(String, Trust)]) -> Check {
     let id = "gui.binary";
     let first = |t: Trust| found.iter().find(|(_, x)| *x == t).map(|(p, _)| p);
     if let Some(p) = first(Trust::Installed) {
-        return Check::ok(
-            id,
-            format!("sesa-gui is installed where the daemon trusts it: {p}"),
-        );
+        return Check::ok(id, format!("sesa-gui is installed where the daemon trusts it: {p}"));
     }
     if let Some(p) = first(Trust::UserWritable) {
-        return Check::info(
-            id,
-            format!("sesad accepts {p}, but your programs can replace it"),
-        )
-        .detail("only an installation owned by administrators protects the approver GUI")
-        .fix("install the sesa MSI (into Program Files)");
+        return Check::info(id, format!("sesad accepts {p}, but your programs can replace it"))
+            .detail("only an installation owned by administrators protects the approver GUI")
+            .fix("install the sesa MSI (into Program Files)");
     }
     if let Some(p) = first(Trust::Refused) {
         return Check::warn(id, format!("sesad does not accept {p} as approver GUI"))
@@ -153,12 +135,9 @@ pub(crate) fn gui_trust_check(found: &[(String, Trust)]) -> Check {
             .fix("install the sesa MSI (into Program Files)");
     }
     let list: Vec<&str> = found.iter().map(|(p, _)| p.as_str()).collect();
-    Check::warn(
-        id,
-        "no sesa-gui.exe where the daemon trusts it: nothing can approve in a window",
-    )
-    .detail(format!("checked: {}", list.join(", ")))
-    .fix("repair or reinstall the sesa MSI, or set `[approver] gui_path`")
+    Check::warn(id, "no sesa-gui.exe where the daemon trusts it: nothing can approve in a window")
+        .detail(format!("checked: {}", list.join(", ")))
+        .fix("repair or reinstall the sesa MSI, or set `[approver] gui_path`")
 }
 
 #[cfg(windows)]
@@ -184,11 +163,9 @@ mod imp {
             return unknown();
         };
         let name = sesa_platform::user::logon_task_name(&sid);
-        let Some(out) = super::super::run_cmd(
-            system.join("schtasks.exe"),
-            &["/Query", "/TN", &name, "/XML"],
-        )
-        .await
+        let Some(out) =
+            super::super::run_cmd(system.join("schtasks.exe"), &["/Query", "/TN", &name, "/XML"])
+                .await
         else {
             return unknown();
         };
@@ -226,10 +203,8 @@ mod imp {
     }
 
     pub(crate) fn gui_binary(candidates: &[PathBuf]) -> Check {
-        let found: Vec<(String, Trust)> = candidates
-            .iter()
-            .map(|c| (c.display().to_string(), trust(c)))
-            .collect();
+        let found: Vec<(String, Trust)> =
+            candidates.iter().map(|c| (c.display().to_string(), trust(c))).collect();
         gui_trust_check(&found)
     }
 }
@@ -254,10 +229,7 @@ mod tests {
         assert_eq!(same.status, Status::Ok);
         assert_eq!(gui_version_check(ok(), None, "0.3.3").status, Status::Ok);
         let old = gui_version_check(ok(), Some("0.3.2"), "0.3.3");
-        assert_eq!(
-            (old.status, old.id.as_str()),
-            (Status::Warn, "bin.sesa-gui")
-        );
+        assert_eq!((old.status, old.id.as_str()), (Status::Warn, "bin.sesa-gui"));
         assert!(old.title.contains("0.3.2"));
     }
 
@@ -271,10 +243,7 @@ mod tests {
     fn the_task_is_parsed() {
         let t = parse_task_xml(XML);
         assert!(t.enabled);
-        assert_eq!(
-            t.command.as_deref(),
-            Some(r"C:\Program Files\A & B\sesad.exe")
-        );
+        assert_eq!(t.command.as_deref(), Some(r"C:\Program Files\A & B\sesad.exe"));
         let wide: String = XML.chars().flat_map(|c| [c, '\0']).collect();
         assert_eq!(parse_task_xml(&wide), t);
         for block in ["<Settings>", "<LogonTrigger>"] {
@@ -295,10 +264,7 @@ mod tests {
         let missing = task_check(None, Some(own), false);
         assert_eq!(missing.status, Status::Warn);
         assert!(missing.fix.unwrap().contains("--install-autostart"));
-        let off = Task {
-            enabled: false,
-            ..t
-        };
+        let off = Task { enabled: false, ..t };
         assert_eq!(task_check(Some(&off), Some(own), true).status, Status::Warn);
     }
 
@@ -306,10 +272,7 @@ mod tests {
     fn gui_trust() {
         let f = |t| vec![("gui".to_owned(), t)];
         assert_eq!(gui_trust_check(&f(Trust::Installed)).status, Status::Ok);
-        assert_eq!(
-            gui_trust_check(&f(Trust::UserWritable)).status,
-            Status::Info
-        );
+        assert_eq!(gui_trust_check(&f(Trust::UserWritable)).status, Status::Info);
         assert_eq!(gui_trust_check(&f(Trust::Refused)).status, Status::Warn);
         assert_eq!(gui_trust_check(&f(Trust::Missing)).status, Status::Warn);
         assert_eq!(gui_trust_check(&[]).status, Status::Warn);

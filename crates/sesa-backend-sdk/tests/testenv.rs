@@ -38,10 +38,7 @@ impl Env {
             .collect())
     }
     fn get(&self, k: &str) -> String {
-        self.0
-            .get(k)
-            .cloned()
-            .unwrap_or_else(|| panic!("{k} missing in env file"))
+        self.0.get(k).cloned().unwrap_or_else(|| panic!("{k} missing in env file"))
     }
 }
 
@@ -80,12 +77,7 @@ fn sdkb_file(
     acct: &AccountConfig,
     dir: &Path,
 ) -> sesa_backend::Result<SdkBackend> {
-    SdkBackend::with_store(
-        inst,
-        acct,
-        dir,
-        std::sync::Arc::new(sesa_backend_sdk::device::NoStore),
-    )
+    SdkBackend::with_store(inst, acct, dir, std::sync::Arc::new(sesa_backend_sdk::device::NoStore))
 }
 
 fn alice_url() -> String {
@@ -93,11 +85,7 @@ fn alice_url() -> String {
 }
 
 fn instance(url: &str, sso: bool) -> InstanceConfig {
-    InstanceConfig {
-        id: "test".into(),
-        url: url.into(),
-        sso,
-    }
+    InstanceConfig { id: "test".into(), url: url.into(), sso }
 }
 
 fn account(id: &str, email: &str, auth: AuthMethod) -> AccountConfig {
@@ -143,13 +131,11 @@ impl LoginInteractor for Ui {
         _: &AccountId,
         allowed: &[UnlockMethod],
     ) -> Result<UnlockMethod> {
-        Ok(
-            if self.use_device && allowed.contains(&UnlockMethod::Device) {
-                UnlockMethod::Device
-            } else {
-                allowed[0]
-            },
-        )
+        Ok(if self.use_device && allowed.contains(&UnlockMethod::Device) {
+            UnlockMethod::Device
+        } else {
+            allowed[0]
+        })
     }
     async fn device_login_started(&self, _: &AccountId, fp: &str) -> Result<()> {
         self.shown.lock().unwrap().push(fp.to_owned());
@@ -178,14 +164,9 @@ impl LoginInteractor for Ui {
     }
     async fn totp_code(&self, _: &AccountId) -> Result<String> {
         self.totp_prompts.fetch_add(1, Ordering::SeqCst);
-        let secret = self
-            .totp_secret
-            .clone()
-            .ok_or(BackendError::TwoFactorRequired)?;
+        let secret = self.totp_secret.clone().ok_or(BackendError::TwoFactorRequired)?;
         loop {
-            let code = bitwarden_vault::generate_totp(secret.clone(), None)
-                .unwrap()
-                .code;
+            let code = bitwarden_vault::generate_totp(secret.clone(), None).unwrap().code;
             // Vaultwarden rejects a code of an already used 30 s step: like a user, wait for the next one.
             if self.last_totp.lock().unwrap().as_deref() != Some(&code) {
                 *self.last_totp.lock().unwrap() = Some(code.clone());
@@ -195,10 +176,7 @@ impl LoginInteractor for Ui {
         }
     }
     async fn open_browser(&self, url: &str) -> Result<()> {
-        let pw = self
-            .keycloak_password
-            .clone()
-            .ok_or(BackendError::Unsupported)?;
+        let pw = self.keycloak_password.clone().ok_or(BackendError::Unsupported)?;
         let url = url.to_owned();
         tokio::spawn(async move {
             if let Err(e) = drive_keycloak(&url, "alice@sesa.test", &pw).await {
@@ -229,11 +207,7 @@ async fn drive_keycloak(
         let r = h.get(&next).send().await.map_err(|e| e.to_string())?;
         if r.status().is_redirection() {
             let loc = r.headers()["location"].to_str().unwrap().to_owned();
-            let loc = url::Url::parse(&next)
-                .unwrap()
-                .join(&loc)
-                .unwrap()
-                .to_string();
+            let loc = url::Url::parse(&next).unwrap().join(&loc).unwrap().to_string();
             if loc.starts_with("http://localhost:80") {
                 h.get(&loc).send().await.map_err(|e| e.to_string())?; // loopback listener of the backend
                 return Ok(());
@@ -245,29 +219,16 @@ async fn drive_keycloak(
         if posted || !html.contains("kc-form-login") {
             return Err(format!("unexpected page at {next}"));
         }
-        let action = re
-            .captures(&html)
-            .or_else(|| re2.captures(&html))
-            .ok_or("form action")?[1]
+        let action = re.captures(&html).or_else(|| re2.captures(&html)).ok_or("form action")?[1]
             .replace("&amp;", "&");
         let r = h
             .post(&action)
-            .form(&[
-                ("username", user),
-                ("password", password),
-                ("credentialId", ""),
-            ])
+            .form(&[("username", user), ("password", password), ("credentialId", "")])
             .send()
             .await
             .map_err(|e| e.to_string())?;
         posted = true;
-        next = r
-            .headers()
-            .get("location")
-            .ok_or("login rejected")?
-            .to_str()
-            .unwrap()
-            .to_owned();
+        next = r.headers().get("location").ok_or("login rejected")?.to_str().unwrap().to_owned();
     }
     Err("too many redirects".into())
 }
@@ -288,13 +249,7 @@ async fn find(b: &SdkBackend, acct: &str, name: &str) -> ItemSummary {
 }
 
 async fn read(b: &SdkBackend, id: Uuid, s: FieldSelector) -> String {
-    b.read_fields(id, &[s])
-        .await
-        .unwrap()
-        .remove(0)
-        .1
-        .expose_secret()
-        .to_owned()
+    b.read_fields(id, &[s]).await.unwrap().remove(0).1.expose_secret().to_owned()
 }
 
 async fn expect_event(rx: &mut tokio::sync::broadcast::Receiver<BackendEvent>, want: BackendEvent) {
@@ -321,10 +276,7 @@ async fn api_key_is_unsupported() {
     )
     .unwrap();
     let ui = Ui::default();
-    assert!(matches!(
-        b.login_and_unlock(&ui).await,
-        Err(BackendError::Unsupported)
-    ));
+    assert!(matches!(b.login_and_unlock(&ui).await, Err(BackendError::Unsupported)));
     assert_eq!(b.status().await, BackendStatus::LoggedOut);
 }
 
@@ -336,16 +288,10 @@ async fn alice_password_read_write_watch() {
     let d = tempfile::tempdir().unwrap();
     let inst = instance(&alice_url(), true);
     let acct = account("alice", "alice@sesa.test", AuthMethod::Password);
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
 
     // wrong master password: Auth, nothing unlocked
-    let bad = Ui {
-        password: "definitely-wrong".into(),
-        ..Default::default()
-    };
+    let bad = Ui { password: "definitely-wrong".into(), ..Default::default() };
     let a = sdkb(&inst, &acct, d.path()).unwrap();
     assert_eq!(a.status().await, BackendStatus::LoggedOut);
     // (one login only: use the correct password first, wrong password afterwards via the refresh token)
@@ -359,45 +305,30 @@ async fn alice_password_read_write_watch() {
     assert!(!format!("{items:?}").contains("agent_testagent"));
     let db = find(&a, "alice", "DB prod (test)").await;
     assert!(db.writable);
-    let ci = a
-        .resolve(&name_ref("alice", VaultScope::Personal, "db PROD (test)"))
-        .await
-        .unwrap();
+    let ci = a.resolve(&name_ref("alice", VaultScope::Personal, "db PROD (test)")).await.unwrap();
     assert_eq!(ci.id, db.id, "case-insensitive fallback");
     assert!(matches!(
-        a.resolve(&name_ref("alice", VaultScope::Personal, "nope"))
-            .await,
+        a.resolve(&name_ref("alice", VaultScope::Personal, "nope")).await,
         Err(BackendError::NotFound)
     ));
     assert!(!read(&a, db.id, FieldSelector::Username).await.is_empty());
     let totp = read(&a, db.id, FieldSelector::Totp).await;
-    assert!(
-        totp.len() >= 6 && totp.chars().all(|c| c.is_ascii_digit()),
-        "totp shape"
-    );
+    assert!(totp.len() >= 6 && totp.chars().all(|c| c.is_ascii_digit()), "totp shape");
     assert!(!read(&a, db.id, FieldSelector::Uri(0)).await.is_empty());
     let all = a.read_fields(db.id, &[FieldSelector::All]).await.unwrap();
-    assert!(
-        all.iter()
-            .any(|(s, _)| *s == FieldSelector::Custom("api_secret".into()))
-    );
+    assert!(all.iter().any(|(s, _)| *s == FieldSelector::Custom("api_secret".into())));
     assert!(all.iter().all(|(s, _)| !s.touches_agent_field()));
     assert!(matches!(
-        a.read_fields(db.id, &[FieldSelector::Custom("agent_x".into())])
-            .await,
+        a.read_fields(db.id, &[FieldSelector::Custom("agent_x".into())]).await,
         Err(BackendError::Forbidden)
     ));
     assert!(matches!(
-        a.read_fields(db.id, &[FieldSelector::Custom("missing_field".into())])
-            .await,
+        a.read_fields(db.id, &[FieldSelector::Custom("missing_field".into())]).await,
         Err(BackendError::FieldUnavailable { .. })
     ));
 
     // org item (by org name scope)
-    let org_item = items
-        .iter()
-        .find(|i| i.name == "Org-Login (test)")
-        .expect("org item");
+    let org_item = items.iter().find(|i| i.name == "Org-Login (test)").expect("org item");
     let VaultScope::Org { org, collection } = &org_item.scope else {
         panic!("scope {:?}", org_item.scope)
     };
@@ -406,31 +337,21 @@ async fn alice_password_read_write_watch() {
     let r = a
         .resolve(&name_ref(
             "alice",
-            VaultScope::Org {
-                org: org.clone(),
-                collection: collection.clone(),
-            },
+            VaultScope::Org { org: org.clone(), collection: collection.clone() },
             "Org-Login (test)",
         ))
         .await
         .unwrap();
     assert_eq!(r.id, org_item.id);
     assert!(!read(&a, r.id, FieldSelector::Password).await.is_empty());
-    assert!(
-        a.resolve(&name_ref("alice", VaultScope::Personal, "Org-Login (test)"))
-            .await
-            .is_err()
-    );
+    assert!(a.resolve(&name_ref("alice", VaultScope::Personal, "Org-Login (test)")).await.is_err());
 
     // writes: forbidden names, upsert, remove, password history untouched
     assert!(matches!(
         a.upsert_text_field(db.id, "region", "x").await,
         Err(BackendError::Forbidden)
     ));
-    assert!(matches!(
-        a.remove_field(db.id, "api_secret").await,
-        Err(BackendError::Forbidden)
-    ));
+    assert!(matches!(a.remove_field(db.id, "api_secret").await, Err(BackendError::Forbidden)));
     for (n, _) in a.agent_fields(db.id).await.unwrap() {
         if n.starts_with("agent_it_") {
             a.remove_field(db.id, &n).await.unwrap(); // leftovers of aborted runs
@@ -441,13 +362,7 @@ async fn alice_password_read_write_watch() {
     a.upsert_text_field(db.id, &f1, "grant: one").await.unwrap();
     a.upsert_text_field(db.id, &f1, "grant: two").await.unwrap();
     assert_eq!(
-        a.agent_fields(db.id)
-            .await
-            .unwrap()
-            .iter()
-            .find(|(n, _)| *n == f1)
-            .unwrap()
-            .1,
+        a.agent_fields(db.id).await.unwrap().iter().find(|(n, _)| *n == f1).unwrap().1,
         "grant: two"
     );
     assert_eq!(
@@ -455,16 +370,9 @@ async fn alice_password_read_write_watch() {
         hist0,
         "password history must not change"
     );
-    assert!(
-        a.list_items()
-            .await
-            .unwrap()
-            .iter()
-            .all(|i| i.fields.iter().all(|f| f.label != f1))
-    );
+    assert!(a.list_items().await.unwrap().iter().all(|i| i.fields.iter().all(|f| f.label != f1)));
     assert!(matches!(
-        a.read_fields(db.id, &[FieldSelector::Custom(f1.clone())])
-            .await,
+        a.read_fields(db.id, &[FieldSelector::Custom(f1.clone())]).await,
         Err(BackendError::Forbidden)
     ));
 
@@ -476,13 +384,7 @@ async fn alice_password_read_write_watch() {
     while rx.try_recv().is_ok() {}
     b.upsert_text_field(db.id, &f2, "from b").await.unwrap();
     expect_event(&mut rx, BackendEvent::ItemChanged(db.id)).await;
-    assert!(
-        a.agent_fields(db.id)
-            .await
-            .unwrap()
-            .iter()
-            .any(|(n, v)| *n == f2 && v == "from b")
-    );
+    assert!(a.agent_fields(db.id).await.unwrap().iter().any(|(n, v)| *n == f2 && v == "from b"));
 
     // stale cache: without watcher a's cached copy is outdated, the write must still keep b's field
     // (Vaultwarden itself only detects staleness beyond ~1 s, hence a fresh copy is fetched before every write)
@@ -497,16 +399,9 @@ async fn alice_password_read_write_watch() {
     eprintln!("revisions: a cached {r2}, after b write {r3}");
     let f4 = format!("agent_it_{}", Uuid::new_v4().simple());
     tokio::time::sleep(Duration::from_millis(2500)).await;
-    a.upsert_text_field(db.id, &f4, "from a after conflict")
-        .await
-        .unwrap();
-    let names: Vec<String> = a
-        .agent_fields(db.id)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|x| x.0)
-        .collect();
+    a.upsert_text_field(db.id, &f4, "from a after conflict").await.unwrap();
+    let names: Vec<String> =
+        a.agent_fields(db.id).await.unwrap().into_iter().map(|x| x.0).collect();
     for f in [&f1, &f2, &f3, &f4] {
         assert!(
             names.contains(f),
@@ -517,38 +412,20 @@ async fn alice_password_read_write_watch() {
     for f in [&f1, &f2, &f3, &f4] {
         a.remove_field(db.id, f).await.unwrap();
     }
-    assert!(matches!(
-        a.remove_field(db.id, &f1).await,
-        Err(BackendError::NotFound)
-    ));
-    let left: Vec<String> = a
-        .agent_fields(db.id)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|x| x.0)
-        .collect();
-    assert!(
-        left.iter().all(|n| !n.starts_with("agent_it_")),
-        "test fields left behind: {left:?}"
-    );
+    assert!(matches!(a.remove_field(db.id, &f1).await, Err(BackendError::NotFound)));
+    let left: Vec<String> = a.agent_fields(db.id).await.unwrap().into_iter().map(|x| x.0).collect();
+    assert!(left.iter().all(|n| !n.starts_with("agent_it_")), "test fields left behind: {left:?}");
     b.lock().await.unwrap();
 
     // lock clears everything; wrong master password after lock (refresh token path) -> Auth
     a.lock().await.unwrap();
     assert_eq!(a.status().await, BackendStatus::Locked);
-    assert!(matches!(
-        a.list_items().await,
-        Err(BackendError::NotUnlocked)
-    ));
+    assert!(matches!(a.list_items().await, Err(BackendError::NotUnlocked)));
     assert!(matches!(
         a.read_fields(db.id, &[FieldSelector::Password]).await,
         Err(BackendError::NotUnlocked)
     ));
-    assert!(matches!(
-        a.login_and_unlock(&bad).await,
-        Err(BackendError::Auth(_))
-    ));
+    assert!(matches!(a.login_and_unlock(&bad).await, Err(BackendError::Auth(_))));
     assert_eq!(a.status().await, BackendStatus::Locked);
     a.login_and_unlock(&ui).await.unwrap();
     assert!(!a.list_items().await.unwrap().is_empty());
@@ -564,10 +441,7 @@ fn check_private(p: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(p).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(std::fs::metadata(p).unwrap().permissions().mode() & 0o777, 0o600);
     }
     // Windows: an owner-only DACL.
     #[cfg(windows)]
@@ -580,17 +454,9 @@ fn check_private(p: &Path) {
 async fn bob_totp_and_remember_token() {
     let env = Env::load();
     let d = tempfile::tempdir().unwrap();
-    let url = env
-        .0
-        .get("VW2_URL")
-        .cloned()
-        .unwrap_or_else(|| "http://localhost:18082".into());
+    let url = env.0.get("VW2_URL").cloned().unwrap_or_else(|| "http://localhost:18082".into());
     let inst = instance(&url, false);
-    let email = env
-        .0
-        .get("VW_BOB_EMAIL")
-        .cloned()
-        .unwrap_or_else(|| "bob@sesa.test".into());
+    let email = env.0.get("VW_BOB_EMAIL").cloned().unwrap_or_else(|| "bob@sesa.test".into());
     let acct = account("bob", &email, AuthMethod::Password);
     let pw = env.get("VW_BOB_MASTER_PASSWORD");
     let ui = Ui {
@@ -605,11 +471,7 @@ async fn bob_totp_and_remember_token() {
     let svc = find(&b1, "bob", "Service API (test)").await;
     assert!(!read(&b1, svc.id, FieldSelector::Password).await.is_empty());
     let dev = d.path().join("devices/bob.json");
-    assert!(
-        std::fs::read_to_string(&dev)
-            .unwrap()
-            .contains("remember_token")
-    );
+    assert!(std::fs::read_to_string(&dev).unwrap().contains("remember_token"));
     check_private(&dev);
     // lock + unlock reuses the refresh token: no new login, no TOTP
     b1.lock().await.unwrap();
@@ -619,19 +481,11 @@ async fn bob_totp_and_remember_token() {
     drop(b1);
 
     // new process-like instance: remember token (provider 5) instead of a prompt
-    let ui2 = Ui {
-        password: pw.clone(),
-        totp_secret: None,
-        ..Default::default()
-    };
+    let ui2 = Ui { password: pw.clone(), totp_secret: None, ..Default::default() };
     let b2 = sdkb_file(&inst, &acct, d.path()).unwrap();
     assert_eq!(b2.device_id().await, dev_id, "device id is stable");
     b2.login_and_unlock(&ui2).await.unwrap();
-    assert_eq!(
-        ui2.totp_prompts.load(Ordering::SeqCst),
-        0,
-        "remember token must skip TOTP"
-    );
+    assert_eq!(ui2.totp_prompts.load(Ordering::SeqCst), 0, "remember token must skip TOTP");
     drop(b2);
 
     // a sign-in with the remember token gets no new one; the stored one must stay valid
@@ -645,20 +499,13 @@ async fn bob_totp_and_remember_token() {
     let mut v: serde_json::Value = serde_json::from_str(&txt).unwrap();
     v["remember_token"] = "garbage".into();
     std::fs::write(&dev, v.to_string()).unwrap();
-    let ui3 = Ui {
-        password: pw,
-        totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")),
-        ..Default::default()
-    };
+    let ui3 =
+        Ui { password: pw, totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")), ..Default::default() };
     let b3 = sdkb_file(&inst, &acct, d.path()).unwrap();
     b3.login_and_unlock(&ui3).await.unwrap();
     // (a second prompt happens if the first code was already used in this 30 s step: replay protection)
     assert!(ui3.totp_prompts.load(Ordering::SeqCst) >= 1);
-    assert!(
-        std::fs::read_to_string(&dev)
-            .unwrap()
-            .contains("remember_token")
-    );
+    assert!(std::fs::read_to_string(&dev).unwrap().contains("remember_token"));
     b3.lock().await.unwrap();
     drop(b3);
 
@@ -674,11 +521,7 @@ async fn bob_totp_and_remember_token() {
     let b4 = sdkb_file(&inst, &opted_out, d.path()).unwrap();
     b4.login_and_unlock(&ui4).await.unwrap();
     assert!(ui4.totp_prompts.load(Ordering::SeqCst) >= 1);
-    assert!(
-        !std::fs::read_to_string(&dev)
-            .unwrap()
-            .contains("remember_token")
-    );
+    assert!(!std::fs::read_to_string(&dev).unwrap().contains("remember_token"));
 }
 
 /// Alice via SSO (headless Keycloak), then unlock with the master password.
@@ -715,15 +558,10 @@ async fn alice_sso_login() {
 async fn probe_grant_mirror() {
     let env = Env::load();
     let get = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
-    let (item, agent, want) = (
-        get("SESA_PROBE_ITEM"),
-        get("SESA_PROBE_AGENT"),
-        get("SESA_PROBE_STATUS"),
-    );
-    let timeout: u64 = std::env::var("SESA_PROBE_TIMEOUT")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(30);
+    let (item, agent, want) =
+        (get("SESA_PROBE_ITEM"), get("SESA_PROBE_AGENT"), get("SESA_PROBE_STATUS"));
+    let timeout: u64 =
+        std::env::var("SESA_PROBE_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(30);
     let d = tempfile::tempdir().unwrap();
     let a = sdkb(
         &instance(&alice_url(), true),
@@ -731,10 +569,7 @@ async fn probe_grant_mirror() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     probe_login(&a, &ui).await;
     // With SESA_PROBE_AGENT_ID only this agent's fields match (ignores leftovers of earlier
     // runs): the value carries an `agent: <uuid>` line.
@@ -754,19 +589,12 @@ async fn probe_grant_mirror() {
             .find(|i| i.name == item)
             .unwrap_or_else(|| panic!("item {item} not found"))
             .id;
-        let hit = a
-            .agent_fields(id)
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|(n, v)| {
-                n.starts_with(&prefix)
-                    && v.starts_with("format: sesa/1\n")
-                    && agent_line
-                        .as_ref()
-                        .is_none_or(|l| v.lines().any(|x| x == l))
-                    && v.lines().any(|x| x == format!("status: {want}"))
-            });
+        let hit = a.agent_fields(id).await.unwrap().into_iter().find(|(n, v)| {
+            n.starts_with(&prefix)
+                && v.starts_with("format: sesa/1\n")
+                && agent_line.as_ref().is_none_or(|l| v.lines().any(|x| x == l))
+                && v.lines().any(|x| x == format!("status: {want}"))
+        });
         if let Some((n, _)) = hit {
             println!("PROBE-OK field {n} has status {want}");
             return;
@@ -798,19 +626,13 @@ async fn probe_secret_item() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     probe_login(&a, &ui).await;
     let items = a.list_items().await.unwrap();
     let metas = a.meta_items().await.unwrap();
     let secret = get("SESA_PROBE_SECRET");
     if mode == "gone" {
-        assert!(
-            items.iter().all(|i| i.name != item),
-            "item {item} still exists"
-        );
+        assert!(items.iter().all(|i| i.name != item), "item {item} still exists");
         assert!(
             metas
                 .iter()
@@ -820,19 +642,11 @@ async fn probe_secret_item() {
         println!("PROBE-OK gone");
         return;
     }
-    let it = items
-        .iter()
-        .find(|i| i.name == item)
-        .unwrap_or_else(|| panic!("item {item} not found"));
-    let m = metas
-        .iter()
-        .find(|m| m.id == it.id)
-        .expect("item has no sesa fields");
+    let it =
+        items.iter().find(|i| i.name == item).unwrap_or_else(|| panic!("item {item} not found"));
+    let m = metas.iter().find(|m| m.id == it.id).expect("item has no sesa fields");
     assert!(m.inbox.is_none(), "sesa_inbox still present");
-    assert!(
-        m.secret_ids.as_deref().unwrap_or("").contains(&secret),
-        "secret line missing"
-    );
+    assert!(m.secret_ids.as_deref().unwrap_or("").contains(&secret), "secret line missing");
     match mode.as_str() {
         "org" => {
             let want = (get("SESA_PROBE_ORG"), get("SESA_PROBE_COLLECTION"));
@@ -868,10 +682,7 @@ async fn alice_placement_options_collections_writable() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     a.login_and_unlock(&ui).await.unwrap();
     let org = a
         .list_orgs()
@@ -905,24 +716,15 @@ async fn alice_card_identity_linked_uri_items() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     probe_login(&a, &ui).await;
     let sel = |s: &str| s.parse::<FieldSelector>().unwrap();
 
     // card
     let card = find(&a, "alice", "Visa (test)").await;
     assert_eq!(card.kind, sesa_backend::ItemKind::Card);
-    assert_eq!(
-        read(&a, card.id, sel("card.number")).await,
-        "4111111111111111"
-    );
-    assert_eq!(
-        read(&a, card.id, sel("card.cardholder")).await,
-        "Alice Tester"
-    );
+    assert_eq!(read(&a, card.id, sel("card.number")).await, "4111111111111111");
+    assert_eq!(read(&a, card.id, sel("card.cardholder")).await, "Alice Tester");
     assert_eq!(read(&a, card.id, sel("card.holder")).await, "Alice Tester");
     assert_eq!(read(&a, card.id, sel("card.brand")).await, "Visa");
     assert_eq!(read(&a, card.id, sel("card.exp_month")).await, "12");
@@ -943,10 +745,7 @@ async fn alice_card_identity_linked_uri_items() {
     assert_eq!(read(&a, id.id, sel("identity.middle_name")).await, "Q");
     assert_eq!(read(&a, id.id, sel("identity.last_name")).await, "Tester");
     assert_eq!(read(&a, id.id, sel("identity.title")).await, "Dr");
-    assert_eq!(
-        read(&a, id.id, sel("identity.email")).await,
-        "alice@sesa.test"
-    );
+    assert_eq!(read(&a, id.id, sel("identity.email")).await, "alice@sesa.test");
     assert_eq!(read(&a, id.id, sel("identity.ssn")).await, "000-00-0000");
     let ssn = id
         .fields
@@ -959,10 +758,7 @@ async fn alice_card_identity_linked_uri_items() {
     let login = find(&a, "alice", "uri-domain (test)").await;
     let pw = "uri-domain-pw-Dummy-1";
     assert_eq!(read(&a, login.id, FieldSelector::Password).await, pw);
-    assert_eq!(
-        read(&a, login.id, FieldSelector::Custom("login password".into())).await,
-        pw
-    );
+    assert_eq!(read(&a, login.id, FieldSelector::Custom("login password".into())).await, pw);
     assert_eq!(
         read(&a, login.id, FieldSelector::Custom("login user".into())).await,
         "uri-domain-user"
@@ -980,13 +776,9 @@ async fn alice_card_identity_linked_uri_items() {
         .find(|f| f.selector == FieldSelector::Custom("login user".into()))
         .expect("linked user descriptor");
     assert_eq!(lu.linked_to.as_deref(), Some("username"));
-    let all = a
-        .read_fields(login.id, &[FieldSelector::All])
-        .await
-        .unwrap();
+    let all = a.read_fields(login.id, &[FieldSelector::All]).await.unwrap();
     assert!(
-        all.iter()
-            .all(|(s, _)| !matches!(s, FieldSelector::Custom(n) if n.starts_with("login "))),
+        all.iter().all(|(s, _)| !matches!(s, FieldSelector::Custom(n) if n.starts_with("login "))),
         "linked fields are not part of `*`"
     );
 
@@ -1006,31 +798,11 @@ async fn alice_card_identity_linked_uri_items() {
         assert_eq!(uris(name), vec![(uri.to_owned(), mt)], "{name}");
     };
     one("uri-domain (test)", "https://app.netbox-uri.test", None);
-    one(
-        "uri-host (test)",
-        "https://host.hostonly-uri.test:8443",
-        Some(UriMatch::Host),
-    );
-    one(
-        "uri-never (test)",
-        "https://app.never-uri.test",
-        Some(UriMatch::Never),
-    );
-    one(
-        "uri-exact (test)",
-        "https://exact-uri.test/login",
-        Some(UriMatch::Exact),
-    );
-    one(
-        "uri-regex (test)",
-        "^https://[a-z]+\\.regex-uri\\.test/",
-        Some(UriMatch::Regex),
-    );
-    one(
-        "uri-starts (test)",
-        "https://starts-uri.test/admin",
-        Some(UriMatch::StartsWith),
-    );
+    one("uri-host (test)", "https://host.hostonly-uri.test:8443", Some(UriMatch::Host));
+    one("uri-never (test)", "https://app.never-uri.test", Some(UriMatch::Never));
+    one("uri-exact (test)", "https://exact-uri.test/login", Some(UriMatch::Exact));
+    one("uri-regex (test)", "^https://[a-z]+\\.regex-uri\\.test/", Some(UriMatch::Regex));
+    one("uri-starts (test)", "https://starts-uri.test/admin", Some(UriMatch::StartsWith));
     one("uri-multi-a (test)", "https://multi-uri.test/a", None);
     one("uri-multi-b (test)", "https://www.multi-uri.test/b", None);
 }
@@ -1054,10 +826,7 @@ async fn alice_creates_folder_and_collection() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     a.login_and_unlock(&ui).await.unwrap();
     let suffix = Uuid::new_v4().simple().to_string()[..8].to_owned();
 
@@ -1078,26 +847,14 @@ async fn alice_creates_folder_and_collection() {
     assert!(org.create_collections_reason.is_none());
     let cname = format!("sesa-it-{suffix}/Switches");
     let c = a.create_collection(org.id, &cname).await.unwrap();
-    assert_eq!(
-        (c.name.as_str(), c.org_id, c.writable),
-        (cname.as_str(), org.id, true)
-    );
+    assert_eq!((c.name.as_str(), c.org_id, c.writable), (cname.as_str(), org.id, true));
     // an unknown org is refused
-    assert!(matches!(
-        a.create_collection(Uuid::new_v4(), "x").await,
-        Err(BackendError::NotFound)
-    ));
+    assert!(matches!(a.create_collection(Uuid::new_v4(), "x").await, Err(BackendError::NotFound)));
     assert!(a.create_collection(org.id, "a//b").await.is_err());
 
     // both survive a full sync with decrypted names
     a.sync().await.unwrap();
-    assert!(
-        a.list_folders()
-            .await
-            .unwrap()
-            .iter()
-            .any(|x| x.id == f.id && x.name == fname)
-    );
+    assert!(a.list_folders().await.unwrap().iter().any(|x| x.id == f.id && x.name == fname));
     let col = a
         .list_collections()
         .await
@@ -1106,10 +863,7 @@ async fn alice_creates_folder_and_collection() {
         .find(|x| x.id == c.id)
         .expect("collection after sync");
     assert_eq!(col.name, cname);
-    assert!(
-        col.writable,
-        "creator can write to the new collection: {col:?}"
-    );
+    assert!(col.writable, "creator can write to the new collection: {col:?}");
 
     // the creator can place an item into it right away
     let name = format!("sesa-it-{suffix}");
@@ -1128,58 +882,29 @@ async fn alice_creates_folder_and_collection() {
         })
         .await
         .unwrap();
-    a.move_item(
-        id,
-        MoveItem {
-            org: Some(org.id),
-            collections: vec![c.id],
-            folder: Some(None),
-        },
-    )
-    .await
-    .unwrap();
-    let it = a
-        .list_item_meta()
+    a.move_item(id, MoveItem { org: Some(org.id), collections: vec![c.id], folder: Some(None) })
         .await
-        .unwrap()
-        .into_iter()
-        .find(|m| m.id == id)
         .unwrap();
+    let it = a.list_item_meta().await.unwrap().into_iter().find(|m| m.id == id).unwrap();
     assert_eq!((it.org, it.collections), (Some(org.id), vec![c.id]));
 
     // item policy field round trip on the real server
-    a.set_meta_field(id, "sesa_policy", Some("format: sesa/1\nconfirm: always"))
-        .await
-        .unwrap();
+    a.set_meta_field(id, "sesa_policy", Some("format: sesa/1\nconfirm: always")).await.unwrap();
     assert_eq!(
         a.item_policy(id).await.unwrap().as_deref(),
         Some("format: sesa/1\nconfirm: always")
     );
     // hidden from agents: not a field, not readable
-    let sum = a
-        .list_items()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|i| i.id == id)
-        .unwrap();
-    assert!(
-        sum.fields
-            .iter()
-            .all(|f| !f.selector.to_string().contains("sesa_policy"))
-    );
+    let sum = a.list_items().await.unwrap().into_iter().find(|i| i.id == id).unwrap();
+    assert!(sum.fields.iter().all(|f| !f.selector.to_string().contains("sesa_policy")));
     a.set_meta_field(id, "sesa_policy", None).await.unwrap();
     assert_eq!(a.item_policy(id).await.unwrap(), None);
 
     // cleanup
     a.delete_item_permanent(id).await.unwrap();
-    assert!(
-        (200..300).contains(
-            &a.__api_delete(&format!("/organizations/{}/collections/{}", org.id, c.id))
-                .await
-                .unwrap()
-        )
-    );
+    assert!((200..300).contains(
+        &a.__api_delete(&format!("/organizations/{}/collections/{}", org.id, c.id)).await.unwrap()
+    ));
     assert!((200..300).contains(&a.__api_delete(&format!("/folders/{}", f.id)).await.unwrap()));
 }
 
@@ -1203,10 +928,7 @@ async fn alice_agent_secrets_create_place_delete() {
         d.path(),
     )
     .unwrap();
-    let ui = Ui {
-        password: env.get("VW_ALICE_MASTER_PASSWORD"),
-        ..Default::default()
-    };
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
     a.login_and_unlock(&ui).await.unwrap();
     let mut rx = a.subscribe();
     // leftovers of aborted runs
@@ -1223,13 +945,7 @@ async fn alice_agent_secrets_create_place_delete() {
         Some(f) => f.clone(),
         None => a.create_folder("sesa inbox").await.unwrap(),
     };
-    assert!(
-        a.list_folders()
-            .await
-            .unwrap()
-            .iter()
-            .any(|f| f.id == inbox.id)
-    );
+    assert!(a.list_folders().await.unwrap().iter().any(|f| f.id == inbox.id));
 
     // generate + create a NEW login in the inbox folder
     let pw = sesa_backend_sdk::generate(&GenSpec::default()).unwrap();
@@ -1264,27 +980,17 @@ async fn alice_agent_secrets_create_place_delete() {
         .unwrap();
     expect_event(&mut rx, BackendEvent::ItemChanged(id)).await;
     assert_eq!(read(&a, id, FieldSelector::Password).await, pw_s);
-    let sum = a
-        .resolve(&name_ref("alice", VaultScope::Personal, &name))
-        .await
-        .unwrap();
+    let sum = a.resolve(&name_ref("alice", VaultScope::Personal, &name)).await.unwrap();
     assert_eq!(sum.id, id);
     assert!(!format!("{sum:?}").contains("sesa_secret_id"));
     // meta fields never leave the backend
     let all = a.read_fields(id, &[FieldSelector::All]).await.unwrap();
     assert!(all.iter().all(|(s, _)| !s.to_string().contains("sesa_")));
-    assert!(
-        a.read_fields(id, &[FieldSelector::Custom(SECRET_ID_FIELD.into())])
-            .await
-            .is_err()
-    );
+    assert!(a.read_fields(id, &[FieldSelector::Custom(SECRET_ID_FIELD.into())]).await.is_err());
     let metas = a.meta_items().await.unwrap();
     let m = metas.iter().find(|m| m.id == id).expect("meta item");
     assert_eq!(m.folder, Some(inbox.id));
-    assert_eq!(
-        m.secret_ids.as_deref(),
-        Some(format!("{sid}: password").as_str())
-    );
+    assert_eq!(m.secret_ids.as_deref(), Some(format!("{sid}: password").as_str()));
     assert_eq!(m.inbox.as_deref(), Some("kind: new"));
     let prop = a.read_proposal(id).await.unwrap();
     assert_eq!(prop.name, name);
@@ -1301,13 +1007,8 @@ async fn alice_agent_secrets_create_place_delete() {
         .into_iter()
         .find(|o| o.name == "sesa-test-org")
         .expect("seeded org");
-    let cols: Vec<_> = a
-        .list_collections()
-        .await
-        .unwrap()
-        .into_iter()
-        .filter(|c| c.org_id == org.id)
-        .collect();
+    let cols: Vec<_> =
+        a.list_collections().await.unwrap().into_iter().filter(|c| c.org_id == org.id).collect();
     let cid = |n: &str| {
         cols.iter()
             .find(|c| c.name == n)
@@ -1321,75 +1022,40 @@ async fn alice_agent_secrets_create_place_delete() {
     assert!(cols.len() >= 2 && cols.iter().all(|c| c.writable && !c.name.is_empty()));
     a.move_item(
         id,
-        MoveItem {
-            org: Some(org.id),
-            collections: vec![agents.id, lab.id],
-            folder: Some(None),
-        },
+        MoveItem { org: Some(org.id), collections: vec![agents.id, lab.id], folder: Some(None) },
     )
     .await
     .unwrap();
     a.set_meta_field(id, INBOX_FIELD, None).await.unwrap();
     a.set_meta_field(id, INBOX_FIELD, None).await.unwrap(); // idempotent
     a.sync().await.unwrap(); // fresh state from the server
-    let m = a
-        .meta_items()
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|m| m.id == id)
-        .unwrap();
-    assert_eq!(
-        (m.org, m.folder, m.inbox.clone()),
-        (Some(org.id), None, None)
-    );
+    let m = a.meta_items().await.unwrap().into_iter().find(|m| m.id == id).unwrap();
+    assert_eq!((m.org, m.folder, m.inbox.clone()), (Some(org.id), None, None));
     assert!(m.secret_ids.is_some());
     let sum = a
         .resolve(&ItemRef {
             instance: "test".into(),
             account: "alice".into(),
-            scope: VaultScope::Org {
-                org: "sesa-test-org".into(),
-                collection: Some("lab".into()),
-            },
+            scope: VaultScope::Org { org: "sesa-test-org".into(), collection: Some("lab".into()) },
             item: ItemKey::Id(id),
         })
         .await
         .unwrap();
     assert!(sum.writable);
-    assert_eq!(
-        read(&a, id, FieldSelector::Password).await,
-        pw_s,
-        "readable after re-encryption"
-    );
+    assert_eq!(read(&a, id, FieldSelector::Password).await, pw_s, "readable after re-encryption");
     assert_eq!(read(&a, id, FieldSelector::Username).await, "admin");
 
     // overwrite: password history grows, hidden custom field is created then overwritten
     let h0 = a.__password_history_len(id).await.unwrap();
-    a.write_secret_field(
-        id,
-        &FieldSelector::Password,
-        "new-dummy-pw-1".to_owned().into(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        read(&a, id, FieldSelector::Password).await,
-        "new-dummy-pw-1"
-    );
+    a.write_secret_field(id, &FieldSelector::Password, "new-dummy-pw-1".to_owned().into())
+        .await
+        .unwrap();
+    assert_eq!(read(&a, id, FieldSelector::Password).await, "new-dummy-pw-1");
     assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 1);
     let tok = FieldSelector::Custom("api_token".into());
-    a.write_secret_field(id, &tok, "tok-1".to_owned().into())
-        .await
-        .unwrap();
-    assert_eq!(
-        a.__password_history_len(id).await.unwrap(),
-        h0 + 1,
-        "creation: no history"
-    );
-    a.write_secret_field(id, &tok, "tok-2".to_owned().into())
-        .await
-        .unwrap();
+    a.write_secret_field(id, &tok, "tok-1".to_owned().into()).await.unwrap();
+    assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 1, "creation: no history");
+    a.write_secret_field(id, &tok, "tok-2".to_owned().into()).await.unwrap();
     assert_eq!(read(&a, id, tok.clone()).await, "tok-2");
     assert_eq!(a.__password_history_len(id).await.unwrap(), h0 + 2);
     // G1: several hidden fields in one update (revocation list chunks of 2500 characters),
@@ -1425,23 +1091,14 @@ async fn alice_agent_secrets_create_place_delete() {
     .await
     .unwrap();
     a.sync().await.unwrap();
-    assert_eq!(
-        read(&a, id, FieldSelector::Custom(names[0].into())).await,
-        chunk('d')
-    );
+    assert_eq!(read(&a, id, FieldSelector::Custom(names[0].into())).await, chunk('d'));
     for n in &names[1..] {
         assert!(
-            a.read_fields(id, &[FieldSelector::Custom((*n).into())])
-                .await
-                .is_err(),
+            a.read_fields(id, &[FieldSelector::Custom((*n).into())]).await.is_err(),
             "removed chunk {n} is gone"
         );
     }
-    assert_eq!(
-        read(&a, id, tok.clone()).await,
-        "tok-2",
-        "other fields kept"
-    );
+    assert_eq!(read(&a, id, tok.clone()).await, "tok-2", "other fields kept");
     // merge on the server's current copy: sees chunk 1, appends to it, adds chunk 2
     a.merge_secret_fields(
         id,
@@ -1449,10 +1106,7 @@ async fn alice_agent_secrets_create_place_delete() {
         Box::new(|cur: &std::collections::HashMap<String, String>| {
             let one = cur.get("sesa_it_chunk_1").cloned().unwrap_or_default();
             vec![
-                (
-                    "sesa_it_chunk_1".to_string(),
-                    Some(format!("{one}e").into()),
-                ),
+                ("sesa_it_chunk_1".to_string(), Some(format!("{one}e").into())),
                 ("sesa_it_chunk_2".to_string(), Some("f".to_string().into())),
             ]
         }),
@@ -1464,30 +1118,19 @@ async fn alice_agent_secrets_create_place_delete() {
         read(&a, id, FieldSelector::Custom(names[0].into())).await,
         format!("{}e", chunk('d'))
     );
-    assert_eq!(
-        read(&a, id, FieldSelector::Custom(names[1].into())).await,
-        "f"
-    );
+    assert_eq!(read(&a, id, FieldSelector::Custom(names[1].into())).await, "f");
     assert_eq!(read(&a, id, tok.clone()).await, "tok-2");
     for bad in ["agent_x", "sesa_secret_id"] {
         assert!(matches!(
-            a.write_secret_field(
-                id,
-                &FieldSelector::Custom(bad.into()),
-                "x".to_owned().into()
-            )
-            .await,
+            a.write_secret_field(id, &FieldSelector::Custom(bad.into()), "x".to_owned().into())
+                .await,
             Err(BackendError::Forbidden)
         ));
     }
     // totp seed, notes, rename + non-secret field
-    a.write_secret_field(
-        id,
-        &FieldSelector::Totp,
-        "JBSWY3DPEHPK3PXP".to_owned().into(),
-    )
-    .await
-    .unwrap();
+    a.write_secret_field(id, &FieldSelector::Totp, "JBSWY3DPEHPK3PXP".to_owned().into())
+        .await
+        .unwrap();
     assert_eq!(read(&a, id, FieldSelector::Totp).await.len(), 6);
     a.update_item(
         id,
@@ -1503,18 +1146,8 @@ async fn alice_agent_secrets_create_place_delete() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        a.read_proposal(id).await.unwrap().name,
-        format!("{name}-renamed")
-    );
-    assert!(
-        a.read_proposal(id)
-            .await
-            .unwrap()
-            .fields
-            .iter()
-            .any(|f| f.value == "dc2")
-    );
+    assert_eq!(a.read_proposal(id).await.unwrap().name, format!("{name}-renamed"));
+    assert!(a.read_proposal(id).await.unwrap().fields.iter().any(|f| f.value == "dc2"));
 
     // staged value of an existing-item target: secure note with hidden field, folder moves
     let note = a
@@ -1535,48 +1168,16 @@ async fn alice_agent_secrets_create_place_delete() {
         })
         .await
         .unwrap();
+    assert_eq!(read(&a, note, FieldSelector::Custom("value".into())).await, "staged-dummy");
+    a.move_item(note, MoveItem { org: None, collections: vec![], folder: Some(None) })
+        .await
+        .unwrap();
+    assert_eq!(a.meta_items().await.unwrap().iter().find(|m| m.id == note).unwrap().folder, None);
+    a.move_item(note, MoveItem { org: None, collections: vec![], folder: Some(Some(inbox.id)) })
+        .await
+        .unwrap();
     assert_eq!(
-        read(&a, note, FieldSelector::Custom("value".into())).await,
-        "staged-dummy"
-    );
-    a.move_item(
-        note,
-        MoveItem {
-            org: None,
-            collections: vec![],
-            folder: Some(None),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        a.meta_items()
-            .await
-            .unwrap()
-            .iter()
-            .find(|m| m.id == note)
-            .unwrap()
-            .folder,
-        None
-    );
-    a.move_item(
-        note,
-        MoveItem {
-            org: None,
-            collections: vec![],
-            folder: Some(Some(inbox.id)),
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        a.meta_items()
-            .await
-            .unwrap()
-            .iter()
-            .find(|m| m.id == note)
-            .unwrap()
-            .folder,
+        a.meta_items().await.unwrap().iter().find(|m| m.id == note).unwrap().folder,
         Some(inbox.id)
     );
 
@@ -1589,17 +1190,8 @@ async fn alice_agent_secrets_create_place_delete() {
         assert!(st == 400 || st == 404, "status {st}");
     }
     a.sync().await.unwrap();
-    assert!(
-        a.meta_items()
-            .await
-            .unwrap()
-            .iter()
-            .all(|m| m.id != id && m.id != note)
-    );
-    assert!(matches!(
-        a.delete_item_permanent(id).await,
-        Err(BackendError::NotFound)
-    ));
+    assert!(a.meta_items().await.unwrap().iter().all(|m| m.id != id && m.id != note));
+    assert!(matches!(a.delete_item_permanent(id).await, Err(BackendError::NotFound)));
     a.lock().await.unwrap();
 }
 
@@ -1609,10 +1201,7 @@ fn unlock_account(
     auth: AuthMethod,
     unlock: &[UnlockMethod],
 ) -> AccountConfig {
-    AccountConfig {
-        unlock: unlock.to_vec(),
-        ..account(id, email, auth)
-    }
+    AccountConfig { unlock: unlock.to_vec(), ..account(id, email, auth) }
 }
 
 /// Spike C: "login with device". Alice (SSO instance, SSO-linked): device B logs in normally and
@@ -1637,24 +1226,14 @@ async fn spike_c_device_login() {
         )
         .unwrap(),
     );
-    let ui_b = Ui {
-        password: pw.clone(),
-        ..Default::default()
-    };
+    let ui_b = Ui { password: pw.clone(), ..Default::default() };
     probe_login(&phone, &ui_b).await;
 
     // device A: register the device id with one normal login, then lock and drop all tokens
     let da = tempfile::tempdir().unwrap();
     let acct_a = unlock_account("alice-a", "alice@sesa.test", AuthMethod::Password, &both);
     let a0 = sdkb(&inst, &acct_a, da.path()).unwrap();
-    probe_login(
-        &a0,
-        &Ui {
-            password: pw.clone(),
-            ..Default::default()
-        },
-    )
-    .await;
+    probe_login(&a0, &Ui { password: pw.clone(), ..Default::default() }).await;
     let dev_id = a0.device_id().await;
     drop(a0);
 
@@ -1671,23 +1250,11 @@ async fn spike_c_device_login() {
     assert_eq!(a1.device_id().await, dev_id);
     a1.login_and_unlock(&ui_a).await.expect("device login");
     assert_eq!(a1.status().await, BackendStatus::Unlocked);
-    assert_eq!(
-        ui_a.password_prompts.load(Ordering::SeqCst),
-        0,
-        "no master password"
-    );
+    assert_eq!(ui_a.password_prompts.load(Ordering::SeqCst), 0, "no master password");
     let shown = ui_a.shown.lock().unwrap().clone();
     assert_eq!(shown.len(), 1);
-    assert_eq!(
-        answered.lock().unwrap().clone(),
-        shown,
-        "phone saw the same fingerprint"
-    );
-    assert_eq!(
-        shown[0].split('-').count(),
-        5,
-        "five-word fingerprint phrase"
-    );
+    assert_eq!(answered.lock().unwrap().clone(), shown, "phone saw the same fingerprint");
+    assert_eq!(shown[0].split('-').count(), 5, "five-word fingerprint phrase");
     let item = find(&a1, "alice-a", "DB prod (test)").await;
     assert!(!read(&a1, item.id, FieldSelector::Password).await.is_empty());
     assert!(!read(&a1, item.id, FieldSelector::Totp).await.is_empty());
@@ -1695,12 +1262,8 @@ async fn spike_c_device_login() {
     drop(a1);
 
     // SSO-configured account (same user, same device): the device login needs no browser
-    let acct_sso = unlock_account(
-        "alice-a",
-        "alice@sesa.test",
-        AuthMethod::Sso,
-        &[UnlockMethod::Device],
-    );
+    let acct_sso =
+        unlock_account("alice-a", "alice@sesa.test", AuthMethod::Sso, &[UnlockMethod::Device]);
     let ui_sso = Ui {
         password: "must-not-be-asked".into(),
         use_device: true,
@@ -1708,19 +1271,14 @@ async fn spike_c_device_login() {
         ..Default::default()
     };
     let a2 = sdkb(&inst, &acct_sso, da.path()).unwrap();
-    a2.login_and_unlock(&ui_sso)
-        .await
-        .expect("device login (SSO account)");
+    a2.login_and_unlock(&ui_sso).await.expect("device login (SSO account)");
     assert_eq!(ui_sso.password_prompts.load(Ordering::SeqCst), 0);
     assert!(!a2.list_items().await.unwrap().is_empty());
     drop(a2);
 
     // denied on the phone
-    let ui_deny = Ui {
-        use_device: true,
-        phone: Some((phone.clone(), false)),
-        ..Default::default()
-    };
+    let ui_deny =
+        Ui { use_device: true, phone: Some((phone.clone(), false)), ..Default::default() };
     let a3 = sdkb(&inst, &acct_a, da.path()).unwrap();
     let r = a3.login_and_unlock(&ui_deny).await;
     if matches!(r, Err(BackendError::RateLimited { .. })) {
@@ -1729,21 +1287,13 @@ async fn spike_c_device_login() {
         phone.lock().await.unwrap();
         return;
     }
-    assert!(
-        matches!(r, Err(BackendError::Auth(ref m)) if m.contains("denied")),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(BackendError::Auth(ref m)) if m.contains("denied")), "{r:?}");
     assert_eq!(a3.status().await, BackendStatus::LoggedOut);
 
     // unknown device id: the server refuses to create the request
     let du = tempfile::tempdir().unwrap();
     let au = sdkb(&inst, &acct_a, du.path()).unwrap();
-    let r = au
-        .login_and_unlock(&Ui {
-            use_device: true,
-            ..Default::default()
-        })
-        .await;
+    let r = au.login_and_unlock(&Ui { use_device: true, ..Default::default() }).await;
     eprintln!("unknown device: {r:?}");
     assert!(matches!(r, Err(BackendError::Auth(_))));
 
@@ -1773,10 +1323,7 @@ async fn spike_c_device_login() {
     }
     let t0 = std::time::Instant::now();
     let r = a3.login_and_unlock(&Impatient).await;
-    assert!(
-        matches!(r, Err(BackendError::Auth(ref m)) if m.contains("timed out")),
-        "{r:?}"
-    );
+    assert!(matches!(r, Err(BackendError::Auth(ref m)) if m.contains("timed out")), "{r:?}");
     assert!(t0.elapsed() < Duration::from_secs(15));
     phone.lock().await.unwrap();
 }
@@ -1786,34 +1333,19 @@ async fn spike_c_device_login() {
 #[ignore = "needs the test environment (spike C)"]
 async fn spike_c_bob_device_login_2fa() {
     let env = Env::load();
-    let url = env
-        .0
-        .get("VW2_URL")
-        .cloned()
-        .unwrap_or_else(|| "http://localhost:18082".into());
+    let url = env.0.get("VW2_URL").cloned().unwrap_or_else(|| "http://localhost:18082".into());
     let inst = instance(&url, false);
-    let email = env
-        .0
-        .get("VW_BOB_EMAIL")
-        .cloned()
-        .unwrap_or_else(|| "bob@sesa.test".into());
+    let email = env.0.get("VW_BOB_EMAIL").cloned().unwrap_or_else(|| "bob@sesa.test".into());
     let pw = env.get("VW_BOB_MASTER_PASSWORD");
     let totp = env.get("VW_BOB_TOTP_SECRET");
     let both = [UnlockMethod::Password, UnlockMethod::Device];
-    let mk_ui = || Ui {
-        password: pw.clone(),
-        totp_secret: Some(totp.clone()),
-        ..Default::default()
-    };
+    let mk_ui =
+        || Ui { password: pw.clone(), totp_secret: Some(totp.clone()), ..Default::default() };
 
     let db = tempfile::tempdir().unwrap();
     let phone = std::sync::Arc::new(
-        sdkb_file(
-            &inst,
-            &unlock_account("bob-b", &email, AuthMethod::Password, &both),
-            db.path(),
-        )
-        .unwrap(),
+        sdkb_file(&inst, &unlock_account("bob-b", &email, AuthMethod::Password, &both), db.path())
+            .unwrap(),
     );
     probe_login(&phone, &mk_ui()).await;
 
@@ -1906,14 +1438,8 @@ async fn probe_send_fetch() {
         ("client_id", "send".to_owned()),
         ("send_id", access_id.to_owned()),
     ];
-    if let Some(p) = std::env::var("SESA_PROBE_SEND_PW")
-        .ok()
-        .filter(|p| !p.is_empty())
-    {
-        form.push((
-            "password_hash_b64",
-            STANDARD.encode(probe_pbkdf2(p.as_bytes(), &key)),
-        ));
+    if let Some(p) = std::env::var("SESA_PROBE_SEND_PW").ok().filter(|p| !p.is_empty()) {
+        form.push(("password_hash_b64", STANDARD.encode(probe_pbkdf2(p.as_bytes(), &key))));
     }
     let r = http
         .post(format!("{base}/identity/connect/token"))
@@ -1967,8 +1493,7 @@ async fn probe_send_fetch() {
     }
     let v: serde_json::Value = r.json().await.expect("json");
     let pick = |v: &serde_json::Value, k: &[&str]| {
-        k.iter()
-            .find_map(|k| v.get(*k).filter(|x| !x.is_null()).cloned())
+        k.iter().find_map(|k| v.get(*k).filter(|x| !x.is_null()).cloned())
     };
     let store: KeyStore<KeySlotIds> = KeyStore::default();
     let mut ctx = store.context_mut();
@@ -1988,36 +1513,22 @@ async fn probe_send_fetch() {
         let f = pick(&v, &["file", "File"]).expect("file object");
         let fid = pick(&f, &["id", "Id"]).expect("file id");
         let r = http
-            .post(format!(
-                "{base}/api/sends/access/file/{}",
-                fid.as_str().unwrap()
-            ))
+            .post(format!("{base}/api/sends/access/file/{}", fid.as_str().unwrap()))
             .bearer_auth(&bearer)
             .json(&serde_json::json!({}))
             .send()
             .await
             .expect("file access");
-        assert!(
-            r.status().is_success(),
-            "file access refused: {}",
-            r.status()
-        );
+        assert!(r.status().is_success(), "file access refused: {}", r.status());
         let j: serde_json::Value = r.json().await.unwrap();
         let u = pick(&j, &["url", "Url"]).expect("download url");
         let u = u.as_str().unwrap();
-        let u = if u.starts_with("http") {
-            u.to_owned()
-        } else {
-            format!("{base}{u}")
-        };
+        let u = if u.starts_with("http") { u.to_owned() } else { format!("{base}{u}") };
         let bytes = http.get(u).send().await.unwrap().bytes().await.unwrap();
         let e = EncString::from_buffer(&bytes).expect("enc buffer");
         e.decrypt(&mut ctx, sk).expect("decrypt file")
     };
-    let hex: String = Sha256::digest(&plain)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hex: String = Sha256::digest(&plain).iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, get("SESA_PROBE_SEND_SHA256"), "content hash differs");
     println!("PROBE-OK sha256 matches");
 }

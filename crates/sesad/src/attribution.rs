@@ -16,9 +16,7 @@ pub const PSEUDO_TYPES: [&str; 3] = ["ssh-client", "docker-client", "git-client"
 
 /// True for the built-in pseudo agents.
 pub fn is_pseudo(a: &Agent) -> bool {
-    a.agent_type
-        .as_deref()
-        .is_some_and(|t| PSEUDO_TYPES.contains(&t))
+    a.agent_type.as_deref().is_some_and(|t| PSEUDO_TYPES.contains(&t))
 }
 
 impl Inner {
@@ -31,10 +29,7 @@ impl Inner {
             }
             let bound = !a.bindings.is_empty() || a.project.is_some();
             let project_ok = a.project.as_ref().is_none_or(|p| {
-                caller
-                    .cwd
-                    .as_ref()
-                    .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+                caller.cwd.as_ref().is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
             });
             if bound && project_ok && a.bindings.matches(caller) {
                 let weight = a
@@ -76,10 +71,7 @@ impl Inner {
             token_hash: None::<TokenHash>,
             lease_expires_at: now + chrono::Duration::seconds(3600),
             created_at: now,
-            bindings: Bindings {
-                host: host.map(str::to_owned),
-                ..Bindings::default()
-            },
+            bindings: Bindings { host: host.map(str::to_owned), ..Bindings::default() },
             auth: AgentAuthKind::BearerToken,
             project: None,
             agent_type: Some(agent_type.to_owned()),

@@ -56,10 +56,7 @@ fn record(app: &AppHandle, state_dir: &Path, release: update::Release) {
             .notification()
             .builder()
             .title("sesa update available")
-            .body(format!(
-                "sesa {} is available. See the Status page.",
-                release.version
-            ))
+            .body(format!("sesa {} is available. See the Status page.", release.version))
             .show();
         state.notified = Some(release.version.clone());
     }
@@ -87,11 +84,7 @@ pub fn excerpt(notes: &str) -> String {
     let lines: Vec<&str> = notes.trim().lines().take(NOTES_LINES).collect();
     let text = lines.join("\n");
     let cut: String = text.chars().take(NOTES_CHARS).collect();
-    if cut.len() < notes.trim().len() {
-        format!("{cut} …")
-    } else {
-        cut
-    }
+    if cut.len() < notes.trim().len() { format!("{cut} …") } else { cut }
 }
 
 /// How sesa-gui was installed, from its path, `$APPIMAGE` and the package databases.
@@ -121,9 +114,7 @@ fn install_kind() -> &'static str {
     }
     #[cfg(not(windows))]
     {
-        linux_install(std::env::var_os("APPIMAGE").is_some(), &exe, |p| {
-            Path::new(p).exists()
-        })
+        linux_install(std::env::var_os("APPIMAGE").is_some(), &exe, |p| Path::new(p).exists())
     }
 }
 
@@ -132,10 +123,7 @@ pub fn update_info(core: State<'_, Arc<Core>>) -> Option<UpdateInfo> {
     let current = version::current();
     let release = update::available(&core.paths.config_file, &core.paths.state_dir, &current)?;
     Some(UpdateInfo {
-        url: format!(
-            "https://github.com/ddimension/sesa/releases/tag/v{}",
-            release.version
-        ),
+        url: format!("https://github.com/ddimension/sesa/releases/tag/v{}", release.version),
         notes: excerpt(&release.notes),
         version: release.version,
         current,
@@ -168,16 +156,9 @@ pub async fn update_install(
             .timeout(Duration::from_secs(600))
             .build()
             .map_err(err)?;
-        let release = updater
-            .check()
-            .await
-            .map_err(err)?
-            .ok_or("there is no newer version")?;
+        let release = updater.check().await.map_err(err)?.ok_or("there is no newer version")?;
         // On success the plugin starts msiexec and ends this process.
-        release
-            .download_and_install(|_, _| {}, || {})
-            .await
-            .map_err(err)
+        release.download_and_install(|_, _| {}, || {}).await.map_err(err)
     }
     #[cfg(not(windows))]
     Err("one-click updates are not available here".to_owned())
@@ -206,9 +187,6 @@ mod tests {
         assert_eq!(linux_install(false, exe, dpkg), "deb");
         assert_eq!(linux_install(false, exe, rpm), "rpm");
         assert_eq!(linux_install(false, exe, |_| false), "other");
-        assert_eq!(
-            linux_install(false, Path::new("/home/u/bin/sesa-gui"), dpkg),
-            "other"
-        );
+        assert_eq!(linux_install(false, Path::new("/home/u/bin/sesa-gui"), dpkg), "other");
     }
 }

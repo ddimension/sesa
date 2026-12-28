@@ -57,12 +57,7 @@ fn report(ctx: &Ctx, p: &Probe) {
 pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
     let path = &ctx.paths.config_file;
     match cmd {
-        ServerCmd::Add {
-            id,
-            url,
-            sso,
-            skip_test,
-        } => {
+        ServerCmd::Add { id, url, sso, skip_test } => {
             let interactive = ctx.interactive();
             let url = match url {
                 Some(u) => normalize_url(&u),
@@ -73,9 +68,7 @@ pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
                     normalize_url(&u)
                 }
                 None => {
-                    return Err(CliError::err(
-                        "--url is required (no terminal for the wizard)",
-                    ));
+                    return Err(CliError::err("--url is required (no terminal for the wizard)"));
                 }
             };
             let mut detected = None;
@@ -114,31 +107,18 @@ pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
             cf.add_instance(&id, &url, sso)?;
             cf.save()?;
             let note = reload(ctx).await;
-            done(
-                ctx,
-                &format!("added server `{id}` ({url}, sso = {sso})"),
-                &note,
-            )
+            done(ctx, &format!("added server `{id}` ({url}, sso = {sso})"), &note)
         }
         ServerCmd::List => {
             let cfg = ConfigFile::load(path)?.config()?;
             if ctx.json {
                 return print_json(&cfg.instances);
             }
-            let mut rows = vec![vec![
-                "SERVER".into(),
-                "URL".into(),
-                "SSO".into(),
-                "ACCOUNTS".into(),
-            ]];
+            let mut rows =
+                vec![vec!["SERVER".into(), "URL".into(), "SSO".into(), "ACCOUNTS".into()]];
             for i in &cfg.instances {
                 let n = cfg.accounts.iter().filter(|a| a.instance == i.id).count();
-                rows.push(vec![
-                    i.id.to_string(),
-                    i.url.clone(),
-                    i.sso.to_string(),
-                    n.to_string(),
-                ]);
+                rows.push(vec![i.id.to_string(), i.url.clone(), i.sso.to_string(), n.to_string()]);
             }
             print!("{}", table(&rows));
             Ok(EXIT_OK)
@@ -176,28 +156,26 @@ pub async fn server(ctx: &Ctx, cmd: ServerCmd) -> Res<u8> {
         }
         ServerCmd::Edit { id, url, sso } => {
             let url = url.map(|u| normalize_url(&u));
-            let sso =
-                match sso {
-                    None => None,
-                    Some(SsoMode::Auto) => {
-                        let cfg = ConfigFile::load(path)?.config()?;
-                        let target = url.clone().or_else(|| {
-                            cfg.instances
-                                .iter()
-                                .find(|i| i.id.as_str() == id)
-                                .map(|i| i.url.clone())
-                        });
-                        let p = probe::probe(
-                            &target.ok_or_else(|| CliError::err(format!("no server `{id}`")))?,
-                        )
-                        .await;
-                        report(ctx, &p);
-                        Some(p.sso.ok_or_else(|| {
+            let sso = match sso {
+                None => None,
+                Some(SsoMode::Auto) => {
+                    let cfg = ConfigFile::load(path)?.config()?;
+                    let target = url.clone().or_else(|| {
+                        cfg.instances.iter().find(|i| i.id.as_str() == id).map(|i| i.url.clone())
+                    });
+                    let p = probe::probe(
+                        &target.ok_or_else(|| CliError::err(format!("no server `{id}`")))?,
+                    )
+                    .await;
+                    report(ctx, &p);
+                    Some(
+                        p.sso.ok_or_else(|| {
                             CliError::err("cannot detect SSO; pass --sso true|false")
-                        })?)
-                    }
-                    Some(m) => Some(m == SsoMode::True),
-                };
+                        })?,
+                    )
+                }
+                Some(m) => Some(m == SsoMode::True),
+            };
             if url.is_none() && sso.is_none() {
                 return Err(CliError::err("nothing to change: pass --url and/or --sso"));
             }
@@ -227,13 +205,7 @@ fn sanitize_id(s: &str) -> String {
 pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
     let path = &ctx.paths.config_file;
     match cmd {
-        AccountCmd::Add {
-            id,
-            server,
-            email,
-            auth,
-            default,
-        } => {
+        AccountCmd::Add { id, server, email, auth, default } => {
             let interactive = ctx.interactive();
             let mut cf = ConfigFile::load(path)?;
             let cfg = cf.config()?;
@@ -246,16 +218,10 @@ pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
                 Some(s) => s,
                 None if cfg.instances.len() == 1 && !interactive => cfg.instances[0].id.to_string(),
                 None if interactive => {
-                    let names: Vec<String> = cfg
-                        .instances
-                        .iter()
-                        .map(|i| format!("{} ({})", i.id, i.url))
-                        .collect();
-                    let i = Select::new()
-                        .with_prompt("Server")
-                        .items(&names)
-                        .default(0)
-                        .interact()?;
+                    let names: Vec<String> =
+                        cfg.instances.iter().map(|i| format!("{} ({})", i.id, i.url)).collect();
+                    let i =
+                        Select::new().with_prompt("Server").items(&names).default(0).interact()?;
                     cfg.instances[i].id.to_string()
                 }
                 None => return Err(CliError::err("--server is required")),
@@ -279,11 +245,7 @@ pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
                         .items(["sso", "password"])
                         .default(0)
                         .interact()?;
-                    Some(if i == 0 {
-                        AuthMethod::Sso
-                    } else {
-                        AuthMethod::Password
-                    })
+                    Some(if i == 0 { AuthMethod::Sso } else { AuthMethod::Password })
                 }
                 None => None,
             };
@@ -305,11 +267,7 @@ pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
             cf.add_account(&id, &server, &email, auth, default)?;
             cf.save()?;
             let note = reload(ctx).await;
-            let rc = done(
-                ctx,
-                &format!("added account `{id}` on server `{server}`"),
-                &note,
-            )?;
+            let rc = done(ctx, &format!("added account `{id}` on server `{server}`"), &note)?;
             if interactive
                 && Confirm::new()
                     .with_prompt(format!("Log in to `{id}` now?"))
@@ -340,11 +298,7 @@ pub async fn account(ctx: &Ctx, cmd: AccountCmd) -> Res<u8> {
                     a.instance.to_string(),
                     a.email.clone(),
                     format!("{:?}", cfg.auth_of(a)).to_lowercase(),
-                    if a.default {
-                        "yes".into()
-                    } else {
-                        String::new()
-                    },
+                    if a.default { "yes".into() } else { String::new() },
                 ]);
             }
             print!("{}", table(&rows));

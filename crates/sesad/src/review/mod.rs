@@ -49,20 +49,12 @@ pub fn assess(input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
 
 /// Finding codes for the audit log (`a,b`), never the messages.
 pub fn codes(findings: &[ReviewFinding]) -> String {
-    findings
-        .iter()
-        .map(|f| f.code.as_str())
-        .collect::<Vec<_>>()
-        .join(",")
+    findings.iter().map(|f| f.code.as_str()).collect::<Vec<_>>().join(",")
 }
 
 /// `; review=a,b` for an audit detail, empty without findings.
 pub fn audit_note(findings: &[ReviewFinding]) -> String {
-    if findings.is_empty() {
-        String::new()
-    } else {
-        format!("; review={}", codes(findings))
-    }
+    if findings.is_empty() { String::new() } else { format!("; review={}", codes(findings)) }
 }
 
 /// Invisible Unicode format characters that can hide or reorder text: zero-width and
@@ -106,13 +98,7 @@ pub fn excerpt(s: &str, max: usize) -> String {
 pub fn token_excerpt(s: &str, max: usize) -> String {
     excerpt(s, max)
         .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || "._/~+@:=,-…[]".contains(c) {
-                c
-            } else {
-                '?'
-            }
-        })
+        .map(|c| if c.is_alphanumeric() || "._/~+@:=,-…[]".contains(c) { c } else { '?' })
         .collect()
 }
 
@@ -133,11 +119,7 @@ pub(crate) fn finding(
 impl Inner {
     /// Findings of the enabled review (`[review] rules`); empty when it is off.
     pub(crate) fn review(&self, input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
-        if self.cfg().review.rules {
-            assess(input)
-        } else {
-            Vec::new()
-        }
+        if self.cfg().review.rules { assess(input) } else { Vec::new() }
     }
 
     /// `true` when `[review.llm] auto_deny = "high"` applies to these findings.
@@ -220,10 +202,7 @@ mod tests {
         assert!(e.ends_with('…'));
         assert_eq!(excerpt("   ", 10), "");
         // invisible format characters (zero width, bidi overrides, BOM) are dropped
-        assert_eq!(
-            excerpt("a\u{200B}b\u{202E}c\u{2066}d\u{FEFF}e\u{2060}f\u{200F}", 80),
-            "abcdef"
-        );
+        assert_eq!(excerpt("a\u{200B}b\u{202E}c\u{2066}d\u{FEFF}e\u{2060}f\u{200F}", 80), "abcdef");
     }
 
     #[test]

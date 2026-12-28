@@ -90,11 +90,7 @@ exit 0"#;
 /// The remote command line of the stage call. `su_user` `root` needs no ACL.
 pub fn stage_command(su_user: &str) -> String {
     let acl_user = if su_user == "root" { "" } else { su_user };
-    format!(
-        "sh -c {} sesa-stage {}",
-        shell_quote(STAGE_SCRIPT),
-        shell_quote(acl_user)
-    )
+    format!("sh -c {} sesa-stage {}", shell_quote(STAGE_SCRIPT), shell_quote(acl_user))
 }
 
 /// The env file: one `NAME='value'` line per value (POSIX single-quote quoting), for
@@ -128,9 +124,7 @@ pub fn stage_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<P
         payload.extend_from_slice(name.as_bytes());
         payload.push(b'=');
         payload.extend_from_slice(
-            base64::engine::general_purpose::STANDARD
-                .encode(content)
-                .as_bytes(),
+            base64::engine::general_purpose::STANDARD.encode(content).as_bytes(),
         );
         payload.push(b'\n');
     };
@@ -172,8 +166,7 @@ pub fn parse_stage_output(out: &str) -> Result<String, String> {
     let d = out.trim_end_matches('\n');
     let ok = d.starts_with('/')
         && d.len() <= 200
-        && d.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
+        && d.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-'))
         && !d.contains("//")
         && d.split('/').all(|p| p != ".." && p != ".")
         && d.trim_end_matches('/').matches('/').count() >= 2;
@@ -194,10 +187,7 @@ pub fn inner_command(dir: &str, command: &str, files: &[RemoteFile]) -> String {
             &shell_quote(&format!("{dir}/{}", f.name)),
         );
     }
-    format!(
-        "set -a; . {} || exit 126; set +a; {c}",
-        shell_quote(&format!("{dir}/{ENV_FILE}"))
-    )
+    format!("set -a; . {} || exit 126; set +a; {c}", shell_quote(&format!("{dir}/{ENV_FILE}")))
 }
 
 fn last_line(s: &str) -> String {
@@ -307,8 +297,7 @@ impl StageSession {
                     .unwrap_or_default();
                 Err(format!(
                     "exit {}: {}",
-                    st.code()
-                        .map_or_else(|| "signal".to_owned(), |c| c.to_string()),
+                    st.code().map_or_else(|| "signal".to_owned(), |c| c.to_string()),
                     last_line(&why)
                 ))
             }
@@ -374,9 +363,7 @@ pub(crate) async fn stage(
             let _ = stdin.write_all(&payload).await;
             let _ = stdin.flush().await;
             let mut line = String::new();
-            let n = tokio::io::BufReader::new(stdout.take(512))
-                .read_line(&mut line)
-                .await;
+            let n = tokio::io::BufReader::new(stdout.take(512)).read_line(&mut line).await;
             (n, line)
         }),
         sigs,
@@ -430,10 +417,7 @@ mod tests {
     use super::*;
 
     fn rf(n: &str, c: &str) -> RemoteFile {
-        RemoteFile {
-            name: n.into(),
-            content: Zeroizing::new(c.as_bytes().to_vec()),
-        }
+        RemoteFile { name: n.into(), content: Zeroizing::new(c.as_bytes().to_vec()) }
     }
 
     #[test]
@@ -454,10 +438,7 @@ mod tests {
     fn the_env_file_survives_a_real_shell() {
         let dir = tempfile::tempdir().unwrap();
         let vals = [
-            (
-                "V1".to_owned(),
-                "it's \"q\" $HOME `id` \\ end\n\n".to_owned(),
-            ),
+            ("V1".to_owned(), "it's \"q\" $HOME `id` \\ end\n\n".to_owned()),
             ("V2".to_owned(), "a b".to_owned()),
         ];
         let f = env_file(&vals).unwrap();
@@ -485,10 +466,7 @@ mod tests {
         assert!(lines[0].starts_with("@app.conf="));
         assert!(lines[1].starts_with("@.sesa-env="));
         assert_eq!(lines[2], ".");
-        assert!(
-            !t.contains("='v'") && !t.contains(" v"),
-            "values are base64"
-        );
+        assert!(!t.contains("='v'") && !t.contains(" v"), "values are base64");
         for bad in ["a b", "-x", "..", ".sesa-env", ".sesa-x", "a/b", ""] {
             assert!(stage_payload(&[], &[rf(bad, "x")]).is_err(), "{bad:?}");
         }
@@ -510,10 +488,7 @@ mod tests {
 
     #[test]
     fn the_stage_output_is_validated_before_it_is_used() {
-        assert_eq!(
-            parse_stage_output("/tmp/tmp.AbC123\n").unwrap(),
-            "/tmp/tmp.AbC123"
-        );
+        assert_eq!(parse_stage_output("/tmp/tmp.AbC123\n").unwrap(), "/tmp/tmp.AbC123");
         for bad in [
             "",
             "/",
@@ -550,10 +525,8 @@ mod tests {
     /// the check line of the script under bash and dash with a German locale.
     #[test]
     fn the_printf_builtin_check_does_not_depend_on_the_locale() {
-        let line = STAGE_SCRIPT
-            .lines()
-            .find(|l| l.contains("printf is not a shell builtin"))
-            .unwrap();
+        let line =
+            STAGE_SCRIPT.lines().find(|l| l.contains("printf is not a shell builtin")).unwrap();
         let script = format!("fail() {{ echo \"FAIL $1\"; exit 9; }}\n{line}\necho OK");
         for sh in ["/bin/sh", "/bin/bash"] {
             if !std::path::Path::new(sh).exists() {
@@ -585,12 +558,7 @@ mod tests {
     fn start_stage(user: &str, payload: &[u8], path: &str, tmp: &std::path::Path) -> Run {
         use std::io::Write;
         let mut child = std::process::Command::new("/bin/sh")
-            .args([
-                "-c",
-                STAGE_SCRIPT,
-                "sesa-stage",
-                if user == "root" { "" } else { user },
-            ])
+            .args(["-c", STAGE_SCRIPT, "sesa-stage", if user == "root" { "" } else { user }])
             .env("PATH", path)
             .env("TMPDIR", tmp)
             .stdin(std::process::Stdio::piped())
@@ -639,12 +607,7 @@ mod tests {
                 }
             }
             let mut err = String::new();
-            self.child
-                .stderr
-                .take()
-                .unwrap()
-                .read_to_string(&mut err)
-                .unwrap();
+            self.child.stderr.take().unwrap().read_to_string(&mut err).unwrap();
             let st = self.child.wait().unwrap();
             (st.code().unwrap_or(-1), err)
         }
@@ -715,16 +678,9 @@ mod tests {
         let env = std::fs::read_to_string(format!("{dir}/.sesa-env")).unwrap();
         assert_eq!(env, format!("K='v'\nSESA_FILES='{dir}'\n"));
         use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
-        );
-        assert_eq!(
-            std::fs::metadata(format!("{dir}/f"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
+            std::fs::metadata(format!("{dir}/f")).unwrap().permissions().mode() & 0o777,
             0o600
         );
         // the script blocks (the directory stays) until the client says `done`
@@ -785,10 +741,7 @@ mod tests {
         let payload = stage_payload(&[], &[]).unwrap();
         let (code, out, err) = run_stage_failing("root", &payload, &path, &odd);
         assert_eq!(code, 125, "{err}");
-        assert!(
-            out.is_empty() && err.contains("unexpected temporary directory"),
-            "{err}"
-        );
+        assert!(out.is_empty() && err.contains("unexpected temporary directory"), "{err}");
         assert_eq!(entries(&odd), 0);
     }
 
@@ -799,27 +752,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::set_permissions(tmp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let payload = stage_payload(&[], &[rf("f", "x")]).unwrap();
-        let (code, out, err) = run_stage_failing(
-            "dbu",
-            &payload,
-            &tools.path().display().to_string(),
-            tmp.path(),
-        );
+        let (code, out, err) =
+            run_stage_failing("dbu", &payload, &tools.path().display().to_string(), tmp.path());
         assert_eq!(code, 126, "{err}");
         assert!(out.is_empty());
-        assert!(
-            err.contains("not traversable") && err.contains("TMPDIR"),
-            "{err}"
-        );
+        assert!(err.contains("not traversable") && err.contains("TMPDIR"), "{err}");
         assert_eq!(entries(tmp.path()), 0);
     }
 
     #[test]
     fn a_waiting_stage_notices_a_signal_promptly() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async {
             let mut sigs = Signals::install(false).unwrap();
             let t = tokio::spawn(async {
@@ -846,22 +789,13 @@ mod tests {
         let bad = tool_dir(Some("exit 1"));
         let tdir = tempfile::tempdir().unwrap();
         open_dir(tdir.path());
-        let (code, _, err) = run_stage_failing(
-            "dbu",
-            &payload,
-            &bad.path().display().to_string(),
-            tdir.path(),
-        );
+        let (code, _, err) =
+            run_stage_failing("dbu", &payload, &bad.path().display().to_string(), tdir.path());
         assert_eq!(code, 126, "{err}");
         assert!(err.contains("setfacl failed"), "{err}");
         assert_eq!(entries(tdir.path()), 0);
         let good = tool_dir(Some(&format!("echo \"$@\" >> {}", log.display())));
-        let mut r = start_stage(
-            "dbu",
-            &payload,
-            &good.path().display().to_string(),
-            tdir.path(),
-        );
+        let mut r = start_stage("dbu", &payload, &good.path().display().to_string(), tdir.path());
         let dir = parse_stage_output(&r.dir_line()).unwrap();
         let l = std::fs::read_to_string(&log).unwrap();
         let lines: Vec<&str> = l.lines().collect();

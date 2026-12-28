@@ -130,17 +130,7 @@ mod tests {
         ] {
             assert_eq!(s.parse::<GrantDuration>().unwrap(), d, "{s}");
         }
-        for bad in [
-            "",
-            "h",
-            "5",
-            "0m",
-            "-1h",
-            "1.5h",
-            "1w",
-            "once!",
-            "99999999999999999999d",
-        ] {
+        for bad in ["", "h", "5", "0m", "-1h", "1.5h", "1w", "once!", "99999999999999999999d"] {
             assert!(bad.parse::<GrantDuration>().is_err(), "{bad}");
         }
     }
@@ -171,13 +161,7 @@ mod tests {
 
     #[test]
     fn serde_string() {
-        assert_eq!(
-            serde_json::to_string(&GrantDuration::For(900)).unwrap(),
-            "\"15m\""
-        );
-        assert_eq!(
-            serde_json::from_str::<GrantDuration>("\"once\"").unwrap(),
-            GrantDuration::Once
-        );
+        assert_eq!(serde_json::to_string(&GrantDuration::For(900)).unwrap(), "\"15m\"");
+        assert_eq!(serde_json::from_str::<GrantDuration>("\"once\"").unwrap(), GrantDuration::Once);
     }
 }

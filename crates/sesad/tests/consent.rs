@@ -40,12 +40,7 @@ impl Fake {
         self.asked.lock().unwrap().len()
     }
     fn last(&self) -> String {
-        self.asked
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .unwrap_or_default()
+        self.asked.lock().unwrap().last().cloned().unwrap_or_default()
     }
 }
 
@@ -87,16 +82,12 @@ fn refused(r: &Response, needle: &str) {
 }
 
 async fn pending_ids(ap: &mut Client) -> Vec<sesa_core::ids::RequestId> {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     requests.iter().map(|p| p.id).collect()
 }
 
 async fn grant_count(ap: &mut Client) -> usize {
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     grants.len()
 }
 
@@ -117,16 +108,8 @@ async fn allowing_needs_verification_and_denying_does_not() {
         (Consent::Unavailable("not set up".into()), "not set up"),
     ] {
         fake.set(answer);
-        let r = ap
-            .decide_raw(
-                request_id,
-                true,
-                GrantDuration::For(3600),
-                Some(3600),
-                None,
-                None,
-            )
-            .await;
+        let r =
+            ap.decide_raw(request_id, true, GrantDuration::For(3600), Some(3600), None, None).await;
         refused(&r, needle);
         assert_eq!(pending_ids(&mut ap).await, [request_id]);
         assert_eq!(grant_count(&mut ap).await, 0);
@@ -138,50 +121,28 @@ async fn allowing_needs_verification_and_denying_does_not() {
     );
 
     fake.set(Consent::Verified);
-    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     assert_eq!(grant_count(&mut ap).await, 1);
 
     // a decision that is no longer open is not asked about
     let n = fake.count();
-    let r = ap
-        .decide_raw(request_id, true, GrantDuration::Once, None, None, None)
-        .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::NotFound,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    let r = ap.decide_raw(request_id, true, GrantDuration::Once, None, None, None).await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::NotFound, .. }), "{r:?}");
     assert_eq!(fake.count(), n);
 
     // deny never asks, and works although Hello does not
     fake.set(Consent::Unavailable("gone".into()));
-    let r = ap
-        .call(Request::SetItemPolicy {
-            item: LOGIN.into(),
-            confirm: ConfirmMode::Always,
-        })
-        .await;
+    let r =
+        ap.call(Request::SetItemPolicy { item: LOGIN.into(), confirm: ConfirmMode::Always }).await;
     assert!(matches!(r, Response::ItemPolicy { .. }), "{r:?}");
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!("pending")
     };
-    ap.decide(request_id, false, GrantDuration::Once, None)
-        .await;
+    ap.decide(request_id, false, GrantDuration::Once, None).await;
     assert_eq!(fake.count(), n, "stricter policy and deny ask nothing");
 
     // removing the confirmation is a widening
-    let r = ap
-        .call(Request::SetItemPolicy {
-            item: LOGIN.into(),
-            confirm: ConfirmMode::Off,
-        })
-        .await;
+    let r = ap.call(Request::SetItemPolicy { item: LOGIN.into(), confirm: ConfirmMode::Off }).await;
     refused(&r, "gone");
     assert!(fake.last().contains("demo-login"), "{}", fake.last());
 
@@ -206,66 +167,29 @@ async fn switching_it_off_is_held_and_accepting_needs_verification() {
         .replace("hello_confirm = true", "hello_confirm = false");
     std::fs::write(&h.config_path, toml).unwrap();
     h.daemon.reload_config().await.unwrap();
-    assert_eq!(
-        h.daemon.config().approver.hello_confirm,
-        HelloConfirm::On,
-        "held"
-    );
+    assert_eq!(h.daemon.config().approver.hello_confirm, HelloConfirm::On, "held");
     let p = h.daemon.config_pending().expect("held change");
 
     fake.set(Consent::Canceled("dismissed".into()));
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: p.hash.clone(), accept: true }).await;
     refused(&r, "dismissed");
-    assert!(
-        fake.last().contains("approver.hello_confirm"),
-        "{}",
-        fake.last()
-    );
+    assert!(fake.last().contains("approver.hello_confirm"), "{}", fake.last());
     assert_eq!(h.daemon.config().approver.hello_confirm, HelloConfirm::On);
     // an unknown hash is answered without a dialog and never passes
     let n = fake.count();
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: "0".repeat(64),
-            accept: true,
-        })
-        .await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::Conflict,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    let r = ap.call(Request::ConfigDecide { hash: "0".repeat(64), accept: true }).await;
+    assert!(matches!(r, Response::Error { code: ErrorCode::Conflict, .. }), "{r:?}");
     assert_eq!(fake.count(), n);
 
     fake.set(Consent::Verified);
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash,
-            accept: true,
-        })
-        .await;
-    assert!(
-        matches!(r, Response::ConfigPending { pending: None }),
-        "{r:?}"
-    );
+    let r = ap.call(Request::ConfigDecide { hash: p.hash, accept: true }).await;
+    assert!(matches!(r, Response::ConfigPending { pending: None }), "{r:?}");
     assert_eq!(h.daemon.config().approver.hello_confirm, HelloConfirm::Off);
 }
 
 async fn hello_warning(ap: &mut Client) -> Option<String> {
     let r = ap.call(Request::StatusReport { window: None }).await;
-    let Response::StatusReport { report } = r else {
-        panic!("{r:?}")
-    };
+    let Response::StatusReport { report } = r else { panic!("{r:?}") };
     report.approver.hello_warning
 }
 
@@ -286,22 +210,14 @@ async fn auto_asks_unless_there_is_no_hello() {
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!("pending")
     };
-    let r = ap
-        .decide_raw(request_id, true, GrantDuration::Once, None, None, None)
-        .await;
+    let r = ap.decide_raw(request_id, true, GrantDuration::Once, None, None, None).await;
     refused(&r, "busy");
-    assert!(
-        hello_warning(&mut ap)
-            .await
-            .unwrap()
-            .contains("nothing can be allowed")
-    );
+    assert!(hello_warning(&mut ap).await.unwrap().contains("nothing can be allowed"));
 
     // not set up: allowed without it, with a warning
     *fake.availability.lock().unwrap() = Availability::Absent("not set up".into());
     let n = fake.count();
-    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
     assert_eq!((fake.count(), grant_count(&mut ap).await), (n, 1));
     let warning = hello_warning(&mut ap).await.unwrap();
     assert!(warning.contains("not protected"), "{warning}");
@@ -313,10 +229,5 @@ async fn switched_off_never_asks_and_warns() {
     let mut ap = h.approver().await;
     let _ = h.pair(&mut ap, "Claude").await;
     assert_eq!(fake.count(), 0);
-    assert!(
-        hello_warning(&mut ap)
-            .await
-            .unwrap()
-            .contains("hello_confirm = false")
-    );
+    assert!(hello_warning(&mut ap).await.unwrap().contains("hello_confirm = false"));
 }

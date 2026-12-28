@@ -30,20 +30,14 @@ impl Catcher {
     /// 8065-8070). A busy port is an error: the hub's redirect URI cannot be changed here.
     pub async fn bind(url: &str) -> Result<Self, String> {
         let t = cb::redirect_target(url)?;
-        let listener = TcpListener::bind(("127.0.0.1", t.port))
-            .await
-            .map_err(|e| {
-                format!(
-                    "cannot listen on 127.0.0.1:{} for the SSO redirect ({e}); free the port \
+        let listener = TcpListener::bind(("127.0.0.1", t.port)).await.map_err(|e| {
+            format!(
+                "cannot listen on 127.0.0.1:{} for the SSO redirect ({e}); free the port \
                      (an earlier sign-in attempt may still hold it) and try again",
-                    t.port
-                )
-            })?;
-        Ok(Self {
-            listener,
-            path: t.path,
-            port: t.port,
-        })
+                t.port
+            )
+        })?;
+        Ok(Self { listener, path: t.path, port: t.port })
     }
 
     /// Waits for the redirect and returns its raw query string (never log it).
@@ -65,15 +59,11 @@ impl Catcher {
                 && path == self.path
                 && cb::parse_query(&query) != Callback::Other
             {
-                let _ = s
-                    .write_all(cb::response("200 OK", cb::PAGE).as_bytes())
-                    .await;
+                let _ = s.write_all(cb::response("200 OK", cb::PAGE).as_bytes()).await;
                 let _ = s.shutdown().await;
                 return query;
             }
-            let _ = s
-                .write_all(cb::response("404 Not Found", "Not found.").as_bytes())
-                .await;
+            let _ = s.write_all(cb::response("404 Not Found", "Not found.").as_bytes()).await;
         }
     }
 }
@@ -96,9 +86,7 @@ async fn read_request_line(s: &mut TcpStream) -> Option<String> {
         }
         Some(())
     };
-    tokio::time::timeout(Duration::from_secs(5), read)
-        .await
-        .ok()??;
+    tokio::time::timeout(Duration::from_secs(5), read).await.ok()??;
     let end = buf.iter().position(|&b| b == b'\n')?;
     Some(String::from_utf8_lossy(&buf[..end]).trim_end().to_owned())
 }
@@ -175,29 +163,17 @@ mod tests {
         let (p, _hold) = hold_free_port().await;
         let e = Catcher::bind(&url(p)).await.err().unwrap();
         assert!(e.contains(&p.to_string()) && e.contains("free the port"));
-        assert!(
-            Catcher::bind("https://h/a?redirect_uri=http%3A%2F%2Fevil%3A8065")
-                .await
-                .is_err()
-        );
+        assert!(Catcher::bind("https://h/a?redirect_uri=http%3A%2F%2Fevil%3A8065").await.is_err());
     }
 
     #[tokio::test]
     async fn times_out() {
         let (_, c) = bind_free().await;
-        assert!(
-            c.wait(Duration::from_millis(50))
-                .await
-                .unwrap_err()
-                .contains("timed out")
-        );
+        assert!(c.wait(Duration::from_millis(50)).await.unwrap_err().contains("timed out"));
     }
 
     #[test]
     fn relay_input_has_the_prefix() {
-        assert_eq!(
-            relay_input("code=a&state=b").expose(),
-            "sso_callback:code=a&state=b"
-        );
+        assert_eq!(relay_input("code=a&state=b").expose(), "sso_callback:code=a&state=b");
     }
 }

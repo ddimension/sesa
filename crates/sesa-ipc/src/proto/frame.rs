@@ -114,10 +114,7 @@ where
     let out = match serde_json::from_slice::<T>(&body) {
         Ok(v) => Ok(Lenient::Ok(v)),
         Err(e) => match serde_json::from_slice::<Head>(&body) {
-            Ok(h) => Ok(Lenient::Malformed {
-                id: h.id,
-                kind: h.body.and_then(|b| b.r#type),
-            }),
+            Ok(h) => Ok(Lenient::Malformed { id: h.id, kind: h.body.and_then(|b| b.r#type) }),
             Err(_) => Err(FrameError::Json(e)),
         },
     };
@@ -172,14 +169,8 @@ mod tests {
     #[tokio::test]
     async fn roundtrip_multiple_frames() {
         let (mut a, mut b) = duplex(4096);
-        let m1 = Msg {
-            a: 1,
-            b: "x".into(),
-        };
-        let m2 = Msg {
-            a: 2,
-            b: "ü".repeat(100),
-        };
+        let m1 = Msg { a: 1, b: "x".into() };
+        let m2 = Msg { a: 2, b: "ü".repeat(100) };
         write_frame(&mut a, &m1).await.unwrap();
         write_frame(&mut a, &m2).await.unwrap();
         assert_eq!(read_frame::<_, Msg>(&mut b).await.unwrap(), m1);
@@ -189,21 +180,8 @@ mod tests {
     #[tokio::test]
     async fn lenient_reads_keep_the_stream_usable() {
         let (mut a, mut b) = duplex(4096);
-        write_frame(
-            &mut a,
-            &serde_json::json!({"id": 7, "body": {"type": "nope"}}),
-        )
-        .await
-        .unwrap();
-        write_frame(
-            &mut a,
-            &Msg {
-                a: 1,
-                b: "x".into(),
-            },
-        )
-        .await
-        .unwrap();
+        write_frame(&mut a, &serde_json::json!({"id": 7, "body": {"type": "nope"}})).await.unwrap();
+        write_frame(&mut a, &Msg { a: 1, b: "x".into() }).await.unwrap();
         match read_frame_lenient::<_, Msg>(&mut b).await.unwrap() {
             Lenient::Malformed { id, kind } => {
                 assert_eq!(id, Some(7));
@@ -230,39 +208,27 @@ mod tests {
     async fn rejects_oversized_write() {
         let (mut a, _b) = duplex(64);
         let big = "x".repeat(MAX_FRAME_LEN);
-        assert!(matches!(
-            write_frame(&mut a, &big).await,
-            Err(FrameError::TooLarge(_))
-        ));
+        assert!(matches!(write_frame(&mut a, &big).await, Err(FrameError::TooLarge(_))));
     }
 
     #[tokio::test]
     async fn rejects_oversized_read_before_allocating() {
         let (mut a, mut b) = duplex(64);
         a.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
-        assert!(matches!(
-            read_frame::<_, Msg>(&mut b).await,
-            Err(FrameError::TooLarge(_))
-        ));
+        assert!(matches!(read_frame::<_, Msg>(&mut b).await, Err(FrameError::TooLarge(_))));
     }
 
     #[tokio::test]
     async fn clean_eof_is_closed_and_truncated_body_is_io() {
         let (a, mut b) = duplex(64);
         drop(a);
-        assert!(matches!(
-            read_frame::<_, Msg>(&mut b).await,
-            Err(FrameError::Closed)
-        ));
+        assert!(matches!(read_frame::<_, Msg>(&mut b).await, Err(FrameError::Closed)));
 
         let (mut a, mut b) = duplex(64);
         a.write_all(&10u32.to_be_bytes()).await.unwrap();
         a.write_all(b"{}").await.unwrap();
         drop(a);
-        assert!(matches!(
-            read_frame::<_, Msg>(&mut b).await,
-            Err(FrameError::Io(_))
-        ));
+        assert!(matches!(read_frame::<_, Msg>(&mut b).await, Err(FrameError::Io(_))));
     }
 
     #[tokio::test]
@@ -270,9 +236,6 @@ mod tests {
         let (mut a, mut b) = duplex(64);
         a.write_all(&3u32.to_be_bytes()).await.unwrap();
         a.write_all(b"xyz").await.unwrap();
-        assert!(matches!(
-            read_frame::<_, Msg>(&mut b).await,
-            Err(FrameError::Json(_))
-        ));
+        assert!(matches!(read_frame::<_, Msg>(&mut b).await, Err(FrameError::Json(_))));
     }
 }

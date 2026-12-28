@@ -63,10 +63,7 @@ pub enum TokenFailure {
 
 /// Classifies an error response of `/identity/connect/token`.
 pub fn classify_token_failure(status: u16, body: &Value) -> TokenFailure {
-    let desc = body
-        .get("error_description")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
+    let desc = body.get("error_description").and_then(Value::as_str).unwrap_or_default();
     let lower = desc.to_ascii_lowercase();
     if status == 429 {
         return TokenFailure::RateLimited;
@@ -77,11 +74,7 @@ pub fn classify_token_failure(status: u16, body: &Value) -> TokenFailure {
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
-                    .map(|p| {
-                        p.as_str()
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| p.to_string())
-                    })
+                    .map(|p| p.as_str().map(str::to_owned).unwrap_or_else(|| p.to_string()))
                     .collect()
             })
             .unwrap_or_default();
@@ -148,10 +141,7 @@ pub fn device_fields(device_id: Uuid) -> Vec<(&'static str, String)> {
 pub async fn token_request(http: &Http, form: Vec<(&'static str, String)>) -> Result<TokenResult> {
     let url = http.identity("/connect/token");
     // Counted by the e2e test (quick unlock must not need a token request); only the grant type.
-    let grant = form
-        .iter()
-        .find(|(k, _)| *k == "grant_type")
-        .map_or("?", |(_, v)| v.as_str());
+    let grant = form.iter().find(|(k, _)| *k == "grant_type").map_or("?", |(_, v)| v.as_str());
     tracing::info!(grant, "token request");
     let resp = http.send(|c| c.post(&url).form(&form)).await?;
     let status = resp.status().as_u16();
@@ -199,9 +189,7 @@ pub fn kdf_from_json(v: &Value) -> Result<Kdf> {
             .ok_or_else(|| BackendError::Internal("invalid KDF parameter".into()))
     };
     if get("kdf", "Kdf").unwrap_or(0) == 0 {
-        Ok(Kdf::PBKDF2 {
-            iterations: nz(get("kdfIterations", "KdfIterations"), 600_000)?,
-        })
+        Ok(Kdf::PBKDF2 { iterations: nz(get("kdfIterations", "KdfIterations"), 600_000)? })
     } else {
         Ok(Kdf::Argon2id {
             iterations: nz(get("kdfIterations", "KdfIterations"), 3)?,
@@ -265,11 +253,7 @@ mod tests {
 
     #[test]
     fn totp_answer_asks_to_be_remembered_only_when_allowed() {
-        let has = |r| {
-            totp_fields(" 123456 ", r)
-                .iter()
-                .any(|f| f.0 == "two_factor_remember")
-        };
+        let has = |r| totp_fields(" 123456 ", r).iter().any(|f| f.0 == "two_factor_remember");
         assert!(has(true) && !has(false));
         assert_eq!(totp_fields(" 123456 ", true)[1].1, "123456");
     }
@@ -282,27 +266,12 @@ mod tests {
             TokenFailure::TwoFactorRequired(vec!["0".into()])
         );
         let bad = json!({"error":"invalid_grant","error_description":"Invalid TOTP code! Server time: 2026-01-01"});
-        assert_eq!(
-            classify_token_failure(400, &bad),
-            TokenFailure::InvalidTwoFactor
-        );
+        assert_eq!(classify_token_failure(400, &bad), TokenFailure::InvalidTwoFactor);
         let pw = json!({"error":"invalid_grant","error_description":"Username or password is incorrect. Try again."});
-        assert_eq!(
-            classify_token_failure(400, &pw),
-            TokenFailure::InvalidCredentials
-        );
-        assert_eq!(
-            classify_token_failure(429, &Value::Null),
-            TokenFailure::RateLimited
-        );
-        assert!(matches!(
-            classify_token_failure(500, &Value::Null),
-            TokenFailure::Other(500, _)
-        ));
-        assert!(matches!(
-            TokenFailure::InvalidCredentials.into_error(),
-            BackendError::Auth(_)
-        ));
+        assert_eq!(classify_token_failure(400, &pw), TokenFailure::InvalidCredentials);
+        assert_eq!(classify_token_failure(429, &Value::Null), TokenFailure::RateLimited);
+        assert!(matches!(classify_token_failure(500, &Value::Null), TokenFailure::Other(500, _)));
+        assert!(matches!(TokenFailure::InvalidCredentials.into_error(), BackendError::Auth(_)));
     }
 
     #[test]
@@ -331,9 +300,6 @@ mod tests {
     fn device_fields_contain_id() {
         let id = Uuid::new_v4();
         let f = device_fields(id);
-        assert!(
-            f.iter()
-                .any(|(k, v)| *k == "device_identifier" && v == &id.to_string())
-        );
+        assert!(f.iter().any(|(k, v)| *k == "device_identifier" && v == &id.to_string()));
     }
 }

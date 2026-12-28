@@ -84,10 +84,7 @@ use crate::broker::Broker;
 use crate::store::Store;
 
 pub(crate) fn err(code: ErrorCode, message: impl Into<String>) -> Response {
-    Response::Error {
-        code,
-        message: message.into(),
-    }
+    Response::Error { code, message: message.into() }
 }
 
 pub(crate) fn bad(message: impl Into<String>) -> Response {
@@ -263,10 +260,7 @@ pub struct Inner {
 
 impl Inner {
     pub(crate) fn cfg(&self) -> Arc<Config> {
-        self.config
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.config.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn touch_activity(&self) {
@@ -319,24 +313,14 @@ impl Inner {
                 "[review.llm] endpoint is plain http to a host that is not loopback: request metadata (reason, command, item names) crosses the network unencrypted; use https or a local endpoint"
             );
         }
+        inner.store.set_known_accounts(cfg.accounts.iter().map(|a| a.id.as_str()));
         inner
             .store
-            .set_known_accounts(cfg.accounts.iter().map(|a| a.id.as_str()));
-        inner.store.set_exec_account(
-            cfg.accounts
-                .iter()
-                .map(|a| a.id.as_str())
-                .min()
-                .unwrap_or_default(),
-        );
-        inner.store.set_default_account(
-            cfg.default_account()
-                .map(|a| a.id.as_str())
-                .unwrap_or_default(),
-        );
-        let rec = inner
-            .accounts
-            .reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
+            .set_exec_account(cfg.accounts.iter().map(|a| a.id.as_str()).min().unwrap_or_default());
+        inner
+            .store
+            .set_default_account(cfg.default_account().map(|a| a.id.as_str()).unwrap_or_default());
+        let rec = inner.accounts.reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
         let mut report = ReloadReport::default();
         for (id, backend) in rec.removed {
             inner.accounts.stop_watcher(&id);
@@ -468,15 +452,8 @@ impl Daemon {
             let _ = inner.ssh.su_client.set(p);
         }
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let mut tasks = vec![tokio::spawn(transport::serve(
-            inner.clone(),
-            listener,
-            shutdown_rx,
-        ))];
-        tasks.push(tokio::spawn(session_watch::run(
-            inner.clone(),
-            opts.session_source,
-        )));
+        let mut tasks = vec![tokio::spawn(transport::serve(inner.clone(), listener, shutdown_rx))];
+        tasks.push(tokio::spawn(session_watch::run(inner.clone(), opts.session_source)));
         tasks.push(tokio::spawn(gui_launch::run(inner.clone())));
         // Writes the revocation list to the vault right after a revoke or narrowing (the
         // sweeper is the fallback, with backoff).
@@ -495,12 +472,7 @@ impl Daemon {
                 me.sweep().await;
             }
         }));
-        let d = Self {
-            inner,
-            socket: opts.socket,
-            shutdown_tx,
-            tasks: Mutex::new(tasks),
-        };
+        let d = Self { inner, socket: opts.socket, shutdown_tx, tasks: Mutex::new(tasks) };
         let hash = d.inner.start_hash(&opts.config);
         d.inner.startup_config(opts.config, hash).await;
         d.resume_kept_sessions();
@@ -562,13 +534,12 @@ impl Daemon {
     /// Accepts or rejects the held change `hash` (what an approver does through the IPC
     /// request `config_decide`).
     pub async fn config_decide(&self, hash: &str, accept: bool) -> Result<ReloadReport> {
-        self.inner
-            .config_decide(hash, accept, config_guard::Actor::Api)
-            .await
-            .map_err(|r| match r {
+        self.inner.config_decide(hash, accept, config_guard::Actor::Api).await.map_err(
+            |r| match r {
                 Response::Error { message, .. } => Error::Other(message),
                 _ => Error::Other("config decision failed".into()),
-            })
+            },
+        )
     }
 
     /// Drops the signing keys of `account` and loads them again (key item read, migration if
@@ -619,9 +590,7 @@ impl Daemon {
                 match entry.raw.resume_kept_session(resume).await {
                     Ok(true) => {
                         let status = entry.backend.status().await;
-                        let _ = inner
-                            .events
-                            .send(Event::LockStateChanged { account, status });
+                        let _ = inner.events.send(Event::LockStateChanged { account, status });
                     }
                     Ok(false) => {}
                     Err(e) => tracing::warn!(%account, "cannot resume the session: {e}"),

@@ -99,15 +99,13 @@ async fn prompt_loop(
 ) -> Res<ApproverPresenceInfo> {
     for attempt in 1..=MAX_PROMPTS {
         let secret = prompt_for(method)?;
-        match c
-            .approver_unlock(method, secret, account.as_deref().map(Into::into))
-            .await
-        {
+        match c.approver_unlock(method, secret, account.as_deref().map(Into::into)).await {
             Ok(i) => return Ok(i),
-            Err(Error::Server {
-                code: ErrorCode::Unauthorized,
-                message,
-            }) if attempt < MAX_PROMPTS => eprintln!("{message}; try again"),
+            Err(Error::Server { code: ErrorCode::Unauthorized, message })
+                if attempt < MAX_PROMPTS =>
+            {
+                eprintln!("{message}; try again")
+            }
             Err(Error::Server {
                 code: code @ (ErrorCode::Unsupported | ErrorCode::Unavailable | ErrorCode::Locked),
                 message,

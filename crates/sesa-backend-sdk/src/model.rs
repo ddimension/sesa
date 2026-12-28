@@ -214,9 +214,7 @@ fn uri_match_of(m: bitwarden_vault::UriMatchType) -> sesa_core::secret::UriMatch
 }
 
 fn secret(s: &Option<String>) -> Option<SecretString> {
-    s.as_ref()
-        .filter(|x| !x.is_empty())
-        .map(|x| SecretString::from(x.clone()))
+    s.as_ref().filter(|x| !x.is_empty()).map(|x| SecretString::from(x.clone()))
 }
 
 fn plain(s: &Option<String>) -> Option<String> {
@@ -294,12 +292,7 @@ impl ItemData {
             } else {
                 None
             };
-            custom.push(CustomField {
-                name,
-                value: value.into(),
-                kind,
-                linked,
-            });
+            custom.push(CustomField { name, value: value.into(), kind, linked });
         }
         let login = v.login.as_ref();
         let login_uris: &[bitwarden_vault::LoginUriView] =
@@ -328,10 +321,7 @@ impl ItemData {
                     IdentityField::PassportNumber => &i.passport_number,
                     IdentityField::LicenseNumber => &i.license_number,
                 };
-                IdentityField::ALL
-                    .into_iter()
-                    .filter_map(|f| Some((f, secret(pick(f))?)))
-                    .collect()
+                IdentityField::ALL.into_iter().filter_map(|f| Some((f, secret(pick(f))?))).collect()
             })
             .unwrap_or_default();
         let card = v.card.as_ref();
@@ -379,14 +369,8 @@ impl ItemData {
                     })
                 })
                 .collect(),
-            ssh_private: v
-                .ssh_key
-                .as_ref()
-                .and_then(|s| secret(&Some(s.private_key.clone()))),
-            ssh_public: v
-                .ssh_key
-                .as_ref()
-                .and_then(|s| secret(&Some(s.public_key.clone()))),
+            ssh_private: v.ssh_key.as_ref().and_then(|s| secret(&Some(s.private_key.clone()))),
+            ssh_public: v.ssh_key.as_ref().and_then(|s| secret(&Some(s.public_key.clone()))),
             card_number: card.and_then(|c| secret(&c.number)),
             card_code: card.and_then(|c| secret(&c.code)),
             card_expiry: expiry,
@@ -404,10 +388,9 @@ impl ItemData {
     pub fn scope(&self) -> VaultScope {
         match &self.org_name {
             None => VaultScope::Personal,
-            Some(org) => VaultScope::Org {
-                org: org.clone(),
-                collection: self.collections.first().cloned(),
-            },
+            Some(org) => {
+                VaultScope::Org { org: org.clone(), collection: self.collections.first().cloned() }
+            }
         }
     }
 
@@ -418,10 +401,7 @@ impl ItemData {
             VaultScope::Org { org, collection } => {
                 let Some(oid) = self.org_id else { return false };
                 let org_ok = org.eq_ignore_ascii_case(&oid.to_string())
-                    || self
-                        .org_name
-                        .as_deref()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(org));
+                    || self.org_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case(org));
                 org_ok
                     && collection.as_ref().is_none_or(|c| {
                         self.collections.iter().any(|n| n.eq_ignore_ascii_case(c))
@@ -484,10 +464,7 @@ impl ItemData {
 
     /// Value of one concrete selector. `All` is not accepted here.
     pub fn read(&self, sel: &FieldSelector) -> Result<SecretString> {
-        let unavailable = |r| BackendError::FieldUnavailable {
-            field: sel.to_string(),
-            reason: r,
-        };
+        let unavailable = |r| BackendError::FieldUnavailable { field: sel.to_string(), reason: r };
         let check = |v: Option<&str>| match v {
             None => Err(unavailable(FieldUnavailableReason::Missing)),
             Some("") => Err(unavailable(FieldUnavailableReason::Empty)),
@@ -552,15 +529,12 @@ impl ItemData {
             FieldSelector::CardBrand => from_str(&self.card_brand),
             FieldSelector::CardExpMonth => from_str(&self.card_exp_month),
             FieldSelector::CardExpYear => from_str(&self.card_exp_year),
-            FieldSelector::Identity(f) => check(
-                self.identity
-                    .iter()
-                    .find(|(k, _)| k == f)
-                    .map(|(_, v)| v.expose_secret()),
-            ),
-            FieldSelector::Attachment(_) | FieldSelector::AttachmentId(_) => Err(
-                BackendError::Internal("attachments are read with read_attachment".into()),
-            ),
+            FieldSelector::Identity(f) => {
+                check(self.identity.iter().find(|(k, _)| k == f).map(|(_, v)| v.expose_secret()))
+            }
+            FieldSelector::Attachment(_) | FieldSelector::AttachmentId(_) => {
+                Err(BackendError::Internal("attachments are read with read_attachment".into()))
+            }
             FieldSelector::All => Err(BackendError::Internal("unexpanded selector".into())),
         }
     }
@@ -572,11 +546,8 @@ impl ItemData {
             if s.touches_agent_field() {
                 return Err(BackendError::Forbidden);
             }
-            let concrete = if matches!(s, FieldSelector::All) {
-                self.expand_all()
-            } else {
-                vec![s.clone()]
-            };
+            let concrete =
+                if matches!(s, FieldSelector::All) { self.expand_all() } else { vec![s.clone()] };
             for c in concrete {
                 if out.iter().any(|(x, _)| *x == c) {
                     continue;
@@ -621,16 +592,8 @@ impl ItemData {
             uris: self
                 .uris
                 .iter()
-                .zip(
-                    self.uri_match
-                        .iter()
-                        .copied()
-                        .chain(std::iter::repeat(None)),
-                )
-                .map(|(u, m)| sesa_core::secret::UriSpec {
-                    uri: u.clone(),
-                    match_type: m,
-                })
+                .zip(self.uri_match.iter().copied().chain(std::iter::repeat(None)))
+                .map(|(u, m)| sesa_core::secret::UriSpec { uri: u.clone(), match_type: m })
                 .collect(),
             attachments: self
                 .attachments
@@ -655,10 +618,8 @@ impl ItemData {
                 FieldSelector::Notes => ("Notes".into(), false),
                 FieldSelector::Uri(n) => (format!("URI {}", n + 1), false),
                 FieldSelector::Custom(n) => {
-                    let hidden = self
-                        .custom
-                        .iter()
-                        .any(|c| c.name == *n && c.kind == FieldKind::Hidden);
+                    let hidden =
+                        self.custom.iter().any(|c| c.name == *n && c.kind == FieldKind::Hidden);
                     (n.clone(), hidden)
                 }
                 FieldSelector::SshPrivateKey => ("SSH private key".into(), true),
@@ -739,21 +700,10 @@ const MAX_HISTORY: usize = 5;
 pub fn apply_history(view: &mut CipherView, original: &CipherView) {
     let now = Utc::now();
     let mut changes: Vec<PasswordHistoryView> = Vec::new();
-    let old_pw = original
-        .login
-        .as_ref()
-        .and_then(|l| l.password.as_deref())
-        .unwrap_or("");
-    let new_pw = view
-        .login
-        .as_ref()
-        .and_then(|l| l.password.as_deref())
-        .unwrap_or("");
+    let old_pw = original.login.as_ref().and_then(|l| l.password.as_deref()).unwrap_or("");
+    let new_pw = view.login.as_ref().and_then(|l| l.password.as_deref()).unwrap_or("");
     if !old_pw.is_empty() && old_pw != new_pw {
-        changes.push(PasswordHistoryView {
-            password: old_pw.to_owned(),
-            last_used_date: now,
-        });
+        changes.push(PasswordHistoryView { password: old_pw.to_owned(), last_used_date: now });
     }
     let hidden = |v: &CipherView| -> Vec<(String, String)> {
         v.fields
@@ -771,10 +721,8 @@ pub fn apply_history(view: &mut CipherView, original: &CipherView) {
     let current = hidden(view);
     for (n, old) in hidden(original) {
         if !current.iter().any(|(cn, cv)| *cn == n && *cv == old) {
-            changes.push(PasswordHistoryView {
-                password: format!("{n}: {old}"),
-                last_used_date: now,
-            });
+            changes
+                .push(PasswordHistoryView { password: format!("{n}: {old}"), last_used_date: now });
         }
     }
     if changes.is_empty() {
@@ -829,19 +777,12 @@ pub fn new_view_json(item: &sesa_backend::CreateItem) -> Result<Value> {
     for f in &item.fields {
         sesa_core::secret::validate_custom_name(&f.name).map_err(|_| BackendError::Forbidden)?;
     }
-    if item
-        .meta
-        .iter()
-        .any(|(n, _)| !sesa_core::secret::is_meta_field(n))
-    {
+    if item.meta.iter().any(|(n, _)| !sesa_core::secret::is_meta_field(n)) {
         return Err(BackendError::Forbidden);
     }
     let secret = item.secret_value.expose_secret();
-    let mut fields: Vec<Value> = item
-        .fields
-        .iter()
-        .map(|f| field_json(&f.name, &f.value, custom_kind(f.kind)))
-        .collect();
+    let mut fields: Vec<Value> =
+        item.fields.iter().map(|f| field_json(&f.name, &f.value, custom_kind(f.kind))).collect();
     fields.extend(item.meta.iter().map(|(n, v)| field_json(n, v, 0)));
     let ssh = item.kind == NewItemKind::SshKey;
     let mut notes = if ssh { None } else { item.notes.clone() };
@@ -1000,15 +941,8 @@ pub fn apply_update(view: &mut CipherView, e: &sesa_backend::UpdateItem) -> Resu
     }
     for f in &e.set_fields {
         let fields = view.fields.get_or_insert_with(Vec::new);
-        let kind = if custom_kind(f.kind) == 2 {
-            FieldType::Boolean
-        } else {
-            FieldType::Text
-        };
-        match fields
-            .iter_mut()
-            .find(|x| x.name.as_deref() == Some(f.name.as_str()))
-        {
+        let kind = if custom_kind(f.kind) == 2 { FieldType::Boolean } else { FieldType::Text };
+        match fields.iter_mut().find(|x| x.name.as_deref() == Some(f.name.as_str())) {
             Some(x) => {
                 if x.r#type == FieldType::Hidden {
                     return Err(BackendError::Forbidden);
@@ -1170,26 +1104,14 @@ mod tests {
         let r = |s| i.read(&s).map(|v| v.expose_secret().to_owned());
         assert_eq!(r(FieldSelector::Username).unwrap(), "alice");
         assert_eq!(r(FieldSelector::Uri(1)).unwrap(), "https://b.example");
-        assert!(matches!(
-            r(FieldSelector::Uri(2)),
-            Err(BackendError::FieldUnavailable { .. })
-        ));
-        assert!(matches!(
-            r(FieldSelector::Notes),
-            Err(BackendError::FieldUnavailable { .. })
-        ));
+        assert!(matches!(r(FieldSelector::Uri(2)), Err(BackendError::FieldUnavailable { .. })));
+        assert!(matches!(r(FieldSelector::Notes), Err(BackendError::FieldUnavailable { .. })));
         assert_eq!(r(FieldSelector::Custom("region".into())).unwrap(), "eu");
         assert!(matches!(
             r(FieldSelector::Custom("Region".into())),
-            Err(BackendError::FieldUnavailable {
-                reason: FieldUnavailableReason::Missing,
-                ..
-            })
+            Err(BackendError::FieldUnavailable { reason: FieldUnavailableReason::Missing, .. })
         ));
-        assert!(matches!(
-            r(FieldSelector::Custom("agent_x".into())),
-            Err(BackendError::Forbidden)
-        ));
+        assert!(matches!(r(FieldSelector::Custom("agent_x".into())), Err(BackendError::Forbidden)));
         let code = r(FieldSelector::Totp).unwrap();
         assert_eq!(code.len(), 6);
         assert!(code.chars().all(|c| c.is_ascii_digit()));
@@ -1230,32 +1152,18 @@ mod tests {
         });
         i.username = None;
         let r = |n: &str| {
-            i.read(&FieldSelector::Custom(n.into()))
-                .map(|v| v.expose_secret().to_owned())
+            i.read(&FieldSelector::Custom(n.into())).map(|v| v.expose_secret().to_owned())
         };
         assert_eq!(r("pw link").unwrap(), "hunter2");
-        assert!(matches!(
-            r("dangling"),
-            Err(BackendError::FieldUnavailable { .. })
-        ));
+        assert!(matches!(r("dangling"), Err(BackendError::FieldUnavailable { .. })));
         assert!(matches!(
             r("no notes"),
-            Err(BackendError::FieldUnavailable {
-                reason: FieldUnavailableReason::Missing,
-                ..
-            })
+            Err(BackendError::FieldUnavailable { reason: FieldUnavailableReason::Missing, .. })
         ));
         // `*` does not duplicate the property under the linked name
-        assert!(
-            !i.expand_all()
-                .contains(&FieldSelector::Custom("pw link".into()))
-        );
+        assert!(!i.expand_all().contains(&FieldSelector::Custom("pw link".into())));
         let sum = i.summary();
-        let d = sum
-            .fields
-            .iter()
-            .find(|f| f.label == "pw link")
-            .expect("descriptor");
+        let d = sum.fields.iter().find(|f| f.label == "pw link").expect("descriptor");
         assert_eq!(d.linked_to.as_deref(), Some("password"));
         assert!(d.secret);
         assert!(sum.fields.iter().all(|f| f.label != "dangling"));
@@ -1286,14 +1194,8 @@ mod tests {
             linked: LinkedTarget::from_linked_id(418),
         });
         let r = |s: FieldSelector| i.read(&s).map(|v| v.expose_secret().to_owned());
-        assert_eq!(
-            r(FieldSelector::Custom("who".into())).unwrap(),
-            "Ada Lovelace"
-        );
-        assert_eq!(
-            r(FieldSelector::Identity(IdentityField::FirstName)).unwrap(),
-            "Ada"
-        );
+        assert_eq!(r(FieldSelector::Custom("who".into())).unwrap(), "Ada Lovelace");
+        assert_eq!(r(FieldSelector::Identity(IdentityField::FirstName)).unwrap(), "Ada");
         assert!(r(FieldSelector::Identity(IdentityField::City)).is_err());
         let sum = i.summary();
         let ssn = sum
@@ -1326,26 +1228,13 @@ mod tests {
     #[test]
     fn expand_all_hides_agent_fields_and_dedups() {
         let i = test_item("DB");
-        let all = i
-            .read_many(&[FieldSelector::All, FieldSelector::Username])
-            .unwrap();
+        let all = i.read_many(&[FieldSelector::All, FieldSelector::Username]).unwrap();
         let sels: Vec<_> = all.iter().map(|(s, _)| s.to_string()).collect();
         assert_eq!(
             sels,
-            [
-                "username",
-                "password",
-                "totp",
-                "uri",
-                "uri[1]",
-                "field:region",
-                "field:api_secret"
-            ]
+            ["username", "password", "totp", "uri", "uri[1]", "field:region", "field:api_secret"]
         );
-        assert!(
-            i.read_many(&[FieldSelector::Custom("AGENT_x".into())])
-                .is_err()
-        );
+        assert!(i.read_many(&[FieldSelector::Custom("AGENT_x".into())]).is_err());
     }
 
     #[test]
@@ -1354,11 +1243,7 @@ mod tests {
         let s = i.summary();
         let dbg = format!("{s:?} {i:?}");
         assert!(!dbg.contains("hunter2") && !dbg.contains("agent_x") && !dbg.contains("s3"));
-        assert!(
-            s.fields
-                .iter()
-                .any(|f| f.selector == FieldSelector::Password && f.secret)
-        );
+        assert!(s.fields.iter().any(|f| f.selector == FieldSelector::Password && f.secret));
         assert!(s.fields.iter().any(|f| f.label == "api_secret" && f.secret));
         assert!(s.fields.iter().any(|f| f.label == "region" && !f.secret));
         assert_eq!(s.scope, VaultScope::Personal);
@@ -1371,19 +1256,11 @@ mod tests {
         let err = i.read(&FieldSelector::Username).unwrap_err();
         assert!(matches!(
             err,
-            BackendError::FieldUnavailable {
-                reason: FieldUnavailableReason::Empty,
-                ..
-            }
+            BackendError::FieldUnavailable { reason: FieldUnavailableReason::Empty, .. }
         ));
         assert_eq!(err.to_string(), "field \"username\" is empty");
         assert!(!i.expand_all().contains(&FieldSelector::Username));
-        assert!(
-            !i.summary()
-                .fields
-                .iter()
-                .any(|f| f.selector == FieldSelector::Username)
-        );
+        assert!(!i.summary().fields.iter().any(|f| f.selector == FieldSelector::Username));
         assert!(i.read_many(&[FieldSelector::All]).is_ok());
     }
 
@@ -1458,23 +1335,13 @@ mod tests {
         assert_eq!(l.username.as_deref(), Some("admin"));
         assert_eq!(l.uris.as_ref().unwrap().len(), 1);
         assert!(
-            v.fields
-                .as_ref()
-                .unwrap()
-                .iter()
-                .any(|f| f.name.as_deref() == Some("sesa_secret_id"))
+            v.fields.as_ref().unwrap().iter().any(|f| f.name.as_deref() == Some("sesa_secret_id"))
         );
         let v = view_of(&new_item(FieldSelector::Custom("token".into()), SecureNote));
         assert!(v.login.is_none());
         let f = v.fields.unwrap();
-        let t = f
-            .iter()
-            .find(|f| f.name.as_deref() == Some("token"))
-            .unwrap();
-        assert_eq!(
-            (t.r#type, t.value.as_deref()),
-            (FieldType::Hidden, Some("p4ss-dummy"))
-        );
+        let t = f.iter().find(|f| f.name.as_deref() == Some("token")).unwrap();
+        assert_eq!((t.r#type, t.value.as_deref()), (FieldType::Hidden, Some("p4ss-dummy")));
         // note + password is not possible; reserved names are refused
         assert!(new_view_json(&new_item(FieldSelector::Password, SecureNote)).is_err());
         assert!(matches!(
@@ -1502,11 +1369,7 @@ mod tests {
         let base = v.clone();
         assert!(apply_secret(&mut v2, &FieldSelector::Custom("tok".into()), "t1").unwrap());
         apply_history(&mut v2, &base);
-        assert_eq!(
-            v2.password_history.as_ref().unwrap().len(),
-            1,
-            "creation adds no history"
-        );
+        assert_eq!(v2.password_history.as_ref().unwrap().len(), 1, "creation adds no history");
         let base2 = v2.clone();
         assert!(apply_secret(&mut v2, &FieldSelector::Custom("tok".into()), "t2").unwrap());
         apply_history(&mut v2, &base2);
@@ -1547,15 +1410,8 @@ mod tests {
         assert!(!apply_update(&mut v, &e).unwrap());
         let p = proposal_of(&v);
         assert_eq!(p.name, "sw1-admin");
-        assert_eq!(
-            p.uris[0].match_type,
-            Some(sesa_core::secret::UriMatch::Host)
-        );
-        assert_eq!(
-            p.fields.len(),
-            1,
-            "meta and hidden fields are not part of a proposal"
-        );
+        assert_eq!(p.uris[0].match_type, Some(sesa_core::secret::UriMatch::Host));
+        assert_eq!(p.fields.len(), 1, "meta and hidden fields are not part of a proposal");
         assert_eq!(p.fields[0].value, "dc2");
         assert!(!format!("{p:?}").contains("p4ss-dummy"));
     }
@@ -1568,25 +1424,16 @@ mod tests {
         i.org_name = Some("Team".into());
         i.collections = vec!["agents".into()];
         i.collection_ids = vec![Uuid::new_v4()];
-        assert!(i.in_scope(&VaultScope::Org {
-            org: "team".into(),
-            collection: None
-        }));
+        assert!(i.in_scope(&VaultScope::Org { org: "team".into(), collection: None }));
         assert!(i.in_scope(&VaultScope::Org {
             org: org.to_string(),
             collection: Some("AGENTS".into())
         }));
-        assert!(!i.in_scope(&VaultScope::Org {
-            org: "team".into(),
-            collection: Some("x".into())
-        }));
+        assert!(!i.in_scope(&VaultScope::Org { org: "team".into(), collection: Some("x".into()) }));
         assert!(!i.in_scope(&VaultScope::Personal));
         assert_eq!(
             i.scope(),
-            VaultScope::Org {
-                org: "Team".into(),
-                collection: Some("agents".into())
-            }
+            VaultScope::Org { org: "Team".into(), collection: Some("agents".into()) }
         );
     }
 }

@@ -33,11 +33,7 @@ fn binaries_old_copy_shadows_new() {
     let c = analyze_binary(
         "sesa",
         &[
-            bin(
-                "/home/u/.local/bin/sesa",
-                "/home/u/.local/bin/sesa",
-                Some("0.2.5"),
-            ),
+            bin("/home/u/.local/bin/sesa", "/home/u/.local/bin/sesa", Some("0.2.5")),
             bin("/usr/bin/sesa", "/usr/bin/sesa", Some("0.2.7")),
         ],
     );
@@ -50,11 +46,7 @@ fn binaries_old_copy_shadows_new() {
 fn binaries_symlink_chain_is_noted() {
     let c = analyze_binary(
         "sesad",
-        &[bin(
-            "/home/u/bin/sesad",
-            "/home/u/.local/bin/sesad",
-            Some("0.2.7"),
-        )],
+        &[bin("/home/u/bin/sesad", "/home/u/.local/bin/sesad", Some("0.2.7"))],
     );
     assert_eq!(c.status, Status::Info);
     assert!(c.detail.contains("symlink into another directory"));
@@ -66,10 +58,7 @@ fn binaries_gui_compared_by_fingerprint() {
     let mut b = bin("/b/sesa-gui", "/b/sesa-gui", None);
     a.fingerprint = Some("x".into());
     b.fingerprint = Some("y".into());
-    assert_eq!(
-        analyze_binary("sesa-gui", &[a.clone(), b]).status,
-        Status::Warn
-    );
+    assert_eq!(analyze_binary("sesa-gui", &[a.clone(), b]).status, Status::Warn);
     let mut same = bin("/b/sesa-gui", "/b/sesa-gui", None);
     same.fingerprint = Some("x".into());
     assert_eq!(analyze_binary("sesa-gui", &[a, same]).status, Status::Ok);
@@ -97,10 +86,7 @@ fn path_search_dedups_directories() {
 
 #[test]
 fn version_output() {
-    assert_eq!(
-        parse_version_output("sesad 0.2.7+abc\n").as_deref(),
-        Some("0.2.7+abc")
-    );
+    assert_eq!(parse_version_output("sesad 0.2.7+abc\n").as_deref(), Some("0.2.7+abc"));
     assert_eq!(parse_version_output("usage: x"), None);
 }
 
@@ -110,25 +96,14 @@ fn systemctl_show_and_sandbox() {
         "LoadState=loaded\nUnitFileState=enabled\nActiveState=active\nFragmentPath=/usr/lib/systemd/user/sesad.service\n",
     );
     assert_eq!(u.load, "loaded");
-    assert_eq!(
-        u.fragment,
-        Some(PathBuf::from("/usr/lib/systemd/user/sesad.service"))
-    );
+    assert_eq!(u.fragment, Some(PathBuf::from("/usr/lib/systemd/user/sesad.service")));
     let unit = "[Service]\n# PrivateTmp=yes\nNoNewPrivileges=yes\nProtectHome=read-only\nPrivateTmp=no\nProtectSystem=strict\n";
-    assert_eq!(
-        sandbox_directives(unit),
-        vec!["ProtectHome=read-only", "ProtectSystem=strict"]
-    );
+    assert_eq!(sandbox_directives(unit), vec!["ProtectHome=read-only", "ProtectSystem=strict"]);
     assert!(sandbox_directives("[Service]\nNoNewPrivileges=yes\n").is_empty());
 }
 
 fn unit(load: &str, file: &str, active: &str) -> UnitState {
-    UnitState {
-        load: load.into(),
-        file_state: file.into(),
-        active: active.into(),
-        fragment: None,
-    }
+    UnitState { load: load.into(), file_state: file.into(), active: active.into(), fragment: None }
 }
 
 #[test]
@@ -138,19 +113,10 @@ fn unit_states() {
     let c = unit_check(&unit("loaded", "disabled", "inactive"), None, true, &[]);
     assert_eq!(c.status, Status::Warn);
     assert!(c.fix.unwrap().contains("enable --now"));
-    let c = unit_check(
-        &unit("loaded", "enabled", "active"),
-        None,
-        true,
-        &["PrivateTmp=yes".into()],
-    );
+    let c =
+        unit_check(&unit("loaded", "enabled", "active"), None, true, &["PrivateTmp=yes".into()]);
     assert_eq!(c.status, Status::Fail);
-    let c = unit_check(
-        &unit("loaded", "enabled", "active"),
-        Some("sesad.service"),
-        true,
-        &[],
-    );
+    let c = unit_check(&unit("loaded", "enabled", "active"), Some("sesad.service"), true, &[]);
     assert_eq!(c.status, Status::Ok);
     // enabled, but the running daemon was started by hand
     let c = unit_check(&unit("loaded", "enabled", "inactive"), None, true, &[]);
@@ -168,10 +134,7 @@ fn linger_cases() {
     let c = linger_check(Some(false), true, "anna");
     assert_eq!(c.status, Status::Warn);
     assert_eq!(c.fix.as_deref(), Some("sudo loginctl enable-linger anna"));
-    assert_eq!(
-        linger_check(Some(false), false, "anna").status,
-        Status::Info
-    );
+    assert_eq!(linger_check(Some(false), false, "anna").status, Status::Info);
     assert_eq!(linger_check(Some(true), true, "anna").status, Status::Ok);
 }
 
@@ -180,12 +143,7 @@ fn polkit_cases() {
     assert_eq!(polkit_check(false, PkAction::Present, true, true).len(), 1);
     let v = polkit_check(true, PkAction::Missing, true, true);
     assert_eq!(v[0].status, Status::Warn);
-    assert!(
-        v[0].fix
-            .as_ref()
-            .unwrap()
-            .contains("/usr/share/polkit-1/actions")
-    );
+    assert!(v[0].fix.as_ref().unwrap().contains("/usr/share/polkit-1/actions"));
     let v = polkit_check(true, PkAction::NoPolkit, false, false);
     assert_eq!(v.len(), 1);
     let v = polkit_check(true, PkAction::Present, false, true);
@@ -198,28 +156,14 @@ fn polkit_cases() {
 fn gui_binary_and_running() {
     let cands = vec![PathBuf::from("/usr/bin/sesa-gui")];
     assert_eq!(gui_binary_check(&cands, &[true], true).status, Status::Ok);
-    assert_eq!(
-        gui_binary_check(&cands, &[false], true).status,
-        Status::Warn
-    );
-    assert_eq!(
-        gui_binary_check(&cands, &[false], false).status,
-        Status::Info
-    );
+    assert_eq!(gui_binary_check(&cands, &[false], true).status, Status::Warn);
+    assert_eq!(gui_binary_check(&cands, &[false], false).status, Status::Info);
     assert_eq!(gui_running_check(&[], &cands).status, Status::Info);
-    let stale = GuiProc {
-        pid: 7,
-        exe: "/usr/bin/sesa-gui".into(),
-        deleted: true,
-    };
+    let stale = GuiProc { pid: 7, exe: "/usr/bin/sesa-gui".into(), deleted: true };
     let c = gui_running_check(&[stale], &cands);
     assert_eq!(c.status, Status::Warn);
     assert!(c.fix.unwrap().contains("pkill -x sesa-gui"));
-    let other = GuiProc {
-        pid: 8,
-        exe: "/opt/x/sesa-gui".into(),
-        deleted: false,
-    };
+    let other = GuiProc { pid: 8, exe: "/opt/x/sesa-gui".into(), deleted: false };
     // a candidate that does not exist cannot be compared: ok (not /usr/bin, which may exist)
     let missing = vec![PathBuf::from("/nonexistent/sesa-test/sesa-gui")];
     assert_eq!(gui_running_check(&[other], &missing).status, Status::Ok);
@@ -235,37 +179,21 @@ fn tray_cases() {
     assert_eq!(tray_check(false, None).status, Status::Info);
     let c = tray_check(true, Some(false));
     assert_eq!(c.status, Status::Warn);
-    assert!(
-        c.fix
-            .unwrap()
-            .contains("gnome-shell-extension-appindicator")
-    );
+    assert!(c.fix.unwrap().contains("gnome-shell-extension-appindicator"));
     assert_eq!(tray_check(true, Some(true)).status, Status::Ok);
     assert_eq!(tray_check(true, None).status, Status::Info);
 }
 
 #[test]
 fn daemon_version_and_exe() {
-    assert_eq!(
-        version_check(Some("0.2.7"), "0.2.7", Some("0.2.7")).status,
-        Status::Ok
-    );
-    assert_eq!(
-        version_check(Some("0.2.6"), "0.2.7", None).status,
-        Status::Warn
-    );
+    assert_eq!(version_check(Some("0.2.7"), "0.2.7", Some("0.2.7")).status, Status::Ok);
+    assert_eq!(version_check(Some("0.2.6"), "0.2.7", None).status, Status::Warn);
     let c = version_check(Some("0.2.7"), "0.2.7", Some("0.2.8"));
     assert_eq!(c.status, Status::Warn);
     assert!(c.title.contains("0.2.8"));
     assert_eq!(version_check(None, "0.2.7", None).status, Status::Warn);
-    assert_eq!(
-        exe_check(Some(("/usr/bin/sesad".into(), true))).status,
-        Status::Fail
-    );
-    assert_eq!(
-        exe_check(Some(("/usr/bin/sesad".into(), false))).status,
-        Status::Ok
-    );
+    assert_eq!(exe_check(Some(("/usr/bin/sesad".into(), true))).status, Status::Fail);
+    assert_eq!(exe_check(Some(("/usr/bin/sesad".into(), false))).status, Status::Ok);
     assert_eq!(exe_check(None).status, Status::Info);
     assert_eq!(split_deleted("/a/b (deleted)"), ("/a/b".to_owned(), true));
 }
@@ -295,10 +223,7 @@ fn held_and_relay() {
     assert!(c.detail.contains("hub.approver"));
     assert!(relay_check(true, true, false).is_some());
     assert!(relay_check(true, false, true).is_some());
-    assert!(
-        relay_check(true, false, false).is_none(),
-        "a plain relay host"
-    );
+    assert!(relay_check(true, false, false).is_none(), "a plain relay host");
     assert!(relay_check(false, true, true).is_none());
 }
 
@@ -324,52 +249,22 @@ fn hub_link_errors_map_to_hints() {
     let c = hub_link_check(&target("office", "attached", None));
     assert_eq!((c.status, c.id.as_str()), (Status::Ok, "hub.office.link"));
     let cases = [
-        (
-            "ssh_down",
-            "ssh: Could not resolve hostname varus",
-            "sesa hub attach office",
-        ),
-        (
-            "ssh_down",
-            "ssh exited (exit status: 0) without output",
-            "ssh sesa-hub-office",
-        ),
-        (
-            "ssh_down",
-            "channel 2: open failed: connect failed: No such file",
-            "--socket-path",
-        ),
-        (
-            "ssh_down",
-            "Connection reset by peer",
-            "AllowStreamLocalForwarding",
-        ),
+        ("ssh_down", "ssh: Could not resolve hostname varus", "sesa hub attach office"),
+        ("ssh_down", "ssh exited (exit status: 0) without output", "ssh sesa-hub-office"),
+        ("ssh_down", "channel 2: open failed: connect failed: No such file", "--socket-path"),
+        ("ssh_down", "Connection reset by peer", "AllowStreamLocalForwarding"),
         ("ssh_down", "Permission denied (publickey)", "IdentityFile"),
         ("vault_locked", "vault locked", "unlock"),
-        (
-            "not_enrolled",
-            "the hub does not know this key",
-            "approver add",
-        ),
+        ("not_enrolled", "the hub does not know this key", "approver add"),
         ("refused", "x", "refused"),
     ];
     for (state, err, want) in cases {
         let c = hub_link_check(&target("office", state, Some(err)));
         assert_ne!(c.status, Status::Ok, "{err}");
-        assert!(
-            c.fix.as_deref().unwrap_or("").contains(want),
-            "{err}: {:?}",
-            c.fix
-        );
+        assert!(c.fix.as_deref().unwrap_or("").contains(want), "{err}: {:?}", c.fix);
     }
-    assert_eq!(
-        hub_link_check(&target("o", "vault_locked", None)).status,
-        Status::Warn
-    );
-    assert_eq!(
-        hub_link_check(&target("o", "connecting", None)).status,
-        Status::Info
-    );
+    assert_eq!(hub_link_check(&target("o", "vault_locked", None)).status, Status::Warn);
+    assert_eq!(hub_link_check(&target("o", "connecting", None)).status, Status::Info);
     assert!(error_hint("ssh_down", "something unknown").is_none());
 }
 
@@ -382,22 +277,11 @@ fn ssh_block_checks() {
     let c = ssh_check("office", Some("varus"), Some(BLOCK), Some(dest), sock);
     assert_eq!(c.status, Status::Ok, "{c:?}");
     // alias unknown to ssh: ssh -G echoes the name
-    let c = ssh_check(
-        "office",
-        Some("varus"),
-        Some("hostname sesa-hub-office\n"),
-        Some(dest),
-        sock,
-    );
+    let c =
+        ssh_check("office", Some("varus"), Some("hostname sesa-hub-office\n"), Some(dest), sock);
     assert_eq!(c.status, Status::Fail);
     // the destination moved
-    let c = ssh_check(
-        "office",
-        Some("varus"),
-        Some(BLOCK),
-        Some("hostname 10.0.0.9\n"),
-        sock,
-    );
+    let c = ssh_check("office", Some("varus"), Some(BLOCK), Some("hostname 10.0.0.9\n"), sock);
     assert_eq!(c.status, Status::Warn);
     // wrong forward target
     let c = ssh_check(
@@ -414,14 +298,8 @@ fn ssh_block_checks() {
         assert_eq!(c.status, Status::Warn);
         assert!(c.title.contains("forward"));
     }
-    assert_eq!(
-        ssh_check("office", None, None, None, sock).status,
-        Status::Info
-    );
-    assert_eq!(
-        ssh_check("office", Some("v"), None, None, sock).status,
-        Status::Info
-    );
+    assert_eq!(ssh_check("office", None, None, None, sock).status, Status::Info);
+    assert_eq!(ssh_check("office", Some("v"), None, None, sock).status, Status::Info);
 }
 
 #[test]
@@ -429,18 +307,9 @@ fn version_relations() {
     assert_eq!(compare_versions("0.2.7", "0.2.7"), VersionRel::Same);
     assert_eq!(compare_versions("0.2.7+a", "0.2.7+b"), VersionRel::Build);
     assert_eq!(compare_versions("0.2.7", "0.2.8"), VersionRel::Differs);
-    assert_eq!(
-        hub_version_check("o", "0.2.8", Some("0.2.7"), "attached").status,
-        Status::Warn
-    );
-    assert_eq!(
-        hub_version_check("o", "0.2.8", Some("0.2.8"), "attached").status,
-        Status::Ok
-    );
-    assert_eq!(
-        hub_version_check("o", "0.2.8", None, "ssh_down").status,
-        Status::Info
-    );
+    assert_eq!(hub_version_check("o", "0.2.8", Some("0.2.7"), "attached").status, Status::Warn);
+    assert_eq!(hub_version_check("o", "0.2.8", Some("0.2.8"), "attached").status, Status::Ok);
+    assert_eq!(hub_version_check("o", "0.2.8", None, "ssh_down").status, Status::Info);
 }
 
 #[test]
@@ -494,24 +363,15 @@ fn serde_shape_is_stable() {
 #[test]
 fn desktop_entry_cases() {
     let entry = |exec: &str| format!("[Desktop Entry]\nType=Application\nExec={exec}\nIcon=sesa\n");
-    assert_eq!(
-        desktop_exec(&entry("/x/sesa-gui --background")).as_deref(),
-        Some("/x/sesa-gui")
-    );
+    assert_eq!(desktop_exec(&entry("/x/sesa-gui --background")).as_deref(), Some("/x/sesa-gui"));
     assert_eq!(desktop_exec("[Desktop Entry]\n"), None);
     let f = PathBuf::from("/home/u/.local/share/applications/sesa-gui.desktop");
     // a removed ~/bin copy: warn and offer the rm
-    let gone = vec![(
-        f.clone(),
-        entry("/nonexistent/sesa-test/sesa-gui --background"),
-    )];
+    let gone = vec![(f.clone(), entry("/nonexistent/sesa-test/sesa-gui --background"))];
     let c = desktop_entry_check(&gone, true, Some("/nonexistent/sesa-test"));
     assert_eq!(c.status, Status::Warn);
     assert!(c.detail.contains(SYSTEM_DESKTOP_ENTRY));
-    assert_eq!(
-        c.fix.as_deref(),
-        Some("rm /home/u/.local/share/applications/sesa-gui.desktop")
-    );
+    assert_eq!(c.fix.as_deref(), Some("rm /home/u/.local/share/applications/sesa-gui.desktop"));
     // a bare name not on PATH is broken too
     let bare = vec![(f.clone(), entry("sesa-gui"))];
     assert_eq!(

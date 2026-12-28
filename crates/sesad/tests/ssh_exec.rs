@@ -137,16 +137,12 @@ async fn open(agent: &mut Client, key: Option<&str>, command: &str) -> Response 
 
 /// The command string the daemon wants approved for an announced execution.
 fn cmd_of(r: &Response) -> String {
-    let Response::SshExecAgent { command, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::SshExecAgent { command, .. } = r else { panic!("{r:?}") };
     command.clone().expect("command")
 }
 
 fn socket_of(r: &Response) -> PathBuf {
-    let Response::SshExecAgent { socket, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::SshExecAgent { socket, .. } = r else { panic!("{r:?}") };
     socket.clone().expect("socket")
 }
 
@@ -179,13 +175,7 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
     let (mut agent, _) = h.pair(&mut ap, "ssh-agent-1").await;
     // vault key
     let r = open(&mut agent, Some("deploy key"), CMD).await;
-    let Response::SshExecAgent {
-        fingerprint,
-        key_name,
-        public_key,
-        ..
-    } = &r
-    else {
+    let Response::SshExecAgent { fingerprint, key_name, public_key, .. } = &r else {
         panic!("{r:?}")
     };
     assert_eq!(fingerprint.as_deref(), Some(k.fingerprint().as_str()));
@@ -196,12 +186,7 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
     assert_eq!(kc, format!("ssh -i {} {}", k.fingerprint(), &CMD[4..]));
     let p = ask(&mut agent, &mut ap, &kc).await;
     let PendingKind::CaptureCommand {
-        command,
-        captures,
-        context,
-        vault_login,
-        local_agent,
-        ..
+        command, captures, context, vault_login, local_agent, ..
     } = &p.kind
     else {
         panic!()
@@ -211,44 +196,21 @@ async fn the_approver_sees_the_key_the_daemon_derived() {
     assert_eq!(command, &kc);
     assert!(captures.is_empty());
     let c = context.as_deref().expect("context");
-    assert!(
-        c.contains("deploy key") && c.contains(&k.fingerprint()),
-        "{c}"
-    );
+    assert!(c.contains("deploy key") && c.contains(&k.fingerprint()), "{c}");
     // local agent: the line says so; the agent cannot choose the text
     let r = open(&mut agent, None, "ssh db1 uptime").await;
     assert_eq!(cmd_of(&r), "ssh db1 uptime");
-    assert!(matches!(
-        r,
-        Response::SshExecAgent {
-            socket: None,
-            fingerprint: None,
-            ..
-        }
-    ));
+    assert!(matches!(r, Response::SshExecAgent { socket: None, fingerprint: None, .. }));
     let p = ask(&mut agent, &mut ap, "ssh db1 uptime").await;
-    let PendingKind::CaptureCommand {
-        context,
-        vault_login,
-        local_agent,
-        ..
-    } = &p.kind
-    else {
+    let PendingKind::CaptureCommand { context, vault_login, local_agent, .. } = &p.kind else {
         panic!()
     };
     assert!(vault_login.is_none(), "{vault_login:?}");
     assert!(local_agent);
-    assert!(
-        context
-            .as_deref()
-            .unwrap()
-            .contains("local ssh-agent (not from the vault)")
-    );
+    assert!(context.as_deref().unwrap().contains("local ssh-agent (not from the vault)"));
     // a command that was never announced has no context line
     let p = ask(&mut agent, &mut ap, "ssh other uptime").await;
-    let PendingKind::CaptureCommand { context, .. } = &p.kind else {
-        panic!()
-    };
+    let PendingKind::CaptureCommand { context, .. } = &p.kind else { panic!() };
     assert!(context.is_none());
 }
 
@@ -296,33 +258,21 @@ async fn one_shot_agent_signs_only_after_the_approval_of_its_command() {
         })
         .expect("audit");
     let d = sign.detail.as_deref().unwrap();
-    assert!(
-        d.contains(&k.fingerprint()) && d.contains("hostname=web1.example.org"),
-        "{d}"
-    );
+    assert!(d.contains(&k.fingerprint()) && d.contains("hostname=web1.example.org"), "{d}");
     let all = serde_json::to_string(&events).unwrap();
     assert!(!all.contains("data to sign") && !all.contains("OPENSSH PRIVATE KEY"));
     // close: the socket is gone
-    let Response::SshExecAgent { id, .. } = r_id(&mut agent, &h, &k).await else {
-        panic!()
-    };
+    let Response::SshExecAgent { id, .. } = r_id(&mut agent, &h, &k).await else { panic!() };
     drop(id);
 }
 
 /// Opens a second execution just to check that `close` removes the socket.
 async fn r_id(agent: &mut Client, _h: &H, _k: &TestKey) -> Response {
     let r = open(agent, Some("deploy key"), "ssh web2 id").await;
-    let Response::SshExecAgent { id, socket, .. } = &r else {
-        panic!("{r:?}")
-    };
+    let Response::SshExecAgent { id, socket, .. } = &r else { panic!("{r:?}") };
     let sock = socket.clone().unwrap();
     assert!(sock.exists());
-    assert_eq!(
-        agent
-            .call(Request::SshExecAgentClose { id: id.clone() })
-            .await,
-        Response::Ok
-    );
+    assert_eq!(agent.call(Request::SshExecAgentClose { id: id.clone() }).await, Response::Ok);
     assert!(!sock.exists());
     r
 }
@@ -391,13 +341,7 @@ async fn bad_requests_are_refused() {
         assert!(matches!(r, Response::Error { .. }), "{key:?} {cmd}: {r:?}");
     }
     // control and invisible characters in the announced name never reach an approver
-    for bad_name in [
-        "web1\n",
-        "web1\x1b[2J",
-        "we\tb1",
-        "web1\u{202E}",
-        "web\u{200B}1",
-    ] {
+    for bad_name in ["web1\n", "web1\x1b[2J", "we\tb1", "web1\u{202E}", "web\u{200B}1"] {
         let r = agent
             .call(Request::SshExecAgentOpen {
                 key: None,
@@ -464,24 +408,18 @@ async fn open_fwd(agent: &mut Client, key: Option<&str>, command: &str, forward:
 }
 
 fn forward_socket_of(r: &Response) -> Option<PathBuf> {
-    let Response::SshExecAgent { forward_socket, .. } = r else {
-        panic!("{r:?}")
-    };
+    let Response::SshExecAgent { forward_socket, .. } = r else { panic!("{r:?}") };
     forward_socket.clone()
 }
 
 /// Gives the agent the whole account as its search scope (the forward socket lists in-scope keys).
 async fn scope_all(ap: &mut Client) {
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     let r = ap
         .call(Request::SetAgentScope {
             agent_id: agents[0].id,
             entries: Some(vec![sesa_core::scope::ScopeEntry::new(
-                sesa_core::scope::ScopeTarget::Account {
-                    account: AccountId::new("alice"),
-                },
+                sesa_core::scope::ScopeTarget::Account { account: AccountId::new("alice") },
             )]),
             show_uri_hosts: None,
             restrict_requests: None,
@@ -501,9 +439,7 @@ async fn next_sign_pending(ap: &mut Client) -> PendingApproval {
 }
 
 fn sign_info(p: &PendingApproval) -> SshSignInfo {
-    let PendingKind::Access { ssh, .. } = &p.kind else {
-        panic!()
-    };
+    let PendingKind::Access { ssh, .. } = &p.kind else { panic!() };
     *ssh.clone().unwrap()
 }
 
@@ -531,19 +467,11 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
     assert!(!w.sign(&k.blob(), b"data to sign").await);
     // the approver sees the forwarding line
     let p = ask(&mut agent, &mut ap, &kc).await;
-    let PendingKind::CaptureCommand { context, .. } = &p.kind else {
-        panic!()
-    };
+    let PendingKind::CaptureCommand { context, .. } = &p.kind else { panic!() };
     let c = context.as_deref().expect("context");
-    assert!(
-        c.contains("agent forwarding: sesa agent (each signature needs approval)"),
-        "{c}"
-    );
+    assert!(c.contains("agent forwarding: sesa agent (each signature needs approval)"), "{c}");
     ap.decide(p.id, true, GrantDuration::Once, Some(3600)).await;
-    assert_eq!(
-        agent.call(Request::WaitDecision { request_id: p.id }).await,
-        Response::Ok
-    );
+    assert_eq!(agent.call(Request::WaitDecision { request_id: p.id }).await, Response::Ok);
     // the approved command does NOT sign on the forward socket: the in-scope key is listed,
     // and a signature needs its own approval, marked as forwarded
     assert_eq!(w.identities().await, vec![k.blob()]);
@@ -560,9 +488,7 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
     assert_eq!(info.key_name, "deploy key");
     // without an onward host key (no session-bind) a forwarded signature can only be approved
     // once: a remembered approval would only be bound to the client-reported destination name
-    let resp = ap
-        .decide_raw(p.id, true, GrantDuration::For(3600), Some(3600), None, None)
-        .await;
+    let resp = ap.decide_raw(p.id, true, GrantDuration::For(3600), Some(3600), None, None).await;
     assert!(
         matches!(&resp, Response::Error { message, .. } if message.contains("only be approved once")),
         "{resp:?}"
@@ -570,13 +496,9 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
     ap.decide(p.id, true, GrantDuration::Once, Some(3600)).await;
     let (mut w, ok) = t.await.unwrap();
     assert!(ok);
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert!(
-        !grants
-            .iter()
-            .any(|g| g.mapping.to_string() == "SSH_SIGN=ssh.sign" && !g.once),
+        !grants.iter().any(|g| g.mapping.to_string() == "SSH_SIGN=ssh.sign" && !g.once),
         "{grants:?}"
     );
     // the next forwarded signature asks again
@@ -587,8 +509,7 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
     });
     let p2 = next_sign_pending(&mut ap).await;
     assert!(!sign_info(&p2).forwarded_via_verified);
-    ap.decide(p2.id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(p2.id, true, GrantDuration::Once, Some(3600)).await;
     let (_w, ok) = t.await.unwrap();
     assert!(ok);
     // audit: the forwarded signature carries the forwarded detail
@@ -601,20 +522,11 @@ async fn forwarding_marks_the_approved_string_and_every_signature_is_its_own_app
     }));
     assert!(events.iter().any(|e| {
         e.kind == AuditKind::SshExec
-            && e.detail
-                .as_deref()
-                .is_some_and(|d| d.starts_with("event=forward_open"))
+            && e.detail.as_deref().is_some_and(|d| d.starts_with("event=forward_open"))
     }));
     // close: both sockets are gone and the end is audited
-    let Response::SshExecAgent { id, .. } = &r else {
-        panic!()
-    };
-    assert_eq!(
-        agent
-            .call(Request::SshExecAgentClose { id: id.clone() })
-            .await,
-        Response::Ok
-    );
+    let Response::SshExecAgent { id, .. } = &r else { panic!() };
+    assert_eq!(agent.call(Request::SshExecAgentClose { id: id.clone() }).await, Response::Ok);
     assert!(!fsock.exists() && !osock.exists());
     let events = h.daemon.audit_tail(1000);
     assert!(events.iter().any(|e| {
@@ -669,10 +581,7 @@ async fn a_remembered_ssh_exec_grant_never_covers_forwarded_signatures() {
         })
         .await;
     assert_eq!(resp, Response::Ok, "{resp:?}");
-    assert_eq!(
-        agent.call(Request::WaitDecision { request_id: p.id }).await,
-        Response::Ok
-    );
+    assert_eq!(agent.call(Request::WaitDecision { request_id: p.id }).await, Response::Ok);
     // the plain string is not covered by that grant (a new approval is pending)
     let p2 = ask(&mut agent, &mut ap, &pc).await;
     drop(p2);
@@ -683,9 +592,7 @@ async fn a_remembered_ssh_exec_grant_never_covers_forwarded_signatures() {
     let p = next_sign_pending(&mut ap).await;
     assert!(sign_info(&p).forwarded_via.is_some());
     // denied: no signature
-    let resp = ap
-        .decide_raw(p.id, false, GrantDuration::Once, None, None, None)
-        .await;
+    let resp = ap.decide_raw(p.id, false, GrantDuration::Once, None, None, None).await;
     assert_eq!(resp, Response::Ok);
     assert!(!t.await.unwrap());
 }
@@ -728,9 +635,7 @@ async fn forwarding_is_refused_outside_the_allowlist_and_cannot_be_claimed() {
             wraps_secrets: false,
         })
         .await;
-    let Response::Error { code, message } = &r else {
-        panic!("{r:?}")
-    };
+    let Response::Error { code, message } = &r else { panic!("{r:?}") };
     assert_eq!(*code, ErrorCode::Forbidden);
     assert!(message.contains("forward_agent_hosts"), "{message}");
     // the marker is the daemon's: an announced `-A` is refused, with or without the flag
@@ -751,17 +656,13 @@ async fn a_host_key_discovery_is_approved_once_and_never_remembered() {
     let (mut agent, _) = h.pair(&mut ap, "ssh-agent-disc").await;
     let cmd = format!("ssh -J bastion web1 {}", sesa_core::model::DISCOVER_COMMAND);
     let p = ask(&mut agent, &mut ap, &cmd).await;
-    let resp = ap
-        .decide_raw(p.id, true, GrantDuration::For(3600), Some(3600), None, None)
-        .await;
+    let resp = ap.decide_raw(p.id, true, GrantDuration::For(3600), Some(3600), None, None).await;
     assert!(
         matches!(&resp, Response::Error { message, .. } if message.contains("only be approved once")),
         "{resp:?}"
     );
     // once works, and no grant was made
     ap.decide(p.id, true, GrantDuration::Once, Some(3600)).await;
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert!(grants.iter().all(|g| g.once), "{grants:?}");
 }

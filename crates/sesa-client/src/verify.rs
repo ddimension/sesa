@@ -106,9 +106,7 @@ impl Extract {
             return Err("the extracted value is empty".into());
         }
         if v.len() > MAX_CANDIDATE_BYTES {
-            return Err(format!(
-                "the candidate is too large (limit {MAX_CANDIDATE_BYTES} bytes)"
-            ));
+            return Err(format!("the candidate is too large (limit {MAX_CANDIDATE_BYTES} bytes)"));
         }
         Ok(v)
     }
@@ -119,9 +117,7 @@ fn bad_extract() -> String {
 }
 
 fn trim_newline(s: &str) -> &str {
-    s.strip_suffix("\r\n")
-        .or_else(|| s.strip_suffix('\n'))
-        .unwrap_or(s)
+    s.strip_suffix("\r\n").or_else(|| s.strip_suffix('\n')).unwrap_or(s)
 }
 
 fn scalar(v: Option<&serde_json::Value>, what: &str) -> Result<String, String> {
@@ -130,9 +126,7 @@ fn scalar(v: Option<&serde_json::Value>, what: &str) -> Result<String, String> {
         Some(Value::String(s)) => Ok(s.clone()),
         Some(Value::Number(n)) => Ok(n.to_string()),
         Some(Value::Bool(b)) => Ok(b.to_string()),
-        Some(_) => Err(format!(
-            "{what} does not point to a string, number or boolean"
-        )),
+        Some(_) => Err(format!("{what} does not point to a string, number or boolean")),
         None => Err(format!("{what} does not exist")),
     }
 }
@@ -185,11 +179,7 @@ fn env_unquote(v: &str) -> String {
     if let Some(rest) = v.strip_prefix('\'') {
         return rest.split('\'').next().unwrap_or_default().to_owned();
     }
-    v.split(" #")
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_owned()
+    v.split(" #").next().unwrap_or_default().trim_end().to_owned()
 }
 
 /// A candidate ready to send.
@@ -247,42 +237,24 @@ pub fn from_project_file(
 }
 
 fn finish_file(f: FileBytes, extract: &Extract, attachment: bool) -> Result<Candidate, String> {
-    let source = VerifySource::File {
-        path: f.display_path.clone(),
-    };
+    let source = VerifySource::File { path: f.display_path.clone() };
     if attachment {
         check_attachment_extract(extract)?;
-        return Ok(Candidate {
-            value: wire(&f),
-            binary: true,
-            source,
-        });
+        return Ok(Candidate { value: wire(&f), binary: true, source });
     }
-    Ok(Candidate {
-        value: text_from(&f.bytes, extract)?,
-        binary: false,
-        source,
-    })
+    Ok(Candidate { value: text_from(&f.bytes, extract)?, binary: false, source })
 }
 
 /// Candidate from literal text (`literal`, stdin): `whole` trims one trailing newline.
 pub fn from_text(text: &str, extract: &Extract, source: VerifySource) -> Result<Candidate, String> {
-    Ok(Candidate {
-        value: SecretValue::new(extract.apply(text)?),
-        binary: false,
-        source,
-    })
+    Ok(Candidate { value: SecretValue::new(extract.apply(text)?), binary: false, source })
 }
 
 /// Outcome of preparing a command candidate.
 pub enum CommandCandidate {
     Ready(Candidate),
-    Pending {
-        request_id: sesa_core::ids::RequestId,
-    },
-    Denied {
-        reason: String,
-    },
+    Pending { request_id: sesa_core::ids::RequestId },
+    Denied { reason: String },
 }
 
 /// Runs `command` like a capture-only run (ADR 0009 / P2.7c): the daemon asks the user to
@@ -309,15 +281,7 @@ pub async fn from_command(
             .capture_command_blocking(display.clone(), cwd.clone(), names, reason.to_owned())
             .await
     } else {
-        client
-            .capture_command(
-                display.clone(),
-                cwd.clone(),
-                names,
-                reason.to_owned(),
-                false,
-            )
-            .await
+        client.capture_command(display.clone(), cwd.clone(), names, reason.to_owned(), false).await
     }
     .map_err(|e| e.to_string())?;
     match approval {
@@ -363,10 +327,8 @@ pub async fn from_command(
             }
             buf.extend_from_slice(&chunk[..n]);
         }
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| format!("cannot wait for the command: {}", e.kind()))?;
+        let status =
+            child.wait().await.map_err(|e| format!("cannot wait for the command: {}", e.kind()))?;
         Ok((buf, status))
     };
     let (buf, status) = tokio::time::timeout(COMMAND_TIMEOUT, read)
@@ -374,10 +336,7 @@ pub async fn from_command(
         .map_err(|_| "the command timed out".to_owned())??;
     let buf = zeroize::Zeroizing::new(buf);
     if !status.success() {
-        return Err(format!(
-            "the command failed (exit code {})",
-            status.code().unwrap_or(-1)
-        ));
+        return Err(format!("the command failed (exit code {})", status.code().unwrap_or(-1)));
     }
     let source = VerifySource::Command { command: display };
     if attachment {
@@ -446,10 +405,7 @@ mod tests {
 
     #[test]
     fn regex_needs_one_group() {
-        assert_eq!(
-            ex("regex:token=(\\w+)", "x token=abc123 y").unwrap(),
-            "abc123"
-        );
+        assert_eq!(ex("regex:token=(\\w+)", "x token=abc123 y").unwrap(), "abc123");
         assert!(ex("regex:token=\\w+", "token=abc").is_err());
         assert!(ex("regex:(a)(b)", "ab").is_err());
         assert!(ex("regex:(zzz)", "abc").is_err());

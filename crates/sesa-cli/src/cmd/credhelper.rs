@@ -41,10 +41,7 @@ pub fn run_argv0(kind: HelperKind, args: &[std::ffi::OsString]) -> u8 {
         eprintln!("sesa: cannot resolve the configuration paths");
         return 1;
     };
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("sesa: cannot start runtime: {e}");
@@ -97,12 +94,10 @@ async fn connect(ctx: &Ctx, kind: HelperKind) -> Result<Client, String> {
     {
         return Ok(c);
     }
-    Client::connect_helper(&ctx.paths.socket, kind, ClientKind::Cli)
-        .await
-        .map_err(|e| match e {
-            Error::Connect { .. } => "sesad is not reachable".to_owned(),
-            other => other.to_string(),
-        })
+    Client::connect_helper(&ctx.paths.socket, kind, ClientKind::Cli).await.map_err(|e| match e {
+        Error::Connect { .. } => "sesad is not reachable".to_owned(),
+        other => other.to_string(),
+    })
 }
 
 /// One line without control characters for stderr / stdout messages.
@@ -128,18 +123,9 @@ async fn ask(ctx: &Ctx, kind: HelperKind, p: HelperParams) -> Answer {
         Err(m) => return Answer::Failed(format!("sesa: {m}")),
     };
     match c.helper_credential(p).await {
-        Ok(Response::Helper {
-            outcome,
-            username,
-            secret,
-            list,
-            ..
-        }) => match outcome {
+        Ok(Response::Helper { outcome, username, secret, list, .. }) => match outcome {
             HelperOutcome::Found => match (username, secret) {
-                (Some(u), Some(s)) => Answer::Found {
-                    username: u,
-                    secret: s.expose().to_owned(),
-                },
+                (Some(u), Some(s)) => Answer::Found { username: u, secret: s.expose().to_owned() },
                 _ => Answer::Failed("sesa: the daemon returned no credential".into()),
             },
             HelperOutcome::NotFound => Answer::NotFound,
@@ -177,10 +163,7 @@ fn params(kind: HelperKind, op: HelperOp, target: String) -> HelperParams {
 /// Runs one helper action; returns the process exit code.
 pub async fn run(ctx: &Ctx, kind: HelperKind, action: &str) -> u8 {
     let Some(op) = HelperOp::parse(action) else {
-        eprintln!(
-            "sesa: unknown credential helper action `{}`",
-            one_line(action)
-        );
+        eprintln!("sesa: unknown credential helper action `{}`", one_line(action));
         return 1;
     };
     match kind {
@@ -215,11 +198,7 @@ async fn docker(ctx: &Ctx, op: HelperOp) -> u8 {
             }
             match ask(ctx, kind, params(kind, op, server.clone())).await {
                 Answer::Found { username, secret } => {
-                    let out = DockerCreds {
-                        server_url: server,
-                        username,
-                        secret,
-                    };
+                    let out = DockerCreds { server_url: server, username, secret };
                     match serde_json::to_string(&out) {
                         Ok(j) => {
                             let mut so = std::io::stdout().lock();
@@ -264,10 +243,7 @@ async fn docker(ctx: &Ctx, op: HelperOp) -> u8 {
         HelperOp::List => match ask(ctx, kind, params(kind, op, String::new())).await {
             Answer::List(l) => {
                 let map: std::collections::BTreeMap<String, String> = l.into_iter().collect();
-                println!(
-                    "{}",
-                    serde_json::to_string(&map).unwrap_or_else(|_| "{}".into())
-                );
+                println!("{}", serde_json::to_string(&map).unwrap_or_else(|_| "{}".into()));
                 0
             }
             Answer::Failed(m) => docker_fail(&m),
@@ -361,9 +337,7 @@ pub fn helper_name(kind: HelperKind) -> String {
 pub fn find_on_path(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&path)
-        .map(|d| d.join(&file))
-        .find(|p| p.is_file())
+    std::env::split_paths(&path).map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
 #[cfg(test)]
@@ -374,10 +348,7 @@ mod tests {
     fn argv0_dispatch() {
         let k = |s: &str| argv0_kind(OsStr::new(s));
         assert_eq!(k("docker-credential-sesa"), Some(HelperKind::Docker));
-        assert_eq!(
-            k("/home/u/bin/docker-credential-sesa"),
-            Some(HelperKind::Docker)
-        );
+        assert_eq!(k("/home/u/bin/docker-credential-sesa"), Some(HelperKind::Docker));
         assert_eq!(k("git-credential-sesa"), Some(HelperKind::Git));
         assert_eq!(k("git-credential-sesa.exe"), Some(HelperKind::Git));
         assert_eq!(k("docker-credential-sesa.exe"), Some(HelperKind::Docker));

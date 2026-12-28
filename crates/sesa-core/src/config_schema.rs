@@ -124,21 +124,9 @@ pub struct Schema {
 
 /// Sections in display order.
 pub const SECTIONS: &[SectionInfo] = &[
-    SectionInfo {
-        id: "general",
-        title: "General",
-        help: "Daemon start and login with device.",
-    },
-    SectionInfo {
-        id: "update",
-        title: "Updates",
-        help: "Notification about new releases.",
-    },
-    SectionInfo {
-        id: "policy",
-        title: "Policy",
-        help: "Limits for grants and approvals.",
-    },
+    SectionInfo { id: "general", title: "General", help: "Daemon start and login with device." },
+    SectionInfo { id: "update", title: "Updates", help: "Notification about new releases." },
+    SectionInfo { id: "policy", title: "Policy", help: "Limits for grants and approvals." },
     SectionInfo {
         id: "approver",
         title: "Approver outside the GUI",
@@ -149,11 +137,7 @@ pub const SECTIONS: &[SectionInfo] = &[
         title: "Quick unlock",
         help: "Unlock a locked account with a PIN, polkit, fingerprint or Windows Hello. Per-account switches are below.",
     },
-    SectionInfo {
-        id: "lock",
-        title: "Locking",
-        help: "When all accounts lock automatically.",
-    },
+    SectionInfo { id: "lock", title: "Locking", help: "When all accounts lock automatically." },
     SectionInfo {
         id: "review",
         title: "Request review",
@@ -164,31 +148,19 @@ pub const SECTIONS: &[SectionInfo] = &[
         title: "Inbox",
         help: "Agent-created secrets wait in a vault folder until you place them.",
     },
-    SectionInfo {
-        id: "gui",
-        title: "GUI",
-        help: "Integration of the sesa GUI with the daemon.",
-    },
+    SectionInfo { id: "gui", title: "GUI", help: "Integration of the sesa GUI with the daemon." },
     SectionInfo {
         id: "send",
         title: "Sharing (Bitwarden Send)",
         help: "Share a secret with a third party through a Send. Every share needs an approval.",
     },
-    SectionInfo {
-        id: "daemon",
-        title: "Daemon",
-        help: "Behavior of sesad itself.",
-    },
+    SectionInfo { id: "daemon", title: "Daemon", help: "Behavior of sesad itself." },
     SectionInfo {
         id: "sync",
         title: "Vault sync",
         help: "How the cache follows the server when live notifications are unavailable (for example a reverse proxy that does not pass websockets).",
     },
-    SectionInfo {
-        id: "limits",
-        title: "Limits",
-        help: "Size limits.",
-    },
+    SectionInfo { id: "limits", title: "Limits", help: "Size limits." },
     SectionInfo {
         id: "mcp",
         title: "MCP server",
@@ -299,69 +271,39 @@ impl Def {
 const TEN_YEARS: u64 = 10 * 365 * 86_400;
 
 fn opts(list: &[(&'static str, &'static str)]) -> Vec<EnumOption> {
-    list.iter()
-        .map(|(value, help)| EnumOption { value, help })
-        .collect()
+    list.iter().map(|(value, help)| EnumOption { value, help }).collect()
 }
 
 fn k_bool() -> SettingKind {
     SettingKind::Bool
 }
 fn k_renew() -> SettingKind {
-    SettingKind::Secs {
-        min: crate::MIN_RENEW_SECS,
-        max: crate::MAX_RENEW_SECS,
-        zero: None,
-    }
+    SettingKind::Secs { min: crate::MIN_RENEW_SECS, max: crate::MAX_RENEW_SECS, zero: None }
 }
 fn k_secs() -> SettingKind {
-    SettingKind::Secs {
-        min: 1,
-        max: TEN_YEARS,
-        zero: None,
-    }
+    SettingKind::Secs { min: 1, max: TEN_YEARS, zero: None }
 }
 fn k_secs_day() -> SettingKind {
-    SettingKind::Secs {
-        min: 1,
-        max: 86_400,
-        zero: None,
-    }
+    SettingKind::Secs { min: 1, max: 86_400, zero: None }
 }
 fn k_secs_off() -> SettingKind {
-    SettingKind::Secs {
-        min: 0,
-        max: TEN_YEARS,
-        zero: Some("off"),
-    }
+    SettingKind::Secs { min: 0, max: TEN_YEARS, zero: Some("off") }
 }
 fn k_pin_attempts() -> SettingKind {
     SettingKind::Int { min: 1, max: 100 }
 }
 fn k_verify() -> SettingKind {
-    SettingKind::Int {
-        min: 1,
-        max: u64::from(crate::policy::MAX_VERIFY_MAX_PER_HOUR),
-    }
+    SettingKind::Int { min: 1, max: u64::from(crate::policy::MAX_VERIFY_MAX_PER_HOUR) }
 }
 fn k_inbox_open() -> SettingKind {
-    SettingKind::Int {
-        min: 1,
-        max: 10_000,
-    }
+    SettingKind::Int { min: 1, max: 10_000 }
 }
 fn k_hello() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
             ("auto", "when Windows Hello is set up on this machine"),
-            (
-                "true",
-                "always; nothing can be allowed while Windows Hello cannot be used",
-            ),
-            (
-                "false",
-                "never; approvals are not protected against programs of your user",
-            ),
+            ("true", "always; nothing can be allowed while Windows Hello cannot be used"),
+            ("false", "never; approvals are not protected against programs of your user"),
         ]),
     }
 }
@@ -369,24 +311,15 @@ fn k_link() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
             ("forward", "OpenSSH socket forwards"),
-            (
-                "stdio",
-                "the daemon holds an ssh connection running `sesa link-stdio`",
-            ),
+            ("stdio", "the daemon holds an ssh connection running `sesa link-stdio`"),
         ]),
     }
 }
 fn k_auto_grant() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
-            (
-                "unlimited",
-                "the creating agent keeps an unlimited grant (adjustable when placing)",
-            ),
-            (
-                "until_placed",
-                "the grant ends at placement unless the approver keeps it",
-            ),
+            ("unlimited", "the creating agent keeps an unlimited grant (adjustable when placing)"),
+            ("until_placed", "the grant ends at placement unless the approver keeps it"),
             ("off", "no automatic grant: every use needs an approval"),
         ]),
     }
@@ -399,10 +332,7 @@ fn k_existing_expiry() -> SettingKind {
     }
 }
 fn k_attachment() -> SettingKind {
-    SettingKind::Int {
-        min: 1,
-        max: crate::config::MAX_ATTACHMENT_BYTES_CAP,
-    }
+    SettingKind::Int { min: 1, max: crate::config::MAX_ATTACHMENT_BYTES_CAP }
 }
 fn k_access_count() -> SettingKind {
     SettingKind::Int { min: 1, max: 100 }
@@ -429,11 +359,7 @@ fn k_mcp_exec() -> SettingKind {
     }
 }
 fn k_send_expiry() -> SettingKind {
-    SettingKind::Duration {
-        min: 60,
-        max: crate::config::MAX_SEND_EXPIRY_SECS,
-        allow_once: false,
-    }
+    SettingKind::Duration { min: 60, max: crate::config::MAX_SEND_EXPIRY_SECS, allow_once: false }
 }
 fn k_restart_token_ttl() -> SettingKind {
     SettingKind::Duration {
@@ -467,10 +393,7 @@ fn k_auto_deny() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
             ("off", "findings are advisory only"),
-            (
-                "high",
-                "deny the request automatically when any finding has severity high",
-            ),
+            ("high", "deny the request automatically when any finding has severity high"),
         ]),
     }
 }
@@ -515,37 +438,25 @@ fn k_expose() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
             ("granted", "keys with an ssh signing grant"),
-            (
-                "all_in_scope",
-                "every SSH key of the unlocked accounts (inside the agent scope)",
-            ),
+            ("all_in_scope", "every SSH key of the unlocked accounts (inside the agent scope)"),
             ("list", "exactly the items named in keys"),
         ]),
     }
 }
 fn k_helper_store() -> SettingKind {
     SettingKind::Enum {
-        options: opts(&[
-            ("inbox", "create an inbox entry"),
-            ("refuse", "refuse (store fails)"),
-        ]),
+        options: opts(&[("inbox", "create an inbox entry"), ("refuse", "refuse (store fails)")]),
     }
 }
 fn k_helper_list() -> SettingKind {
     SettingKind::Enum {
-        options: opts(&[
-            ("empty", "list nothing"),
-            ("granted", "registries with a live grant"),
-        ]),
+        options: opts(&[("empty", "list nothing"), ("granted", "registries with a live grant")]),
     }
 }
 fn k_inspect() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
-            (
-                "auto",
-                "ask the container CLI (docker/podman inspect) for name, image and labels",
-            ),
+            ("auto", "ask the container CLI (docker/podman inspect) for name, image and labels"),
             ("off", "never run a container CLI: show id and runtime only"),
         ]),
     }
@@ -558,11 +469,7 @@ fn k_vault_ttl() -> SettingKind {
     }
 }
 fn k_oidc_grant() -> SettingKind {
-    SettingKind::Duration {
-        min: 60,
-        max: crate::oidc::MAX_GRANT_CAP_SECS,
-        allow_once: false,
-    }
+    SettingKind::Duration { min: 60, max: crate::oidc::MAX_GRANT_CAP_SECS, allow_once: false }
 }
 fn k_path() -> SettingKind {
     SettingKind::Path
@@ -1205,10 +1112,8 @@ pub fn effective_values(cfg: &Config) -> Map<String, Value> {
             serde_json::to_value(crate::config::RelayConfig::default()).unwrap_or(Value::Null),
         );
     }
-    let mut values: Map<String, Value> = DEFS
-        .iter()
-        .map(|d| (d.key.to_owned(), lookup(&tree, d.key)))
-        .collect();
+    let mut values: Map<String, Value> =
+        DEFS.iter().map(|d| (d.key.to_owned(), lookup(&tree, d.key))).collect();
     // written as `true` / `false` / `"auto"`, offered as one list of choices
     values.insert(
         "approver.hello_confirm".to_owned(),
@@ -1219,23 +1124,14 @@ pub fn effective_values(cfg: &Config) -> Map<String, Value> {
 
 /// Last key segments that denote secret material; such settings never leave the daemon through
 /// [`public_values`] (the schema has none today, the filter keeps it so when one is added).
-const SECRET_LIKE: &[&str] = &[
-    "password",
-    "passphrase",
-    "secret",
-    "private_key",
-    "api_key",
-    "client_secret",
-    "pin",
-];
+const SECRET_LIKE: &[&str] =
+    &["password", "passphrase", "secret", "private_key", "api_key", "client_secret", "pin"];
 
 /// True if a setting key or a string value looks like secret material.
 fn secret_like(key: &str, value: &Value) -> bool {
     let leaf = key.rsplit('.').next().unwrap_or(key);
     SECRET_LIKE.contains(&leaf)
-        || value
-            .as_str()
-            .is_some_and(|s| s.contains("-----BEGIN") && s.contains("PRIVATE KEY"))
+        || value.as_str().is_some_and(|s| s.contains("-----BEGIN") && s.contains("PRIVATE KEY"))
 }
 
 /// Settings whose value is a URL that may carry credentials (`user:password@host`).
@@ -1302,10 +1198,7 @@ pub fn schema() -> Schema {
             }
         })
         .collect();
-    Schema {
-        sections: SECTIONS.to_vec(),
-        settings,
-    }
+    Schema { sections: SECTIONS.to_vec(), settings }
 }
 
 /// The entry of a key.
@@ -1315,19 +1208,16 @@ pub fn setting(key: &str) -> Option<SettingSchema> {
 
 /// The entry that the guard key (`policy.max_grant`) of a held change belongs to.
 pub fn setting_for_guard_key(guard_key: &str) -> Option<SettingSchema> {
-    schema()
-        .settings
-        .into_iter()
-        .find(|s| s.guard_key == Some(guard_key))
+    schema().settings.into_iter().find(|s| s.guard_key == Some(guard_key))
 }
 
 /// A value as shown to humans (`3600 (1h)` for seconds, `(not set: <label>)` for `null`, lists
 /// joined with commas, other values as JSON).
 pub fn display_value(spec: &SettingSchema, v: &Value) -> String {
     match (&spec.kind, v) {
-        (_, Value::Null) => spec
-            .null_label
-            .map_or_else(|| "(not set)".to_owned(), |l| format!("(not set: {l})")),
+        (_, Value::Null) => {
+            spec.null_label.map_or_else(|| "(not set)".to_owned(), |l| format!("(not set: {l})"))
+        }
         (SettingKind::Secs { zero, .. }, Value::Number(n)) => match n.as_u64() {
             Some(0) if zero.is_some() => zero.unwrap_or("0").to_owned(),
             Some(s) => format!("{s} ({})", format_secs(s)),
@@ -1338,10 +1228,7 @@ pub fn display_value(spec: &SettingSchema, v: &Value) -> String {
             if a.is_empty() {
                 "[]".to_owned()
             } else {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
             }
         }
         (_, v) => v.to_string(),
@@ -1353,18 +1240,11 @@ fn is_strings(v: &Value) -> bool {
 }
 
 fn str_list(v: &Value) -> Vec<&str> {
-    v.as_array()
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default()
+    v.as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default()
 }
 
 fn dur_text(min: u64, max: u64, once: bool) -> String {
-    format!(
-        "{}{} to {}",
-        if once { "once or " } else { "" },
-        format_secs(min),
-        format_secs(max)
-    )
+    format!("{}{} to {}", if once { "once or " } else { "" }, format_secs(min), format_secs(max))
 }
 
 /// Checks a JSON value against the type and bounds of a setting (`null` is always accepted by
@@ -1386,31 +1266,21 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
             };
             if n < *min || n > *max {
                 return Err(match &s.kind {
-                    SettingKind::Secs { .. } => format!(
-                        "must be between {} and {}",
-                        format_secs(*min),
-                        format_secs(*max)
-                    ),
+                    SettingKind::Secs { .. } => {
+                        format!("must be between {} and {}", format_secs(*min), format_secs(*max))
+                    }
                     _ => format!("must be between {min} and {max}"),
                 });
             }
         }
-        SettingKind::Duration {
-            min,
-            max,
-            allow_once,
-        } => {
+        SettingKind::Duration { min, max, allow_once } => {
             let Some(t) = v.as_str() else {
                 return bad_type("a duration like 10m");
             };
             if *allow_once && t.trim() == "once" {
                 return Ok(());
             }
-            let parsed = if *min == 0 {
-                parse_secs_or_zero(t)
-            } else {
-                parse_secs(t)
-            };
+            let parsed = if *min == 0 { parse_secs_or_zero(t) } else { parse_secs(t) };
             match parsed {
                 Ok(n) if (*min..=*max).contains(&n) => {}
                 Ok(_) => return Err(format!("must be {}", dur_text(*min, *max, *allow_once))),
@@ -1429,11 +1299,7 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
             if !options.iter().any(|o| o.value == t) {
                 return Err(format!(
                     "must be one of: {}",
-                    options
-                        .iter()
-                        .map(|o| o.value)
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    options.iter().map(|o| o.value).collect::<Vec<_>>().join(", ")
                 ));
             }
         }
@@ -1446,11 +1312,7 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
                 if !options.iter().any(|o| o.value == *t) {
                     return Err(format!(
                         "`{t}` is not one of: {}",
-                        options
-                            .iter()
-                            .map(|o| o.value)
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                        options.iter().map(|o| o.value).collect::<Vec<_>>().join(", ")
                     ));
                 }
             }
@@ -1491,9 +1353,7 @@ pub fn validate_value(s: &SettingSchema, v: &Value) -> Result<(), String> {
                 let Some(o) = row.as_object() else {
                     return Err(format!("entry {} is not a table", i + 1));
                 };
-                if let Some(extra) = o
-                    .keys()
-                    .find(|k| !fields.iter().any(|f| f.key == k.as_str()))
+                if let Some(extra) = o.keys().find(|k| !fields.iter().any(|f| f.key == k.as_str()))
                 {
                     return Err(format!("entry {}: unknown field `{extra}`", i + 1));
                 }
@@ -1582,9 +1442,7 @@ pub fn example_value(s: &SettingSchema) -> Value {
         SettingKind::Bool => Value::Bool(!s.default.as_bool().unwrap_or(false)),
         SettingKind::Int { min, max } => {
             let d = s.default.as_u64();
-            let pick = [*min, *min + 1, *max]
-                .into_iter()
-                .find(|n| Some(*n) != d && n <= max);
+            let pick = [*min, *min + 1, *max].into_iter().find(|n| Some(*n) != d && n <= max);
             Value::from(pick.unwrap_or(*min))
         }
         SettingKind::Secs { min, max, .. } => {
@@ -1608,20 +1466,12 @@ pub fn example_value(s: &SettingSchema) -> Value {
         SettingKind::Enum { options } => {
             let d = s.default.as_str();
             Value::String(
-                options
-                    .iter()
-                    .find(|o| Some(o.value) != d)
-                    .map_or("", |o| o.value)
-                    .to_owned(),
+                options.iter().find(|o| Some(o.value) != d).map_or("", |o| o.value).to_owned(),
             )
         }
-        SettingKind::EnumList { options } => Value::Array(
-            options
-                .iter()
-                .rev()
-                .map(|o| Value::String(o.value.to_owned()))
-                .collect(),
-        ),
+        SettingKind::EnumList { options } => {
+            Value::Array(options.iter().rev().map(|o| Value::String(o.value.to_owned())).collect())
+        }
         SettingKind::Path => {
             Value::String(format!("/tmp/sesa-example/{}", s.key.replace('.', "-")))
         }
@@ -1667,16 +1517,8 @@ mod tests {
         }
         assert!(proxy.contains("proxy.example:1080"));
         // the stored config and the local editor values keep the real value
-        assert!(
-            effective_values(&cfg)["review.llm.proxy"]
-                .as_str()
-                .unwrap()
-                .contains("hunter2")
-        );
-        assert_eq!(
-            mask_url_userinfo("http://127.0.0.1:11434/v1"),
-            "http://127.0.0.1:11434/v1"
-        );
+        assert!(effective_values(&cfg)["review.llm.proxy"].as_str().unwrap().contains("hunter2"));
+        assert_eq!(mask_url_userinfo("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1");
     }
 
     #[test]
@@ -1686,18 +1528,10 @@ mod tests {
         assert_eq!(public_values(&cfg).len(), effective_values(&cfg).len());
         // the filter itself
         assert!(secret_like("x.password", &Value::Null));
-        assert!(secret_like(
-            "x.y",
-            &json!("-----BEGIN OPENSSH PRIVATE KEY-----")
-        ));
+        assert!(secret_like("x.y", &json!("-----BEGIN OPENSSH PRIVATE KEY-----")));
         assert!(!secret_like("vault_api.token_ttl", &json!(60)));
         // no setting key of the schema ends in a secret-like word
-        assert!(
-            schema()
-                .settings
-                .iter()
-                .all(|s| !secret_like(&s.key, &Value::Null))
-        );
+        assert!(schema().settings.iter().all(|s| !secret_like(&s.key, &Value::Null)));
     }
 
     /// Leaf paths of the serialized default configuration.
@@ -1711,11 +1545,7 @@ mod tests {
                     if NOT_SETTINGS_KEYS.contains(&format!("{prefix}.{k}").as_str()) {
                         continue;
                     }
-                    let p = if prefix.is_empty() {
-                        k.clone()
-                    } else {
-                        format!("{prefix}.{k}")
-                    };
+                    let p = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
                     leaves(&p, x, out);
                 }
             }
@@ -1736,10 +1566,7 @@ mod tests {
             missing.is_empty(),
             "Config fields without an entry in config_schema::DEFS: {missing:?}"
         );
-        assert!(
-            stale.is_empty(),
-            "schema entries without a Config field: {stale:?}"
-        );
+        assert!(stale.is_empty(), "schema entries without a Config field: {stale:?}");
         // keys are unique
         let mut u = keys.clone();
         u.dedup();
@@ -1750,18 +1577,10 @@ mod tests {
     fn sections_are_known_and_complete() {
         let sch = schema();
         for s in &sch.settings {
-            assert!(
-                SECTIONS.iter().any(|x| x.id == s.section),
-                "unknown section of {}",
-                s.key
-            );
+            assert!(SECTIONS.iter().any(|x| x.id == s.section), "unknown section of {}", s.key);
         }
         for sec in SECTIONS {
-            assert!(
-                sch.settings.iter().any(|s| s.section == sec.id),
-                "empty section {}",
-                sec.id
-            );
+            assert!(sch.settings.iter().any(|s| s.section == sec.id), "empty section {}", sec.id);
         }
     }
 
@@ -1780,10 +1599,7 @@ mod tests {
         }
         let get = |k: &str| sch.settings.iter().find(|s| s.key == k).unwrap();
         assert!(get("policy.max_grant_secs").guarded);
-        assert_eq!(
-            get("policy.max_grant_secs").guard_key,
-            Some("policy.max_grant")
-        );
+        assert_eq!(get("policy.max_grant_secs").guard_key, Some("policy.max_grant"));
         assert!(!get("autostart_daemon").guarded);
         assert!(!get("gui.autostart_on_approval").guarded);
         assert!(setting_for_guard_key("policy.allow_reveal").is_some());
@@ -1792,17 +1608,9 @@ mod tests {
     #[test]
     fn defaults_validate_and_examples_differ() {
         for s in schema().settings {
-            assert!(
-                validate_value(&s, &s.default).is_ok(),
-                "default of {}",
-                s.key
-            );
+            assert!(validate_value(&s, &s.default).is_ok(), "default of {}", s.key);
             let ex = example_value(&s);
-            assert!(
-                validate_value(&s, &ex).is_ok(),
-                "example of {}: {ex}",
-                s.key
-            );
+            assert!(validate_value(&s, &ex).is_ok(), "example of {}: {ex}", s.key);
             assert_ne!(ex, s.default, "example of {} equals the default", s.key);
         }
     }
@@ -1827,10 +1635,7 @@ mod tests {
         assert!(validate_value(&s("mcp.max_exec_timeout"), &json!("25h")).is_err());
         assert!(validate_value(&s("mcp.max_exec_timeout"), &json!("never")).is_err());
         assert!(validate_value(&s("mcp.default_exec_timeout"), &json!("0")).is_err());
-        assert_eq!(
-            guard_key_of("mcp.max_exec_timeout"),
-            Some("mcp.max_exec_timeout")
-        );
+        assert_eq!(guard_key_of("mcp.max_exec_timeout"), Some("mcp.max_exec_timeout"));
         assert_eq!(guard_key_of("mcp.default_exec_timeout"), None);
         assert!(validate_value(&s("ssh_agent.socket"), &json!("relative/x")).is_err());
         assert!(validate_value(&s("ssh_agent.keys"), &json!([""])).is_err());
@@ -1858,27 +1663,12 @@ mod tests {
     #[test]
     fn cli_values_parse() {
         let s = |k: &str| setting(k).unwrap();
-        assert_eq!(
-            parse_cli_value(&s("policy.allow_reveal"), "Yes"),
-            Ok(json!(true))
-        );
+        assert_eq!(parse_cli_value(&s("policy.allow_reveal"), "Yes"), Ok(json!(true)));
         assert!(parse_cli_value(&s("policy.allow_reveal"), "maybe").is_err());
-        assert_eq!(
-            parse_cli_value(&s("policy.max_grant_secs"), "8h"),
-            Ok(json!(28_800))
-        );
-        assert_eq!(
-            parse_cli_value(&s("policy.max_grant_secs"), "90"),
-            Ok(json!(90))
-        );
-        assert_eq!(
-            parse_cli_value(&s("lock.idle_lock_secs"), "off"),
-            Ok(json!(0))
-        );
-        assert_eq!(
-            parse_cli_value(&s("approver.cli_session"), "20m"),
-            Ok(json!("20m"))
-        );
+        assert_eq!(parse_cli_value(&s("policy.max_grant_secs"), "8h"), Ok(json!(28_800)));
+        assert_eq!(parse_cli_value(&s("policy.max_grant_secs"), "90"), Ok(json!(90)));
+        assert_eq!(parse_cli_value(&s("lock.idle_lock_secs"), "off"), Ok(json!(0)));
+        assert_eq!(parse_cli_value(&s("approver.cli_session"), "20m"), Ok(json!("20m")));
         assert_eq!(
             parse_cli_value(&s("approver.methods"), "pin, password"),
             Ok(json!(["pin", "password"]))

@@ -12,11 +12,7 @@ use sesad::accounts::MockFactory;
 
 fn cfg(approver: &str) -> String {
     // the CLI approver is off by default on Windows
-    let cli = if approver.contains("cli =") {
-        ""
-    } else {
-        "cli = true\n"
-    };
+    let cli = if approver.contains("cli =") { "" } else { "cli = true\n" };
     format!("{BASE_CONFIG_NO_APPROVER}\n[approver]\n{cli}{approver}\n")
 }
 
@@ -43,9 +39,7 @@ approval_timeout_secs = 120
 async fn raw_approver(h: &H) -> Client {
     let (c, reply) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Approver {
-            secret: SecretValue::new(h.secret()),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(h.secret()) },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -67,16 +61,11 @@ fn some_requests() -> Vec<Request> {
         Request::ListPending,
         Request::ListAllGrants,
         Request::ListAgents,
-        Request::ListItems {
-            account: None,
-            scope_of: None,
-        },
+        Request::ListItems { account: None, scope_of: None },
         Request::Lock { account: None },
         Request::AuditTail { n: 5 },
         Request::InboxList,
-        Request::LoginStart {
-            account: "alice".into(),
-        },
+        Request::LoginStart { account: "alice".into() },
     ]
 }
 
@@ -103,18 +92,10 @@ async fn approver_requests_need_a_session_or_the_gui() {
             account: None,
         })
         .await;
-    assert!(
-        matches!(code(&r), Some(ErrorCode::PresenceRequired)),
-        "{r:?}"
-    );
+    assert!(matches!(code(&r), Some(ErrorCode::PresenceRequired)), "{r:?}");
     let r = ap.call(Request::Status).await;
     assert_eq!(code(&r), Some(ErrorCode::PresenceRequired));
-    let kinds: Vec<_> = h
-        .daemon
-        .audit_tail(100)
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<_> = h.daemon.audit_tail(100).into_iter().map(|e| e.kind).collect();
     assert!(kinds.contains(&AuditKind::ApproverSessionDenied));
     assert!(!kinds.contains(&AuditKind::ApproverSessionOpened));
     assert!(!kinds.contains(&AuditKind::ApproverPresenceOff));
@@ -126,9 +107,7 @@ async fn a_closed_gate_does_not_touch_agents_and_pairing() {
     // pairing is the unauthenticated role; it stays reachable (the request is then pending)
     let (mut p, reply) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Pairing {
-            display_name: "agent".into(),
-        },
+        ClientAuth::Pairing { display_name: "agent".into() },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)));
@@ -151,9 +130,7 @@ async fn cli_false_refuses_every_non_gui_approver() {
     let mut ap = raw_approver(&h).await;
     for req in some_requests() {
         let r = ap.call(req).await;
-        let Response::Error { code, message } = &r else {
-            panic!("{r:?}")
-        };
+        let Response::Error { code, message } = &r else { panic!("{r:?}") };
         assert_eq!(*code, ErrorCode::Forbidden);
         assert!(message.contains("CLI approver is disabled"), "{message}");
     }
@@ -173,11 +150,7 @@ async fn cli_false_refuses_every_non_gui_approver() {
 
 #[tokio::test]
 async fn presence_off_works_and_is_reported() {
-    let h = H::start(
-        &cfg("cli_presence = \"off\""),
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let h = H::start(&cfg("cli_presence = \"off\""), MockFactory::new().unlocked()).await;
     let mut ap = raw_approver(&h).await;
     let Response::StatusReport { report } = ap.call(Request::StatusReport { window: None }).await
     else {
@@ -185,21 +158,11 @@ async fn presence_off_works_and_is_reported() {
     };
     assert!(report.approver.presence_off);
     assert!(report.approver.cli_enabled);
-    let kinds: Vec<_> = h
-        .daemon
-        .audit_tail(100)
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<_> = h.daemon.audit_tail(100).into_iter().map(|e| e.kind).collect();
     assert!(kinds.contains(&AuditKind::ApproverPresenceOff));
     // a daemon with the default configuration does not report it
     let h2 = H::start(&cfg(""), MockFactory::new().unlocked()).await;
-    let kinds: Vec<_> = h2
-        .daemon
-        .audit_tail(100)
-        .into_iter()
-        .map(|e| e.kind)
-        .collect();
+    let kinds: Vec<_> = h2.daemon.audit_tail(100).into_iter().map(|e| e.kind).collect();
     assert!(!kinds.contains(&AuditKind::ApproverPresenceOff));
 }
 
@@ -221,9 +184,7 @@ fn ran_from_a_private_copy(name: &str) -> bool {
         }
         assert!(std::env::var_os(MARK).is_none(), "the private copy is open");
         let t = tempfile::tempdir().unwrap();
-        let dir = sesa_platform::fs::canonicalize(t.path())
-            .unwrap()
-            .join("installed");
+        let dir = sesa_platform::fs::canonicalize(t.path()).unwrap().join("installed");
         sesa_platform::fs::create_private_dir_all(&dir).unwrap();
         let copy = dir.join(me.file_name().unwrap());
         std::fs::copy(&me, &copy).unwrap();
@@ -255,11 +216,9 @@ async fn gui_classification_by_executable() {
         && ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"]
             .iter()
             .any(|v| std::env::var_os(v).is_some());
-    let h = H::start(
-        &cfg(&format!("gui_path = '{}'", me.display())),
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let h =
+        H::start(&cfg(&format!("gui_path = '{}'", me.display())), MockFactory::new().unlocked())
+            .await;
     let mut ap = raw_approver(&h).await;
     let r = ap.call(Request::Status).await;
     if ld_env {
@@ -269,10 +228,7 @@ async fn gui_classification_by_executable() {
     }
     // ... and with the explicit opt-in always
     let h = H::start(
-        &cfg(&format!(
-            "gui_path = '{}'\ngui_allow_ld_env = true",
-            me.display()
-        )),
+        &cfg(&format!("gui_path = '{}'\ngui_allow_ld_env = true", me.display())),
         MockFactory::new().unlocked(),
     )
     .await;
@@ -288,10 +244,7 @@ async fn gui_classification_by_executable() {
     let copy = h.dir.path().join("sesa-gui");
     std::fs::copy(&me, &copy).unwrap();
     let h = H::start(
-        &cfg(&format!(
-            "gui_path = '{}'\ngui_allow_ld_env = true",
-            copy.display()
-        )),
+        &cfg(&format!("gui_path = '{}'\ngui_allow_ld_env = true", copy.display())),
         MockFactory::new().unlocked(),
     )
     .await;
@@ -299,11 +252,8 @@ async fn gui_classification_by_executable() {
     let r = ap.call(Request::Status).await;
     assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
     // A missing GUI binary: nobody is the GUI.
-    let h = H::start(
-        &cfg("gui_path = \"/nonexistent/sesa-gui\""),
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let h =
+        H::start(&cfg("gui_path = \"/nonexistent/sesa-gui\""), MockFactory::new().unlocked()).await;
     let mut ap = raw_approver(&h).await;
     let r = ap.call(Request::Status).await;
     assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
@@ -320,11 +270,7 @@ async fn the_gui_confirms_switching_the_cli_approver_on() {
         "gui_path = '{}'\ngui_allow_ld_env = true",
         std::env::current_exe().unwrap().display()
     );
-    let h = H::start(
-        &cfg(&format!("cli = false\n{gui}")),
-        MockFactory::new().unlocked(),
-    )
-    .await;
+    let h = H::start(&cfg(&format!("cli = false\n{gui}")), MockFactory::new().unlocked()).await;
     std::fs::write(&h.config_path, cfg(&format!("cli = true\n{gui}"))).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.held, ["approver.cli"]);
@@ -334,12 +280,8 @@ async fn the_gui_confirms_switching_the_cli_approver_on() {
     let Response::ConfigPending { pending } = ap.call(Request::ConfigPending).await else {
         panic!("config_pending")
     };
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: pending.expect("pending").hash,
-            accept: true,
-        })
-        .await;
+    let r =
+        ap.call(Request::ConfigDecide { hash: pending.expect("pending").hash, accept: true }).await;
     assert_eq!(r, Response::ConfigPending { pending: None });
     assert!(h.daemon.config().approver.cli);
 }
@@ -357,10 +299,7 @@ async fn invalid_approver_config_is_rejected() {
         "cli_presence = \"maybe\"",
         "other = 1",
     ] {
-        assert!(
-            sesa_core::config::Config::from_toml_str(&cfg(bad)).is_err(),
-            "{bad}"
-        );
+        assert!(sesa_core::config::Config::from_toml_str(&cfg(bad)).is_err(), "{bad}");
     }
     for good in [
         "cli_session = \"1m\"",
@@ -384,10 +323,7 @@ async fn a_remote_link_needs_the_gui_or_a_session() {
         bin_dir: "/home/u/.local/bin".into(),
         forward_dir: "/tmp/sesa-u".into(),
     };
-    for (gui, ok) in [
-        (me.display().to_string(), true),
-        ("/nonexistent".into(), false),
-    ] {
+    for (gui, ok) in [(me.display().to_string(), true), ("/nonexistent".into(), false)] {
         let config = format!(
             "{}\n[ssh_forward]\nlink = \"stdio\"\n",
             cfg(&format!("gui_path = '{gui}'\ngui_allow_ld_env = true"))

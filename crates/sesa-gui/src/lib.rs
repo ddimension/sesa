@@ -21,10 +21,7 @@ pub fn parse_args(args: &[String]) -> Result<bool, (String, u8)> {
     for a in args {
         match a.as_str() {
             "-V" | "--version" => {
-                return Err((
-                    format!("sesa-gui {}", sesa_core::version::build_version()),
-                    0,
-                ));
+                return Err((format!("sesa-gui {}", sesa_core::version::build_version()), 0));
             }
             "-h" | "--help" => {
                 return Err((

@@ -19,11 +19,7 @@ fn text(len: usize) -> Vec<u8> {
     (0..len)
         .map(|i| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            if i % 80 == 79 {
-                b'\n'
-            } else {
-                b' ' + ((seed >> 16) % 95) as u8
-            }
+            if i % 80 == 79 { b'\n' } else { b' ' + ((seed >> 16) % 95) as u8 }
         })
         .collect()
 }
@@ -46,10 +42,7 @@ fn naive(patterns: &[Vec<u8>], buf: &[u8]) -> usize {
 }
 
 fn main() {
-    let mib: usize = std::env::var("BENCH_MIB")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(256);
+    let mib: usize = std::env::var("BENCH_MIB").ok().and_then(|v| v.parse().ok()).unwrap_or(256);
     let data = text(mib << 20);
     let mut patterns: Vec<Vec<u8>> = Vec::new();
     for s in SECRETS {

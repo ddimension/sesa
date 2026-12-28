@@ -54,12 +54,7 @@ pub fn ssh_hosts_match(field: &str, names: &[String]) -> bool {
 /// field.
 pub fn ssh_user_match(field: Option<&str>, user: Option<&str>) -> bool {
     let list: Vec<&str> = field
-        .map(|f| {
-            f.split(',')
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
-                .collect()
-        })
+        .map(|f| f.split(',').map(str::trim).filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
     if list.is_empty() {
         return true;
@@ -123,11 +118,7 @@ impl Verb {
     pub fn of(command: &str) -> Option<Self> {
         [Self::Ssh, Self::SshSu, Self::ScpUp, Self::ScpDown]
             .into_iter()
-            .find(|v| {
-                command
-                    .strip_prefix(v.word())
-                    .is_some_and(|r| r.starts_with(' '))
-            })
+            .find(|v| command.strip_prefix(v.word()).is_some_and(|r| r.starts_with(' ')))
     }
 
     pub fn word(self) -> &'static str {
@@ -141,11 +132,7 @@ impl Verb {
 
     /// Between host and the rest: a space for `ssh`, a colon for transfers.
     fn sep(self) -> char {
-        if matches!(self, Self::Ssh | Self::SshSu) {
-            ' '
-        } else {
-            ':'
-        }
+        if matches!(self, Self::Ssh | Self::SshSu) { ' ' } else { ':' }
     }
 }
 
@@ -189,11 +176,7 @@ pub fn split_hop(tok: &str) -> Option<(Option<String>, String, Option<u16>)> {
     };
     let (host, port) = if let Some(r) = rest.strip_prefix('[') {
         let (addr, tail) = r.split_once(']')?;
-        if addr.is_empty()
-            || !addr
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
-        {
+        if addr.is_empty() || !addr.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.') {
             return None;
         }
         let port = match tail {
@@ -305,14 +288,7 @@ pub fn build_command_su(
     user: Option<&str>,
     su_password_item: Option<Uuid>,
 ) -> String {
-    build_command_route(
-        a,
-        key_fingerprint,
-        password_item,
-        user,
-        su_password_item,
-        &[],
-    )
+    build_command_route(a, key_fingerprint, password_item, user, su_password_item, &[])
 }
 
 /// [`build_command_su`] with the daemon's decorated route (J1): `-J hop,hop` after the login
@@ -325,15 +301,7 @@ pub fn build_command_route(
     su_password_item: Option<Uuid>,
     hops: &[String],
 ) -> String {
-    build_command_fwd(
-        a,
-        key_fingerprint,
-        password_item,
-        user,
-        su_password_item,
-        hops,
-        false,
-    )
+    build_command_fwd(a, key_fingerprint, password_item, user, su_password_item, hops, false)
 }
 
 /// Puts the remote shell marker `--shell cmd|powershell` (R1) into a built `ssh` string,
@@ -424,10 +392,8 @@ pub enum PromptKind {
 /// code); a prompt containing `password` is `Password`; everything else is `Other`.
 pub fn classify_prompt(prompt: &str) -> PromptKind {
     let p = prompt.to_ascii_lowercase();
-    let words: Vec<&str> = p
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| !w.is_empty())
-        .collect();
+    let words: Vec<&str> =
+        p.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
     let has = |w: &str| words.contains(&w);
     if has("passphrase")
         || has("pin")
@@ -482,11 +448,7 @@ pub fn prompt_names_destination(
         return false;
     };
     // ssh names the destination by its `HostKeyAlias` (`[host]:port`) when one is set
-    let bare = |x: &str| {
-        x.trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_ascii_lowercase()
-    };
+    let bare = |x: &str| x.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
     let want = bare(hostname);
     let host_ok = bare(h) == want
         || port.is_some_and(|p| h.eq_ignore_ascii_case(&format!("[{hostname}]:{p}")));
@@ -506,10 +468,7 @@ mod tests {
         let n = dest_names("Web1.example.org", 22);
         assert_eq!(n, ["web1.example.org:22", "web1.example.org"]);
         assert!(ssh_hosts_match("web*", &n));
-        assert!(
-            !ssh_hosts_match("web1", &n),
-            "the typed label does not count"
-        );
+        assert!(!ssh_hosts_match("web1", &n), "the typed label does not count");
         assert!(ssh_hosts_match("db1, *.EXAMPLE.org", &n));
         assert!(!ssh_hosts_match("db*,mail.example.org", &n));
         assert!(!ssh_hosts_match("", &n));
@@ -580,10 +539,7 @@ mod tests {
         );
         let up = parse_announced("scp-up db1:/tmp/y ./y", "db1").unwrap();
         assert_eq!(up.verb, Verb::ScpUp);
-        assert_eq!(
-            build_command(&up, None, None, None),
-            "scp-up db1:/tmp/y ./y"
-        );
+        assert_eq!(build_command(&up, None, None, None), "scp-up db1:/tmp/y ./y");
         // an agent can claim neither markers nor another host; the verbs do not mix with ssh
         for bad in [
             "scp-up -i SHA256:abc db1:/tmp/y ./y",
@@ -607,12 +563,7 @@ mod tests {
     fn announced_commands_are_parsed_strictly() {
         let a = parse_announced("ssh web1 uptime -p 1", "web1").unwrap();
         assert_eq!(
-            (
-                a.port.as_deref(),
-                a.user.as_deref(),
-                a.host.as_str(),
-                a.rest.as_str()
-            ),
+            (a.port.as_deref(), a.user.as_deref(), a.host.as_str(), a.rest.as_str()),
             (None, None, "web1", "uptime -p 1")
         );
         let a = parse_announced("ssh -p 2222 root@web1 ls -l /", "web1").unwrap();
@@ -637,11 +588,8 @@ mod tests {
 
     #[test]
     fn ssh_su_strings_carry_the_su_user_and_the_daemons_marker() {
-        let a = parse_announced(
-            "ssh-su -p 2222 deploy@web1 --su root systemctl restart x",
-            "web1",
-        )
-        .unwrap();
+        let a = parse_announced("ssh-su -p 2222 deploy@web1 --su root systemctl restart x", "web1")
+            .unwrap();
         assert_eq!(a.verb, Verb::SshSu);
         assert_eq!(a.su_user.as_deref(), Some("root"));
         assert_eq!(a.user.as_deref(), Some("deploy"));
@@ -681,17 +629,11 @@ mod tests {
     #[test]
     fn routes_are_parsed_strictly_and_decorated_by_the_daemon() {
         let a = parse_announced("ssh -J bastion,ops@inner:2200 -p 22 web1 uptime", "web1").unwrap();
-        assert_eq!(
-            a.jump,
-            vec!["bastion".to_owned(), "ops@inner:2200".to_owned()]
-        );
+        assert_eq!(a.jump, vec!["bastion".to_owned(), "ops@inner:2200".to_owned()]);
         assert_eq!(a.port.as_deref(), Some("22"));
         assert_eq!(a.rest, "uptime");
         let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
-        let hops = vec![
-            "bastion~i=SHA256:abc".to_owned(),
-            format!("ops@inner:2200~pw={id}"),
-        ];
+        let hops = vec!["bastion~i=SHA256:abc".to_owned(), format!("ops@inner:2200~pw={id}")];
         assert_eq!(
             build_command_route(&a, Some("SHA256:xyz"), None, None, None, &hops),
             format!(
@@ -756,27 +698,18 @@ mod tests {
             assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
         }
         // omitted: the plain string never carries the marker
-        assert_eq!(
-            build_command(&a, None, None, None),
-            "ssh -p 2222 web1 uptime"
-        );
+        assert_eq!(build_command(&a, None, None, None), "ssh -p 2222 web1 uptime");
     }
 
     #[test]
     fn the_shell_marker_is_the_daemons_alone() {
         use sesa_ipc::proto::RemoteShell::{Cmd, Powershell};
-        assert_eq!(
-            with_shell_marker("ssh web1 dir", Cmd),
-            "ssh --shell cmd web1 dir"
-        );
+        assert_eq!(with_shell_marker("ssh web1 dir", Cmd), "ssh --shell cmd web1 dir");
         assert_eq!(
             with_shell_marker("ssh -A -i SHA256:a -p 22 web1 dir", Powershell),
             "ssh -A --shell powershell -i SHA256:a -p 22 web1 dir"
         );
-        assert_eq!(
-            with_shell_marker("ssh-su web1 --su root id", Cmd),
-            "ssh-su web1 --su root id"
-        );
+        assert_eq!(with_shell_marker("ssh-su web1 --su root id", Cmd), "ssh-su web1 --su root id");
         assert_eq!(parse_announced("ssh --shell cmd web1 dir", "web1"), None);
     }
 
@@ -784,10 +717,7 @@ mod tests {
     fn markers_are_built_by_the_daemon() {
         let a = parse_announced("ssh -p 2222 web1 uptime", "web1").unwrap();
         let id: Uuid = "6f2b0d9c-0000-4000-8000-000000000000".parse().unwrap();
-        assert_eq!(
-            build_command(&a, None, None, None),
-            "ssh -p 2222 web1 uptime"
-        );
+        assert_eq!(build_command(&a, None, None, None), "ssh -p 2222 web1 uptime");
         assert_eq!(
             build_command(&a, Some("SHA256:abc"), None, None),
             "ssh -i SHA256:abc -p 2222 web1 uptime"
@@ -823,19 +753,10 @@ mod tests {
             ("OTP: ", Otp),
             ("Enter your 2FA token", Otp),
             ("Passcode: ", Otp),
-            (
-                "Enter passphrase for key '/home/u/.ssh/id_ed25519': ",
-                Other,
-            ),
+            ("Enter passphrase for key '/home/u/.ssh/id_ed25519': ", Other),
             ("Enter PIN for 'token': ", Other),
-            (
-                "Are you sure you want to continue connecting (yes/no/[fingerprint])? ",
-                Other,
-            ),
-            (
-                "The authenticity of host 'web1' can't be established.",
-                Other,
-            ),
+            ("Are you sure you want to continue connecting (yes/no/[fingerprint])? ", Other),
+            ("The authenticity of host 'web1' can't be established.", Other),
             ("Answer: ", Other),
             ("", Other),
         ] {
@@ -847,37 +768,12 @@ mod tests {
     fn password_prompts_must_name_the_destination() {
         let ok =
             |p: &str, h: &str, u: Option<&str>| prompt_names_destination(p, Some(h), Some(22), u);
-        assert!(ok(
-            "root@web1.example.org's password: ",
-            "web1.example.org",
-            Some("root")
-        ));
-        assert!(ok(
-            "root@WEB1.example.org's password: ",
-            "web1.example.org",
-            None
-        ));
-        assert!(!ok(
-            "root@jump.example.org's password: ",
-            "web1.example.org",
-            Some("root")
-        ));
-        assert!(!ok(
-            "bob@web1.example.org's password: ",
-            "web1.example.org",
-            Some("root")
-        ));
-        assert!(ok(
-            "bob@web1.example.org's password: ",
-            "web1.example.org",
-            None
-        ));
-        assert!(!prompt_names_destination(
-            "root@web1's password: ",
-            None,
-            None,
-            None
-        ));
+        assert!(ok("root@web1.example.org's password: ", "web1.example.org", Some("root")));
+        assert!(ok("root@WEB1.example.org's password: ", "web1.example.org", None));
+        assert!(!ok("root@jump.example.org's password: ", "web1.example.org", Some("root")));
+        assert!(!ok("bob@web1.example.org's password: ", "web1.example.org", Some("root")));
+        assert!(ok("bob@web1.example.org's password: ", "web1.example.org", None));
+        assert!(!prompt_names_destination("root@web1's password: ", None, None, None));
         // other shapes are not judged
         assert!(ok("Password: ", "web1", Some("root")));
         assert!(ok("Verification code: ", "web1", Some("root")));

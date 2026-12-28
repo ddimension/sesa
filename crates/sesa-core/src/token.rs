@@ -45,11 +45,7 @@ impl AgentToken {
             .strip_prefix(TOKEN_PREFIX)
             .and_then(|b| URL_SAFE_NO_PAD.decode(b).ok())
             .is_some_and(|d| d.len() == TOKEN_BYTES);
-        if ok {
-            Ok(Self(s))
-        } else {
-            Err(TokenFormatError)
-        }
+        if ok { Ok(Self(s)) } else { Err(TokenFormatError) }
     }
 
     /// Exposes the token (for handing it to the agent once, or for hashing).
@@ -125,20 +121,14 @@ mod tests {
             "xxxx_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "sesa_!!!",
         ] {
-            assert!(
-                AgentToken::from_secret(SecretString::from(bad.to_owned())).is_err(),
-                "{bad}"
-            );
+            assert!(AgentToken::from_secret(SecretString::from(bad.to_owned())).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn hash_is_stable_and_compares() {
         let h = TokenHash::of("abc");
-        assert_eq!(
-            h.as_hex(),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
+        assert_eq!(h.as_hex(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(h, TokenHash::of("abc"));
         assert_ne!(h, TokenHash::of("abd"));
         assert!(!h.ct_eq(&TokenHash::from_hex("short")));

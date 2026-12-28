@@ -109,14 +109,10 @@ fn sign_rsa(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Signature, KeyE
     let sk = rsa::PrivateKey::try_from(pair).map_err(|_| KeyError::Parse)?;
     sk.validate().map_err(|_| KeyError::Parse)?;
     let (hash, bytes) = if flags & FLAG_RSA_SHA2_512 != 0 {
-        let s = Pkcs1::<sha2::Sha512>::new(sk)
-            .try_sign(data)
-            .map_err(|_| KeyError::Sign)?;
+        let s = Pkcs1::<sha2::Sha512>::new(sk).try_sign(data).map_err(|_| KeyError::Sign)?;
         (HashAlg::Sha512, s.to_vec())
     } else if flags & FLAG_RSA_SHA2_256 != 0 {
-        let s = Pkcs1::<sha2::Sha256>::new(sk)
-            .try_sign(data)
-            .map_err(|_| KeyError::Sign)?;
+        let s = Pkcs1::<sha2::Sha256>::new(sk).try_sign(data).map_err(|_| KeyError::Sign)?;
         (HashAlg::Sha256, s.to_vec())
     } else {
         return Err(KeyError::Unsupported);
@@ -166,10 +162,9 @@ mod tests {
         let k = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Rsa { hash: None });
         // Key generation of the ssh-key crate uses 3072 bits; fine for a test.
         let k = k.unwrap();
-        for (flags, alg) in [
-            (FLAG_RSA_SHA2_256, "rsa-sha2-256"),
-            (FLAG_RSA_SHA2_512, "rsa-sha2-512"),
-        ] {
+        for (flags, alg) in
+            [(FLAG_RSA_SHA2_256, "rsa-sha2-256"), (FLAG_RSA_SHA2_512, "rsa-sha2-512")]
+        {
             let blob = sign(&k, b"payload", flags).unwrap();
             let sig = decode_signature(&blob).unwrap();
             assert_eq!(sig.algorithm().as_str(), alg);

@@ -18,12 +18,7 @@ pub async fn run(ctx: &Ctx, c: InboxCmd) -> Res<u8> {
         InboxCmd::List => list(ctx).await,
         InboxCmd::Show { secret_id } => show(ctx, &secret_id).await,
         InboxCmd::Place(a) => place(ctx, *a).await,
-        InboxCmd::Discard {
-            secret_id,
-            all,
-            filter,
-            yes,
-        } => match secret_id {
+        InboxCmd::Discard { secret_id, all, filter, yes } => match secret_id {
             Some(id) => discard(ctx, &id, yes).await,
             None => super::inbox_bulk::discard(ctx, all, filter.as_deref(), yes).await,
         },
@@ -84,10 +79,7 @@ async fn list(ctx: &Ctx) -> Res<u8> {
             e.secret.secret_id.to_string(),
             e.agent_name.clone(),
             what(e),
-            e.secret
-                .origin
-                .map(|o| o.label().to_owned())
-                .unwrap_or_default(),
+            e.secret.origin.map(|o| o.label().to_owned()).unwrap_or_default(),
             e.secret.purpose.clone().unwrap_or_default(),
             e.secret.created.clone().unwrap_or_default(),
             grant_column(e),
@@ -157,11 +149,7 @@ pub fn render_entry(e: &InboxEntry) -> String {
                 "account={} org={} collections={} folder={}",
                 h.account.as_deref().unwrap_or("-"),
                 h.org.as_deref().unwrap_or("-"),
-                if h.collections.is_empty() {
-                    "-".into()
-                } else {
-                    h.collections.join(",")
-                },
+                if h.collections.is_empty() { "-".into() } else { h.collections.join(",") },
                 h.folder.as_deref().unwrap_or("-"),
             ),
         );
@@ -241,9 +229,7 @@ pub fn grant_adjust(a: &InboxPlaceArgs, e: &InboxEntry) -> Res<Option<AutoGrantA
     }
     if a.grant == Some(GrantChoice::Revoke) {
         if a.grant_expires.is_some() || a.grant_confirm {
-            return Err(CliError::err(
-                "--grant-expires and --grant-confirm need --grant keep",
-            ));
+            return Err(CliError::err("--grant-expires and --grant-confirm need --grant keep"));
         }
         return Ok(Some(AutoGrantAdjust {
             keep: false,
@@ -263,11 +249,7 @@ pub fn grant_adjust(a: &InboxPlaceArgs, e: &InboxEntry) -> Res<Option<AutoGrantA
             }
         },
     };
-    Ok(Some(AutoGrantAdjust {
-        keep: true,
-        expires_in,
-        confirm_each_use: a.grant_confirm,
-    }))
+    Ok(Some(AutoGrantAdjust { keep: true, expires_in, confirm_each_use: a.grant_confirm }))
 }
 
 /// Short text of an automatic grant for lists (`-` = none).
@@ -294,11 +276,7 @@ fn edits_from_args(a: &InboxPlaceArgs) -> Res<ItemEdits> {
     let mut set_fields = Vec::new();
     for f in &a.field {
         let (name, value) = parse_kv(f, "--field")?;
-        set_fields.push(CustomFieldSpec {
-            name,
-            value,
-            kind: CustomFieldKind::Text,
-        });
+        set_fields.push(CustomFieldSpec { name, value, kind: CustomFieldKind::Text });
     }
     Ok(ItemEdits {
         name: a.name.clone(),
@@ -328,9 +306,7 @@ async fn place(ctx: &Ctx, a: InboxPlaceArgs) -> Res<u8> {
         return super::inbox_bulk::place(ctx, a, flags).await;
     };
     if a.use_hints || a.dry_run {
-        return Err(CliError::err(
-            "--use-hints and --dry-run need --all or --filter",
-        ));
+        return Err(CliError::err("--use-hints and --dry-run need --all or --filter"));
     }
     let id = parse_id(&id_arg)?;
     let c = ctx.approver().await?;
@@ -373,29 +349,15 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         0
     } else {
         let names: Vec<String> = opts.iter().map(|o| o.account.to_string()).collect();
-        let def = e
-            .hints
-            .account
-            .as_deref()
-            .and_then(|h| names.iter().position(|n| n == h))
-            .unwrap_or(0);
-        FuzzySelect::new()
-            .with_prompt("Account")
-            .items(&names)
-            .default(def)
-            .interact()?
+        let def =
+            e.hints.account.as_deref().and_then(|h| names.iter().position(|n| n == h)).unwrap_or(0);
+        FuzzySelect::new().with_prompt("Account").items(&names).default(def).interact()?
     };
     let ap = &opts[ai];
     let mut vaults = vec!["personal vault".to_owned()];
     vaults.extend(ap.orgs.iter().map(|o| format!("organization {}", o.name)));
-    let def = hint_org
-        .and_then(|h| ap.orgs.iter().position(|o| o.name == h))
-        .map_or(0, |i| i + 1);
-    let vi = FuzzySelect::new()
-        .with_prompt("Vault")
-        .items(&vaults)
-        .default(def)
-        .interact()?;
+    let def = hint_org.and_then(|h| ap.orgs.iter().position(|o| o.name == h)).map_or(0, |i| i + 1);
+    let vi = FuzzySelect::new().with_prompt("Vault").items(&vaults).default(def).interact()?;
     let (org, collections) = if vi == 0 {
         (None, vec![])
     } else {
@@ -416,10 +378,8 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
             )));
         }
         let names: Vec<&str> = cols.iter().map(|c| c.name.as_str()).collect();
-        let pre: Vec<bool> = names
-            .iter()
-            .map(|n| e.hints.collections.iter().any(|h| h == n))
-            .collect();
+        let pre: Vec<bool> =
+            names.iter().map(|n| e.hints.collections.iter().any(|h| h == n)).collect();
         let chosen = MultiSelect::new()
             .with_prompt("Collections (space = toggle)")
             .items(&names)
@@ -428,10 +388,7 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         if chosen.is_empty() {
             return Err(CliError::err("choose at least one collection"));
         }
-        (
-            Some(o.name.clone()),
-            chosen.into_iter().map(|i| names[i].to_owned()).collect(),
-        )
+        (Some(o.name.clone()), chosen.into_iter().map(|i| names[i].to_owned()).collect())
     };
     let mut fol = vec!["(no folder)".to_owned()];
     fol.extend(ap.folders.iter().map(|f| f.name.clone()));
@@ -442,17 +399,11 @@ fn pick_placement(e: &InboxEntry, opts: &[AccountPlacements]) -> Res<Placement> 
         .as_deref()
         .and_then(|h| ap.folders.iter().position(|f| f.name == h))
         .map_or(0, |i| i + 1);
-    let fi = FuzzySelect::new()
-        .with_prompt("Folder")
-        .items(&fol)
-        .default(fdef)
-        .interact()?;
+    let fi = FuzzySelect::new().with_prompt("Folder").items(&fol).default(fdef).interact()?;
     let (folder, create_folder) = if fi == 0 {
         (None, false)
     } else if fi == fol.len() - 1 {
-        let n: String = Input::new()
-            .with_prompt("New folder name")
-            .interact_text()?;
+        let n: String = Input::new().with_prompt("New folder name").interact_text()?;
         (Some(n), true)
     } else {
         (Some(ap.folders[fi - 1].name.clone()), false)
@@ -533,10 +484,8 @@ mod tests {
             bindings: Default::default(),
             bindings_summary: String::new(),
         });
-        e.auto_grant_setting = Some(sesa_client::proto::AutoGrantSetting {
-            mode,
-            existing_expiry_secs: 7200,
-        });
+        e.auto_grant_setting =
+            Some(sesa_client::proto::AutoGrantSetting { mode, existing_expiry_secs: 7200 });
         e
     }
 
@@ -544,18 +493,13 @@ mod tests {
     fn grant_flags_build_the_adjustment() {
         let e = entry();
         assert_eq!(grant_adjust(&args(None, None, false), &e).unwrap(), None);
-        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &e)
-            .unwrap()
-            .unwrap();
+        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &e).unwrap().unwrap();
         assert!(!r.keep);
-        let k = grant_adjust(&args(Some(GrantChoice::Keep), Some("1d"), true), &e)
-            .unwrap()
-            .unwrap();
+        let k =
+            grant_adjust(&args(Some(GrantChoice::Keep), Some("1d"), true), &e).unwrap().unwrap();
         assert!(k.keep && k.confirm_each_use);
         assert_eq!(k.expires_in, Some(GrantDuration::For(86_400)));
-        let n = grant_adjust(&args(None, Some("never"), false), &e)
-            .unwrap()
-            .unwrap();
+        let n = grant_adjust(&args(None, Some("never"), false), &e).unwrap().unwrap();
         assert!(n.keep);
         assert_eq!(n.expires_in, Some(GrantDuration::Unlimited));
         // revoke with keep-only options, or a bad duration, is an error
@@ -568,9 +512,7 @@ mod tests {
     #[test]
     fn existing_item_proposals_preselect_keep_with_the_configured_expiry() {
         let ex = with_grant(entry(), InboxKind::Existing, AutoGrant::Unlimited);
-        let a = grant_adjust(&args(None, None, false), &ex)
-            .unwrap()
-            .unwrap();
+        let a = grant_adjust(&args(None, None, false), &ex).unwrap().unwrap();
         assert!(a.keep && !a.confirm_each_use);
         assert_eq!(a.expires_in, Some(GrantDuration::For(7200)));
         // a new item is left to the setting; no grant (mode off) = nothing to adjust
@@ -580,9 +522,7 @@ mod tests {
         off.auto_grant = None;
         assert_eq!(grant_adjust(&args(None, None, false), &off).unwrap(), None);
         // explicit flags override the preselection
-        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &ex)
-            .unwrap()
-            .unwrap();
+        let r = grant_adjust(&args(Some(GrantChoice::Revoke), None, false), &ex).unwrap().unwrap();
         assert!(!r.keep);
     }
 
@@ -649,10 +589,7 @@ mod tests {
         assert_eq!(p.org.as_deref(), Some("Ops"));
         assert_eq!(p.edits.name.as_deref(), Some("n"));
         assert_eq!(p.edits.set_fields.len(), 1);
-        let none = InboxPlaceArgs {
-            secret_id: Some("x".into()),
-            ..Default::default()
-        };
+        let none = InboxPlaceArgs { secret_id: Some("x".into()), ..Default::default() };
         assert!(placement_from_args(&none).unwrap().is_none());
         let bad = InboxPlaceArgs {
             secret_id: Some("x".into()),

@@ -174,12 +174,8 @@ pub fn split_destination(dest: &str) -> (Option<String>, String) {
 
 /// The text of one hub block, including the markers and a final newline.
 pub fn render_hub_block(b: &HubBlock) -> String {
-    let mut t = format!(
-        "{}\nHost {}\n    HostName {}\n",
-        hub_begin(&b.name),
-        hub_alias(&b.name),
-        b.host
-    );
+    let mut t =
+        format!("{}\nHost {}\n    HostName {}\n", hub_begin(&b.name), hub_alias(&b.name), b.host);
     if let Some(u) = &b.user {
         t.push_str(&format!("    User {u}\n"));
     }
@@ -260,17 +256,11 @@ fn is_include_of(line: &str, include: &str) -> bool {
 
 /// Makes `include` the first line of `content`. `None` when it already is.
 pub fn ensure_include(content: &str, include: &str) -> Option<String> {
-    if content
-        .lines()
-        .next()
-        .is_some_and(|l| is_include_of(l, include))
-    {
+    if content.lines().next().is_some_and(|l| is_include_of(l, include)) {
         return None;
     }
-    let rest: String = content
-        .split_inclusive('\n')
-        .filter(|l| !is_include_of(l, include))
-        .collect();
+    let rest: String =
+        content.split_inclusive('\n').filter(|l| !is_include_of(l, include)).collect();
     let mut out = format!("{include}\n");
     if !rest.is_empty() {
         out.push('\n');
@@ -313,18 +303,13 @@ fn find_user_line(content: &str, host: &str, f: impl Fn(&str, &str) -> bool) -> 
             continue;
         }
         let (key, rest) = match line.split_once(|c: char| c.is_whitespace() || c == '=') {
-            Some((k, r)) => (
-                k.to_ascii_lowercase(),
-                r.trim_start_matches(['=', ' ', '\t']).trim(),
-            ),
+            Some((k, r)) => (k.to_ascii_lowercase(), r.trim_start_matches(['=', ' ', '\t']).trim()),
             None => (line.to_ascii_lowercase(), ""),
         };
         match key.as_str() {
             "host" => {
-                let pats: Vec<&str> = rest
-                    .split_whitespace()
-                    .map(|p| p.trim_matches('"'))
-                    .collect();
+                let pats: Vec<&str> =
+                    rest.split_whitespace().map(|p| p.trim_matches('"')).collect();
                 applies = host_matches(&pats, host);
             }
             "match" => applies = false,
@@ -421,10 +406,7 @@ mod tests {
         let inc = "Include config.d/sesa";
         let cfg = "Host *\n    ForwardAgent no\n";
         let new = ensure_include(cfg, inc).unwrap();
-        assert_eq!(
-            new,
-            "Include config.d/sesa\n\nHost *\n    ForwardAgent no\n"
-        );
+        assert_eq!(new, "Include config.d/sesa\n\nHost *\n    ForwardAgent no\n");
         assert_eq!(ensure_include(&new, inc), None);
         // Present but not first: moved.
         let moved = ensure_include("Host a\n  User x\nInclude  config.d/sesa\n", inc).unwrap();
@@ -509,10 +491,7 @@ mod tests {
         assert!(found && is_empty(&d));
         let (_, found) = remove_hub(&d, "hub1");
         assert!(!found);
-        assert_eq!(
-            split_destination("admin@h"),
-            (Some("admin".into()), "h".into())
-        );
+        assert_eq!(split_destination("admin@h"), (Some("admin".into()), "h".into()));
         assert_eq!(split_destination("h"), (None, "h".into()));
         assert_eq!(hub_alias("x"), "sesa-hub-x");
     }

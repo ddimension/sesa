@@ -14,13 +14,7 @@ pub async fn run(ctx: &Ctx, all_hubs: bool) -> Res<u8> {
     if ctx.json {
         print_json(&serde_json::json!({ "passed": passed, "checks": checks }))?;
     } else {
-        print!(
-            "{}",
-            render(
-                &checks,
-                console::Term::stdout().features().colors_supported()
-            )
-        );
+        print!("{}", render(&checks, console::Term::stdout().features().colors_supported()));
     }
     Ok(if passed { EXIT_OK } else { EXIT_ERROR })
 }
@@ -44,12 +38,7 @@ fn label(s: Status, color: bool) -> String {
 pub(crate) fn render(checks: &[Check], color: bool) -> String {
     let mut out = String::new();
     for c in checks {
-        out.push_str(&format!(
-            "{} {:<22} {}\n",
-            label(c.status, color),
-            c.id,
-            c.title
-        ));
+        out.push_str(&format!("{} {:<22} {}\n", label(c.status, color), c.id, c.title));
         for l in c.detail.lines() {
             out.push_str(&format!("       {l}\n"));
         }
@@ -78,9 +67,7 @@ mod tests {
     fn renders_lines_details_and_summary() {
         let v = vec![
             Check::ok("bin.sesa", "fine"),
-            Check::warn("daemon.version", "old")
-                .detail("a\nb")
-                .fix("restart"),
+            Check::warn("daemon.version", "old").detail("a\nb").fix("restart"),
             Check::fail("daemon.exe", "gone").fix("restart sesad"),
         ];
         let t = render(&v, false);

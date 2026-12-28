@@ -113,19 +113,13 @@ impl MockItem {
     pub fn identity(name: &str, fields: &[(sesa_core::selector::IdentityField, &str)]) -> Self {
         let mut i = Self::login(name, "", "");
         i.kind = ItemKind::Identity;
-        i.values = fields
-            .iter()
-            .map(|(f, v)| (FieldSelector::Identity(*f), (*v).to_owned()))
-            .collect();
+        i.values =
+            fields.iter().map(|(f, v)| (FieldSelector::Identity(*f), (*v).to_owned())).collect();
         i
     }
     /// A login URI (appended as `uri[n]`) with an optional match type.
     pub fn with_uri(mut self, uri: &str, mt: Option<sesa_core::secret::UriMatch>) -> Self {
-        let n = self
-            .values
-            .iter()
-            .filter(|(k, _)| matches!(k, FieldSelector::Uri(_)))
-            .count();
+        let n = self.values.iter().filter(|(k, _)| matches!(k, FieldSelector::Uri(_))).count();
         self.values.push((FieldSelector::Uri(n), uri.to_owned()));
         if let Some(m) = mt {
             self.uri_match.push((n, m));
@@ -155,10 +149,7 @@ impl MockItem {
     /// Puts the item into an organization (by id and name) and its collections; also sets the
     /// matching `VaultScope`.
     pub fn in_org(mut self, org: Uuid, org_name: &str, collections: &[Uuid]) -> Self {
-        self.scope = VaultScope::Org {
-            org: org_name.to_owned(),
-            collection: None,
-        };
+        self.scope = VaultScope::Org { org: org_name.to_owned(), collection: None };
         self.org_id = Some(org);
         self.collection_ids = collections.to_vec();
         self
@@ -332,18 +323,15 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
             size: None,
         })
         .collect();
-    fields.extend(
-        item.custom
-            .iter()
-            .filter(|c| !hidden_name(&c.name) && !c.value.is_empty())
-            .map(|c| FieldDescriptor {
-                selector: FieldSelector::Custom(c.name.clone()),
-                label: c.name.clone(),
-                secret: c.hidden,
-                linked_to: None,
-                size: None,
-            }),
-    );
+    fields.extend(item.custom.iter().filter(|c| !hidden_name(&c.name) && !c.value.is_empty()).map(
+        |c| FieldDescriptor {
+            selector: FieldSelector::Custom(c.name.clone()),
+            label: c.name.clone(),
+            secret: c.hidden,
+            linked_to: None,
+            size: None,
+        },
+    ));
     fields.extend(item.attachments.iter().map(|a| FieldDescriptor {
         selector: FieldSelector::Attachment(a.name.clone()),
         label: format!("Attachment: {}", a.name),
@@ -376,22 +364,10 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
 fn scope_matches(want: &VaultScope, have: &VaultScope) -> bool {
     match (want, have) {
         (VaultScope::Personal, VaultScope::Personal) => true,
+        (VaultScope::Org { org: a, collection: None }, VaultScope::Org { org: b, .. }) => a == b,
         (
-            VaultScope::Org {
-                org: a,
-                collection: None,
-            },
-            VaultScope::Org { org: b, .. },
-        ) => a == b,
-        (
-            VaultScope::Org {
-                org: a,
-                collection: Some(c),
-            },
-            VaultScope::Org {
-                org: b,
-                collection: Some(d),
-            },
+            VaultScope::Org { org: a, collection: Some(c) },
+            VaultScope::Org { org: b, collection: Some(d) },
         ) => a == b && c == d,
         _ => false,
     }
@@ -431,10 +407,7 @@ impl MockBackend {
 
     /// Runs `f` once at the start of the next `merge_secret_fields`. Tests only.
     pub fn before_next_merge(&self, f: impl FnOnce(&MockBackend) + Send + 'static) {
-        *self
-            .race_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
+        *self.race_hook.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
 
     fn st(&self) -> MutexGuard<'_, State> {
@@ -560,10 +533,7 @@ impl MockBackend {
 
     pub fn add_folder(&self, name: &str) -> Uuid {
         let id = Uuid::new_v4();
-        self.st().folders.push(FolderInfo {
-            id,
-            name: name.to_owned(),
-        });
+        self.st().folders.push(FolderInfo { id, name: name.to_owned() });
         id
     }
     pub fn add_org(&self, name: &str) -> Uuid {
@@ -634,54 +604,33 @@ impl MockBackend {
         self.peek(id, |i| i.org_id).flatten()
     }
     pub fn item_collections(&self, id: Uuid) -> Vec<Uuid> {
-        self.peek(id, |i| i.collection_ids.clone())
-            .unwrap_or_default()
+        self.peek(id, |i| i.collection_ids.clone()).unwrap_or_default()
     }
     /// Raw custom field text (also `sesa_*` / `agent_*`), for tests.
     pub fn custom_value(&self, id: Uuid, name: &str) -> Option<String> {
-        self.peek(id, |i| {
-            i.custom
-                .iter()
-                .find(|c| c.name == name)
-                .map(|c| c.value.clone())
-        })
-        .flatten()
+        self.peek(id, |i| i.custom.iter().find(|c| c.name == name).map(|c| c.value.clone()))
+            .flatten()
     }
     /// Raw standard value (password, username, ...), for tests.
     pub fn value_of(&self, id: Uuid, sel: &FieldSelector) -> Option<String> {
         self.peek(id, |i| match sel {
-            FieldSelector::Custom(n) => i
-                .custom
-                .iter()
-                .find(|c| &c.name == n)
-                .map(|c| c.value.clone()),
-            o => i
-                .values
-                .iter()
-                .find(|(k, _)| k == o)
-                .map(|(_, v)| v.clone()),
+            FieldSelector::Custom(n) => {
+                i.custom.iter().find(|c| &c.name == n).map(|c| c.value.clone())
+            }
+            o => i.values.iter().find(|(k, _)| k == o).map(|(_, v)| v.clone()),
         })
         .flatten()
     }
     /// Content of an attachment by name, for tests.
     pub fn attachment_content(&self, id: Uuid, name: &str) -> Option<Vec<u8>> {
-        self.peek(id, |i| {
-            i.attachments
-                .iter()
-                .find(|a| a.name == name)
-                .map(|a| a.content.clone())
-        })
-        .flatten()
+        self.peek(id, |i| i.attachments.iter().find(|a| a.name == name).map(|a| a.content.clone()))
+            .flatten()
     }
     pub fn password_history_len(&self, id: Uuid) -> usize {
         self.peek(id, |i| i.history.len()).unwrap_or(0)
     }
     fn peek<T>(&self, id: Uuid, f: impl FnOnce(&MockItem) -> T) -> Option<T> {
-        self.st()
-            .items
-            .iter()
-            .find(|(i, _)| i.id == id)
-            .map(|(i, _)| f(i))
+        self.st().items.iter().find(|(i, _)| i.id == id).map(|(i, _)| f(i))
     }
     /// Simulates somebody deleting the item in Vaultwarden (emits `ItemDeleted`).
     pub fn external_delete(&self, id: Uuid) {
@@ -744,19 +693,12 @@ impl VaultBackend for MockBackend {
             if let Some(e) = s.fail_next.take() {
                 return Err(e);
             }
-            (
-                s.sso,
-                s.master_password.clone(),
-                s.totp.clone(),
-                s.device_login,
-                s.device_delay_ms,
-            )
+            (s.sso, s.master_password.clone(), s.totp.clone(), s.device_login, s.device_delay_ms)
         };
         if let Some(approves) = device {
             let allowed = [UnlockMethod::Password, UnlockMethod::Device];
             if ui.choose_unlock_method(&self.account, &allowed).await? == UnlockMethod::Device {
-                ui.device_login_started(&self.account, MOCK_FINGERPRINT)
-                    .await?;
+                ui.device_login_started(&self.account, MOCK_FINGERPRINT).await?;
                 let deadline = std::time::Instant::now() + ui.device_login_timeout();
                 let answer_at = std::time::Instant::now() + Duration::from_millis(delay);
                 loop {
@@ -875,9 +817,7 @@ impl VaultBackend for MockBackend {
         crate::SyncInfo {
             session_expired: s.session_expired,
             last_sync: s.last_sync.filter(|_| up),
-            next_retry: s
-                .hub_down
-                .then(|| Utc::now() + chrono::Duration::seconds(180)),
+            next_retry: s.hub_down.then(|| Utc::now() + chrono::Duration::seconds(180)),
             notifications: if up && s.hub_down {
                 crate::NotificationsState::Reconnecting
             } else if up {
@@ -933,30 +873,19 @@ impl VaultBackend for MockBackend {
         if sel.iter().any(FieldSelector::touches_agent_field) {
             return Err(BackendError::Forbidden);
         }
-        let (item, _) = s
-            .items
-            .iter()
-            .find(|(i, _)| i.id == item_id)
-            .ok_or(BackendError::NotFound)?;
+        let (item, _) =
+            s.items.iter().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
         let lookup = |w: &FieldSelector| -> Option<String> {
             match w {
-                FieldSelector::Custom(n) => item
-                    .custom
-                    .iter()
-                    .find(|c| &c.name == n)
-                    .map(|c| c.value.clone())
-                    .or_else(|| {
-                        let (_, t) = item.linked.iter().find(|(l, _)| l == n)?;
-                        item.values
-                            .iter()
-                            .find(|(k, _)| k == t)
-                            .map(|(_, v)| v.clone())
-                    }),
-                other => item
-                    .values
-                    .iter()
-                    .find(|(k, _)| k == other)
-                    .map(|(_, v)| v.clone()),
+                FieldSelector::Custom(n) => {
+                    item.custom.iter().find(|c| &c.name == n).map(|c| c.value.clone()).or_else(
+                        || {
+                            let (_, t) = item.linked.iter().find(|(l, _)| l == n)?;
+                            item.values.iter().find(|(k, _)| k == t).map(|(_, v)| v.clone())
+                        },
+                    )
+                }
+                other => item.values.iter().find(|(k, _)| k == other).map(|(_, v)| v.clone()),
             }
         };
         let mut out = Vec::new();
@@ -983,10 +912,7 @@ impl VaultBackend for MockBackend {
                     Some(_) => FieldUnavailableReason::Empty,
                     None => FieldUnavailableReason::Missing,
                 };
-                return Err(BackendError::FieldUnavailable {
-                    field: w.to_string(),
-                    reason,
-                });
+                return Err(BackendError::FieldUnavailable { field: w.to_string(), reason });
             }
         }
         Ok(out)
@@ -997,11 +923,8 @@ impl VaultBackend for MockBackend {
         if let Some((_, snap)) = s.stale_agent_fields.iter().find(|(i, _)| *i == item_id) {
             return Ok(snap.clone());
         }
-        let (item, _) = s
-            .items
-            .iter()
-            .find(|(i, _)| i.id == item_id)
-            .ok_or(BackendError::NotFound)?;
+        let (item, _) =
+            s.items.iter().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
         Ok(item
             .custom
             .iter()
@@ -1016,11 +939,8 @@ impl VaultBackend for MockBackend {
             if !FieldSelector::is_agent_field(name) {
                 return Err(BackendError::Forbidden);
             }
-            let (item, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == item_id)
-                .ok_or(BackendError::NotFound)?;
+            let (item, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
             if !item.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1045,11 +965,8 @@ impl VaultBackend for MockBackend {
             if !FieldSelector::is_agent_field(name) {
                 return Err(BackendError::Forbidden);
             }
-            let (item, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == item_id)
-                .ok_or(BackendError::NotFound)?;
+            let (item, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
             if !item.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1066,12 +983,8 @@ impl VaultBackend for MockBackend {
 
     async fn meta_items(&self) -> Result<Vec<MetaItem>> {
         let s = self.begin(Call::ListItems)?;
-        let get = |i: &MockItem, n: &str| {
-            i.custom
-                .iter()
-                .find(|c| c.name == n)
-                .map(|c| c.value.clone())
-        };
+        let get =
+            |i: &MockItem, n: &str| i.custom.iter().find(|c| c.name == n).map(|c| c.value.clone());
         Ok(s.items
             .iter()
             .filter_map(|(i, _)| {
@@ -1161,10 +1074,7 @@ impl VaultBackend for MockBackend {
         if s.deny_create {
             return Err(BackendError::Forbidden);
         }
-        let f = FolderInfo {
-            id: Uuid::new_v4(),
-            name: name.to_owned(),
-        };
+        let f = FolderInfo { id: Uuid::new_v4(), name: name.to_owned() };
         s.folders.push(f.clone());
         Ok(f)
     }
@@ -1175,11 +1085,7 @@ impl VaultBackend for MockBackend {
 
     async fn create_collection(&self, org: Uuid, name: &str) -> Result<CollectionInfo> {
         let mut s = self.begin(Call::CreateCollection(org, name.to_owned()))?;
-        let o = s
-            .orgs
-            .iter()
-            .find(|o| o.id == org)
-            .ok_or(BackendError::NotFound)?;
+        let o = s.orgs.iter().find(|o| o.id == org).ok_or(BackendError::NotFound)?;
         if !o.can_create_collections {
             return Err(BackendError::Forbidden);
         }
@@ -1274,11 +1180,8 @@ impl VaultBackend for MockBackend {
     async fn update_item(&self, id: Uuid, edit: UpdateItem) -> Result<()> {
         {
             let mut s = self.begin(Call::UpdateItem(id))?;
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1296,8 +1199,7 @@ impl VaultBackend for MockBackend {
                 set(m, FieldSelector::Notes, n);
             }
             if let Some(uris) = edit.uris {
-                m.values
-                    .retain(|(k, _)| !matches!(k, FieldSelector::Uri(_)));
+                m.values.retain(|(k, _)| !matches!(k, FieldSelector::Uri(_)));
                 for (n, u) in uris.into_iter().enumerate() {
                     m.values.push((FieldSelector::Uri(n), u.uri));
                 }
@@ -1326,21 +1228,14 @@ impl VaultBackend for MockBackend {
         names: Vec<String>,
         merge: crate::SecretMerge,
     ) -> Result<()> {
-        let hook = self
-            .race_hook
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let hook = self.race_hook.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(h) = hook {
             h(self);
         }
         {
             let mut s = self.begin(Call::WriteSecrets(id, names.clone()))?;
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1373,21 +1268,13 @@ impl VaultBackend for MockBackend {
         fields: Vec<(String, Option<SecretString>)>,
     ) -> Result<()> {
         {
-            let mut s = self.begin(Call::WriteSecrets(
-                id,
-                fields.iter().map(|(n, _)| n.clone()).collect(),
-            ))?;
-            if fields
-                .iter()
-                .any(|(n, _)| FieldSelector::Custom(n.clone()).touches_agent_field())
-            {
+            let mut s = self
+                .begin(Call::WriteSecrets(id, fields.iter().map(|(n, _)| n.clone()).collect()))?;
+            if fields.iter().any(|(n, _)| FieldSelector::Custom(n.clone()).touches_agent_field()) {
                 return Err(BackendError::Forbidden);
             }
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1419,11 +1306,8 @@ impl VaultBackend for MockBackend {
             if sel.touches_agent_field() {
                 return Err(BackendError::Forbidden);
             }
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1470,11 +1354,8 @@ impl VaultBackend for MockBackend {
             if !is_meta_field(name) {
                 return Err(BackendError::Forbidden);
             }
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
@@ -1497,16 +1378,10 @@ impl VaultBackend for MockBackend {
         {
             let mut s = self.begin(Call::Move(id))?;
             let (orgs, colls) = (s.orgs.clone(), s.collections.clone());
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
             if let Some(org) = to.org {
-                let o = orgs
-                    .iter()
-                    .find(|o| o.id == org)
-                    .ok_or(BackendError::NotFound)?;
+                let o = orgs.iter().find(|o| o.id == org).ok_or(BackendError::NotFound)?;
                 if to.collections.is_empty() {
                     return Err(BackendError::Forbidden);
                 }
@@ -1523,10 +1398,7 @@ impl VaultBackend for MockBackend {
                 }
                 m.org_id = Some(org);
                 m.collection_ids = to.collections.clone();
-                m.scope = VaultScope::Org {
-                    org: o.name.clone(),
-                    collection: first,
-                };
+                m.scope = VaultScope::Org { org: o.name.clone(), collection: first };
             }
             if let Some(f) = to.folder {
                 m.folder = f;
@@ -1544,11 +1416,8 @@ impl VaultBackend for MockBackend {
         max_bytes: u64,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>> {
         let s = self.begin(Call::ReadAttachment(item_id, sel.to_string()))?;
-        let (item, _) = s
-            .items
-            .iter()
-            .find(|(i, _)| i.id == item_id)
-            .ok_or(BackendError::NotFound)?;
+        let (item, _) =
+            s.items.iter().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
         let hit = item.attachments.iter().find(|a| match sel {
             FieldSelector::Attachment(n) => &a.name == n,
             FieldSelector::AttachmentId(i) => &a.id == i,
@@ -1574,20 +1443,13 @@ impl VaultBackend for MockBackend {
     async fn add_attachment(&self, item_id: Uuid, file_name: &str, content: &[u8]) -> Result<()> {
         {
             let mut s = self.begin(Call::AddAttachment(item_id, file_name.to_owned()))?;
-            let (m, rev) = s
-                .items
-                .iter_mut()
-                .find(|(i, _)| i.id == item_id)
-                .ok_or(BackendError::NotFound)?;
+            let (m, rev) =
+                s.items.iter_mut().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
             if !m.writable {
                 return Err(BackendError::Forbidden);
             }
             m.attachments.retain(|a| a.name != file_name);
-            let id = format!(
-                "att-{}-{}",
-                m.attachments.len() + 1,
-                uuid::Uuid::new_v4().simple()
-            );
+            let id = format!("att-{}-{}", m.attachments.len() + 1, uuid::Uuid::new_v4().simple());
             m.attachments.push(MockAttachment {
                 id,
                 name: file_name.to_owned(),
@@ -1657,17 +1519,9 @@ impl VaultBackend for MockBackend {
 
     async fn read_proposal(&self, id: Uuid) -> Result<NewItemSpec> {
         let s = self.begin(Call::ListItems)?;
-        let (m, _) = s
-            .items
-            .iter()
-            .find(|(i, _)| i.id == id)
-            .ok_or(BackendError::NotFound)?;
-        let val = |sel: &FieldSelector| {
-            m.values
-                .iter()
-                .find(|(k, _)| k == sel)
-                .map(|(_, v)| v.clone())
-        };
+        let (m, _) = s.items.iter().find(|(i, _)| i.id == id).ok_or(BackendError::NotFound)?;
+        let val =
+            |sel: &FieldSelector| m.values.iter().find(|(k, _)| k == sel).map(|(_, v)| v.clone());
         let mut uris: Vec<(usize, String)> = m
             .values
             .iter()
@@ -1685,13 +1539,7 @@ impl VaultBackend for MockBackend {
                 NewItemKind::Login
             },
             username: val(&FieldSelector::Username),
-            uris: uris
-                .into_iter()
-                .map(|(_, uri)| UriSpec {
-                    uri,
-                    match_type: None,
-                })
-                .collect(),
+            uris: uris.into_iter().map(|(_, uri)| UriSpec { uri, match_type: None }).collect(),
             notes: val(&FieldSelector::Notes),
             fields: m
                 .custom
@@ -1700,11 +1548,7 @@ impl VaultBackend for MockBackend {
                 .map(|c| CustomFieldSpec {
                     name: c.name.clone(),
                     value: c.value.clone(),
-                    kind: if c.boolean {
-                        CustomFieldKind::Boolean
-                    } else {
-                        CustomFieldKind::Text
-                    },
+                    kind: if c.boolean { CustomFieldKind::Boolean } else { CustomFieldKind::Text },
                 })
                 .collect(),
             hints: PlacementHints::default(),
@@ -1790,10 +1634,7 @@ impl LoginInteractor for ScriptedInteractor {
         Ok(self.totp.clone())
     }
     async fn open_browser(&self, url: &str) -> Result<()> {
-        self.browser_opened
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(url.to_owned());
+        self.browser_opened.lock().unwrap_or_else(PoisonError::into_inner).push(url.to_owned());
         Ok(())
     }
 }
@@ -1806,12 +1647,7 @@ mod tests {
     use super::*;
 
     fn r(item: ItemKey, scope: VaultScope) -> ItemRef {
-        ItemRef {
-            instance: "i".into(),
-            account: "acc".into(),
-            scope,
-            item,
-        }
+        ItemRef { instance: "i".into(), account: "acc".into(), scope, item }
     }
     fn name(n: &str) -> ItemKey {
         ItemKey::Name(n.into())
@@ -1834,15 +1670,9 @@ mod tests {
     async fn login_flow_and_lock() {
         let (b, _) = backend();
         assert_eq!(b.status().await, BackendStatus::LoggedOut);
-        assert!(matches!(
-            b.list_items().await,
-            Err(BackendError::NotUnlocked)
-        ));
+        assert!(matches!(b.list_items().await, Err(BackendError::NotUnlocked)));
         let bad = ScriptedInteractor::new("wrong", "");
-        assert!(matches!(
-            b.login_and_unlock(&bad).await,
-            Err(BackendError::Auth(_))
-        ));
+        assert!(matches!(b.login_and_unlock(&bad).await, Err(BackendError::Auth(_))));
         let ok = ScriptedInteractor::new("mock-master-password", "");
         b.login_and_unlock(&ok).await.unwrap();
         assert_eq!(b.status().await, BackendStatus::Unlocked);
@@ -1858,10 +1688,7 @@ mod tests {
         let b = MockBackend::new("acc").with_totp("123456").with_sso();
         assert!(b.capabilities().sso && b.capabilities().totp_2fa);
         let wrong = ScriptedInteractor::new("mock-master-password", "000000");
-        assert!(matches!(
-            b.login_and_unlock(&wrong).await,
-            Err(BackendError::Auth(_))
-        ));
+        assert!(matches!(b.login_and_unlock(&wrong).await, Err(BackendError::Auth(_))));
         let ok = ScriptedInteractor::new("mock-master-password", "123456");
         b.login_and_unlock(&ok).await.unwrap();
         assert_eq!(ok.browser_opened.lock().unwrap().len(), 1);
@@ -1875,13 +1702,7 @@ mod tests {
         let db = items.iter().find(|i| i.id == id).unwrap();
         let labels: Vec<_> = db.fields.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, ["username", "password", "api_key"]);
-        assert!(
-            db.fields
-                .iter()
-                .find(|f| f.label == "api_key")
-                .unwrap()
-                .secret
-        );
+        assert!(db.fields.iter().find(|f| f.label == "api_key").unwrap().secret);
         assert!(!format!("{db:?}").contains("s3cret"));
     }
 
@@ -1892,16 +1713,10 @@ mod tests {
         let got = b.read_fields(id, &[FieldSelector::Password]).await.unwrap();
         assert_eq!(got[0].1.expose_secret(), "s3cret");
         let agent = FieldSelector::Custom("agent_x_1".into());
-        assert!(matches!(
-            b.read_fields(id, &[agent]).await,
-            Err(BackendError::Forbidden)
-        ));
+        assert!(matches!(b.read_fields(id, &[agent]).await, Err(BackendError::Forbidden)));
         assert!(matches!(
             b.read_fields(id, &[FieldSelector::Totp]).await,
-            Err(BackendError::FieldUnavailable {
-                reason: FieldUnavailableReason::Missing,
-                ..
-            })
+            Err(BackendError::FieldUnavailable { reason: FieldUnavailableReason::Missing, .. })
         ));
         let all = b.read_fields(id, &[FieldSelector::All]).await.unwrap();
         let keys: Vec<_> = all.iter().map(|(k, _)| k.to_string()).collect();
@@ -1910,22 +1725,14 @@ mod tests {
 
     #[tokio::test]
     async fn empty_fields_hidden_and_unreadable() {
-        let b = MockBackend::new("acc")
-            .with_item(MockItem::login("nb", "", "tok"))
-            .unlocked();
+        let b = MockBackend::new("acc").with_item(MockItem::login("nb", "", "tok")).unlocked();
         let it = b.list_items().await.unwrap().remove(0);
         let labels: Vec<_> = it.fields.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, ["password"]);
-        let e = b
-            .read_fields(it.id, &[FieldSelector::Username])
-            .await
-            .unwrap_err();
+        let e = b.read_fields(it.id, &[FieldSelector::Username]).await.unwrap_err();
         assert!(matches!(
             e,
-            BackendError::FieldUnavailable {
-                reason: FieldUnavailableReason::Empty,
-                ..
-            }
+            BackendError::FieldUnavailable { reason: FieldUnavailableReason::Empty, .. }
         ));
         assert!(!e.to_string().contains("tok"));
         let all = b.read_fields(it.id, &[FieldSelector::All]).await.unwrap();
@@ -1936,53 +1743,27 @@ mod tests {
     async fn resolve_by_id_name_and_ambiguity() {
         let (b, id) = backend();
         let b = b.with_item(MockItem::login("db", "other", "x")).with_item(
-            MockItem::login("org-db", "u", "p").in_scope(VaultScope::Org {
-                org: "acme".into(),
-                collection: Some("ops".into()),
-            }),
+            MockItem::login("org-db", "u", "p")
+                .in_scope(VaultScope::Org { org: "acme".into(), collection: Some("ops".into()) }),
         );
         let b = b.unlocked();
-        assert_eq!(
-            b.resolve(&r(ItemKey::Id(id), VaultScope::Personal))
-                .await
-                .unwrap()
-                .id,
-            id
-        );
+        assert_eq!(b.resolve(&r(ItemKey::Id(id), VaultScope::Personal)).await.unwrap().id, id);
         match b.resolve(&r(name("db"), VaultScope::Personal)).await {
             Err(BackendError::Ambiguous(c)) => assert_eq!(c.len(), 2),
             other => panic!("expected ambiguity, got {other:?}"),
         }
-        assert_eq!(
-            b.resolve(&r(name("ro"), VaultScope::Personal))
-                .await
-                .unwrap()
-                .name,
-            "ro"
-        );
+        assert_eq!(b.resolve(&r(name("ro"), VaultScope::Personal)).await.unwrap().name, "ro");
         assert!(matches!(
             b.resolve(&r(name("nope"), VaultScope::Personal)).await,
             Err(BackendError::NotFound)
         ));
-        let org = VaultScope::Org {
-            org: "acme".into(),
-            collection: None,
-        };
-        assert_eq!(
-            b.resolve(&r(name("org-db"), org)).await.unwrap().name,
-            "org-db"
-        );
-        let wrong_col = VaultScope::Org {
-            org: "acme".into(),
-            collection: Some("dev".into()),
-        };
+        let org = VaultScope::Org { org: "acme".into(), collection: None };
+        assert_eq!(b.resolve(&r(name("org-db"), org)).await.unwrap().name, "org-db");
+        let wrong_col = VaultScope::Org { org: "acme".into(), collection: Some("dev".into()) };
         assert!(b.resolve(&r(name("org-db"), wrong_col)).await.is_err());
         let mut other_acc = r(name("ro"), VaultScope::Personal);
         other_acc.account = "other".into();
-        assert!(matches!(
-            b.resolve(&other_acc).await,
-            Err(BackendError::NotFound)
-        ));
+        assert!(matches!(b.resolve(&other_acc).await, Err(BackendError::NotFound)));
     }
 
     #[tokio::test]
@@ -1990,38 +1771,19 @@ mod tests {
         let (b, id) = backend();
         let b = b.unlocked();
         let mut rx = b.subscribe();
-        b.upsert_text_field(id, "agent_y_2", "grant: h")
-            .await
-            .unwrap();
+        b.upsert_text_field(id, "agent_y_2", "grant: h").await.unwrap();
         assert_eq!(rx.recv().await.unwrap(), BackendEvent::ItemChanged(id));
-        let names: Vec<_> = b
-            .agent_fields(id)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(n, _)| n)
-            .collect();
+        let names: Vec<_> = b.agent_fields(id).await.unwrap().into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, ["agent_x_1", "agent_y_2"]);
-        b.upsert_text_field(id, "agent_y_2", "grant: i")
-            .await
-            .unwrap();
+        b.upsert_text_field(id, "agent_y_2", "grant: i").await.unwrap();
         b.remove_field(id, "agent_y_2").await.unwrap();
-        assert!(matches!(
-            b.remove_field(id, "agent_y_2").await,
-            Err(BackendError::NotFound)
-        ));
+        assert!(matches!(b.remove_field(id, "agent_y_2").await, Err(BackendError::NotFound)));
         assert!(matches!(
             b.upsert_text_field(id, "api_key", "x").await,
             Err(BackendError::Forbidden)
         ));
 
-        let ro = b
-            .list_items()
-            .await
-            .unwrap()
-            .into_iter()
-            .find(|i| i.name == "ro")
-            .unwrap();
+        let ro = b.list_items().await.unwrap().into_iter().find(|i| i.name == "ro").unwrap();
         assert!(!ro.writable);
         assert!(matches!(
             b.upsert_text_field(ro.id, "agent_z_1", "v").await,
@@ -2036,10 +1798,7 @@ mod tests {
         let (b, id) = backend();
         let b = b.unlocked();
         b.fail_next(BackendError::RateLimited { retry_after: None });
-        assert!(matches!(
-            b.sync().await,
-            Err(BackendError::RateLimited { .. })
-        ));
+        assert!(matches!(b.sync().await, Err(BackendError::RateLimited { .. })));
         b.sync().await.unwrap();
         b.agent_fields(id).await.unwrap();
         assert_eq!(b.calls(), [Call::Sync, Call::Sync, Call::AgentFields(id)]);

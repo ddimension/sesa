@@ -14,8 +14,7 @@ pub fn valid_hostname(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 255
         && !h.starts_with('-')
-        && h.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+        && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
 }
 
 /// Parses the stdout of `ssh-keyscan`: `<host> <type> <base64>` lines; comments and lines
@@ -66,11 +65,7 @@ pub async fn scan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let run = async {
-        sesa_platform::process::spawning(|| c.spawn())?
-            .wait_with_output()
-            .await
-    };
+    let run = async { sesa_platform::process::spawning(|| c.spawn())?.wait_with_output().await };
     let out = tokio::time::timeout(Duration::from_secs(SCAN_TIMEOUT_SECS * 3 + 5), run)
         .await
         .map_err(|_| "ssh-keyscan timed out".to_owned())?
@@ -107,11 +102,7 @@ pub fn compare(stored: &[HostKey], scanned: &[HostKey]) -> KeyCheck {
             overlap = true;
         }
     }
-    if overlap {
-        KeyCheck::Same
-    } else {
-        KeyCheck::Changed
-    }
+    if overlap { KeyCheck::Same } else { KeyCheck::Changed }
 }
 
 /// What the user's own known_hosts says about the scanned keys.
@@ -155,11 +146,7 @@ pub fn user_known_hosts(
             }
         }
     }
-    if matched {
-        UserKnown::Match
-    } else {
-        UserKnown::NoEntry
-    }
+    if matched { UserKnown::Match } else { UserKnown::NoEntry }
 }
 
 /// The keys a first contact stores: all scanned keys when the user's known_hosts has no entry
@@ -180,17 +167,11 @@ pub fn keys_to_store(
         .iter()
         .filter(|s| {
             let blob = s.blob();
-            entries
-                .iter()
-                .any(|(ty, b)| *ty == s.key_type && *b == blob)
+            entries.iter().any(|(ty, b)| *ty == s.key_type && *b == blob)
         })
         .cloned()
         .collect();
-    if matching.is_empty() {
-        scanned.to_vec()
-    } else {
-        matching
-    }
+    if matching.is_empty() { scanned.to_vec() } else { matching }
 }
 
 /// known_hosts text for ssh: every key of every inventory entry plus the scanned keys of a
@@ -261,10 +242,7 @@ mod tests {
         let scanned = vec![ed.clone(), rsa.clone()];
         let kh = dir.path().join("kh");
         // no entry: all scanned (and shown) keys
-        assert_eq!(
-            keys_to_store(std::slice::from_ref(&kh), "web1", 22, &scanned),
-            scanned
-        );
+        assert_eq!(keys_to_store(std::slice::from_ref(&kh), "web1", 22, &scanned), scanned);
         // the user knows only the rsa key: only that one is stored
         std::fs::write(&kh, format!("web1 ssh-rsa {}\n", rsa.b64)).unwrap();
         assert_eq!(
@@ -292,10 +270,7 @@ mod tests {
         assert_eq!(compare(&stored, &[key(1)]), KeyCheck::Same);
         assert_eq!(compare(&stored, &[key(2)]), KeyCheck::Changed);
         // extra key types alongside the stored one are fine
-        let rsa = HostKey {
-            key_type: "ssh-rsa".into(),
-            b64: "AAAA".into(),
-        };
+        let rsa = HostKey { key_type: "ssh-rsa".into(), b64: "AAAA".into() };
         assert_eq!(compare(&stored, &[rsa.clone(), key(1)]), KeyCheck::Same);
         // no overlapping type any more: changed
         assert_eq!(compare(&stored, &[rsa]), KeyCheck::Changed);
@@ -310,10 +285,7 @@ mod tests {
         other.port = 22;
         let extra = [key(7)];
         let t = known_hosts_text(&[r.clone(), other], Some(("new.example.org", 22, &extra)));
-        assert!(t.contains(&format!(
-            "[web1.example.org]:2222 ssh-ed25519 {}",
-            key(1).b64
-        )));
+        assert!(t.contains(&format!("[web1.example.org]:2222 ssh-ed25519 {}", key(1).b64)));
         assert!(t.contains("\ndb1.example.org ssh-ed25519 "));
         assert!(t.contains(&format!("\nnew.example.org ssh-ed25519 {}", key(7).b64)));
         // a hostile name is never written
@@ -329,10 +301,7 @@ mod tests {
         let k = key(1);
         std::fs::write(&f, format!("web1.example.org {} {}\n", k.key_type, k.b64)).unwrap();
         let files = vec![f];
-        assert_eq!(
-            user_known_hosts(&files, "web1.example.org", 22, &[key(1)]),
-            UserKnown::Match
-        );
+        assert_eq!(user_known_hosts(&files, "web1.example.org", 22, &[key(1)]), UserKnown::Match);
         assert_eq!(
             user_known_hosts(&files, "web1.example.org", 22, &[key(2)]),
             UserKnown::Different

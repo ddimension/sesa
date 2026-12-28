@@ -50,11 +50,7 @@ static EARLY: OnceLock<Vec<String>> = OnceLock::new();
 /// [`protect_threads`] as a step of [`early`]: threads it could not restrict are one error.
 fn threads() -> io::Result<()> {
     let failed = protect_threads()?;
-    if failed.is_empty() {
-        Ok(())
-    } else {
-        Err(io::Error::other(failed.join("; ")))
-    }
+    if failed.is_empty() { Ok(()) } else { Err(io::Error::other(failed.join("; "))) }
 }
 
 /// Restricts the threads and the token (see the module documentation). Call it first in `main`,
@@ -89,9 +85,7 @@ fn no_dumps() {
             tracing::debug!("WerSetFlags failed");
         }
     }
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.file_name().map(wide));
+    let exe = std::env::current_exe().ok().and_then(|p| p.file_name().map(wide));
     if let Some(exe) = exe {
         // SAFETY: NUL-terminated name; per user (second argument 0), no elevation needed.
         if unsafe { WerAddExcludedApplication(exe.as_ptr(), 0) } < 0 {
@@ -104,11 +98,7 @@ fn mitigations() {
     // Each policy structure is one DWORD of flags.
     let policies = [
         // raise on invalid handles, permanently
-        (
-            "strict handle checks",
-            ProcessStrictHandleCheckPolicy,
-            0b11u32,
-        ),
+        ("strict handle checks", ProcessStrictHandleCheckPolicy, 0b11u32),
         ("extension points", ProcessExtensionPointDisablePolicy, 0b1),
         // no remote images, no low-integrity images, System32 first
         ("image loading", ProcessImageLoadPolicy, 0b111),
@@ -156,10 +146,7 @@ mod tests {
             // SAFETY: the pseudo handle of this thread.
             let sddl = unsafe { kernel_object_dacl(GetCurrentThread()) }.unwrap();
             assert!(!sddl.contains("GA;;;S-1-5-21"), "{sddl}");
-            assert!(
-                sddl.contains(";;;OW)") || sddl.contains(";;;S-1-3-4)"),
-                "{sddl}"
-            );
+            assert!(sddl.contains(";;;OW)") || sddl.contains(";;;S-1-3-4)"), "{sddl}");
         })
         .join()
         .unwrap();

@@ -24,12 +24,7 @@ pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
         grant_id: g.id,
         item: g.item.item_ref.to_string(),
         item_name: g.item.display_name.clone(),
-        targets: g
-            .mapping
-            .entries()
-            .iter()
-            .map(|e| e.target.as_str().to_owned())
-            .collect(),
+        targets: g.mapping.entries().iter().map(|e| e.target.as_str().to_owned()).collect(),
         expires_at: g.expires_at,
         once: g.once,
         status: g.status,
@@ -115,16 +110,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             };
             inner.vault_revoke_token(agent_id, token.expose())
         }
-        Request::VerifySecret {
-            item,
-            grant,
-            field,
-            candidate,
-            binary,
-            source,
-            reason,
-            wait,
-        } => {
+        Request::VerifySecret { item, grant, field, candidate, binary, source, reason, wait } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
@@ -145,13 +131,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
-        Request::CaptureCommand {
-            command,
-            cwd,
-            captures,
-            reason,
-            wait,
-        } => {
+        Request::CaptureCommand { command, cwd, captures, reason, wait } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
@@ -161,13 +141,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .capture_command(
                     agent_id,
                     &conn.caller,
-                    crate::access::CaptureArgs {
-                        command,
-                        cwd,
-                        captures,
-                        reason,
-                        wait,
-                    },
+                    crate::access::CaptureArgs { command, cwd, captures, reason, wait },
                 )
                 .await;
             let created = inner.ssh.note_approval(agent_id, Some(&cmd), &r);
@@ -228,9 +202,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 return err(ErrorCode::Forbidden, "agents only");
             };
             if su {
-                inner
-                    .ssh_exec_su_password(agent_id, &conn.caller, &id)
-                    .await
+                inner.ssh_exec_su_password(agent_id, &conn.caller, &id).await
             } else {
                 inner.ssh_exec_password(agent_id, &id).await
             }
@@ -239,9 +211,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
-            inner
-                .ssh_exec_facts(Some(agent_id), &id, output, error)
-                .await
+            inner.ssh_exec_facts(Some(agent_id), &id, output, error).await
         }
         Request::ListHosts { query } => {
             let Role::Agent { .. } = conn.role else {
@@ -345,19 +315,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             };
             match inner.store.grants_for_agent(agent_id) {
                 Ok(g) => {
-                    let lease = inner
-                        .store
-                        .agent(agent_id)
-                        .ok()
-                        .flatten()
-                        .map(|a| a.lease_expires_at);
+                    let lease =
+                        inner.store.agent(agent_id).ok().flatten().map(|a| a.lease_expires_at);
                     Response::Grants {
                         grants: g
                             .iter()
-                            .map(|x| GrantHandle {
-                                lease_expires_at: lease,
-                                ..handle_of(x)
-                            })
+                            .map(|x| GrantHandle { lease_expires_at: lease, ..handle_of(x) })
                             .collect(),
                     }
                 }
@@ -395,14 +358,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .await
         }
         // ---- pairing ----
-        Request::PairStart {
-            display_name,
-            public_key,
-            project,
-            agent_type,
-            scope,
-            relay,
-        } => {
+        Request::PairStart { display_name, public_key, project, agent_type, scope, relay } => {
             if scope.len() > 50 || scope.iter().any(|s| s.len() > 400) {
                 return bad("too many or too long scope entries");
             }
@@ -417,12 +373,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 return bad("project must be an absolute path");
             }
             let agent_type = agent_type
-                .map(|t| {
-                    t.chars()
-                        .filter(|c| !c.is_control())
-                        .take(32)
-                        .collect::<String>()
-                })
+                .map(|t| t.chars().filter(|c| !c.is_control()).take(32).collect::<String>())
                 .filter(|t| !t.is_empty());
             let name = display_name.trim().chars().take(64).collect::<String>();
             if name.is_empty() {
@@ -434,10 +385,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                         return bad("a relay pairs with a public key");
                     }
                     let clean = |s: &str| {
-                        s.chars()
-                            .filter(|c| !c.is_control())
-                            .take(128)
-                            .collect::<String>()
+                        s.chars().filter(|c| !c.is_control()).take(128).collect::<String>()
                     };
                     let r = sesa_core::model::RelayInfo {
                         host: clean(&r.host),
@@ -525,24 +473,19 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             // A login on a terminal that asked for the master password proves presence: it
             // opens the CLI approver session of that terminal (ADR 0023).
             let term = inner.login_terminal(conn);
-            let (resp, password_given) = inner
-                .login_start(account, id, conn.out.clone(), conn.remote.is_some())
-                .await;
+            let (resp, password_given) =
+                inner.login_start(account, id, conn.out.clone(), conn.remote.is_some()).await;
             if let (Some(t), true) = (term, password_given) {
                 inner.session_after_login(conn, t);
             }
             resp
         }
         Request::ApproverPresence => inner.approver_presence(conn).await,
-        Request::ApproverUnlock {
-            method,
-            secret,
-            account,
-        } => inner.approver_unlock(conn, method, secret, account).await,
+        Request::ApproverUnlock { method, secret, account } => {
+            inner.approver_unlock(conn, method, secret, account).await
+        }
         Request::ApproverLock => inner.approver_lock(conn).await,
-        Request::ConfigPending => Response::ConfigPending {
-            pending: inner.guard.pending_info(),
-        },
+        Request::ConfigPending => Response::ConfigPending { pending: inner.guard.pending_info() },
         Request::SettingsGet => {
             let cfg = inner.cfg();
             Response::Settings {
@@ -552,13 +495,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 },
             }
         }
-        Request::GrantsRekey {
-            account,
-            drop_previous,
-        } => match inner.grants_rekey(account, drop_previous).await {
-            Ok(result) => Response::GrantsRekeyed { result },
-            Err(m) => err(ErrorCode::Conflict, m),
-        },
+        Request::GrantsRekey { account, drop_previous } => {
+            match inner.grants_rekey(account, drop_previous).await {
+                Ok(result) => Response::GrantsRekeyed { result },
+                Err(m) => err(ErrorCode::Conflict, m),
+            }
+        }
         Request::GrantsAdopt { account, rows } => match inner.grants_adopt(account, rows).await {
             Ok(report) => Response::GrantsAdopted { report },
             Err(m) => err(ErrorCode::Conflict, m),
@@ -573,9 +515,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 _ => crate::config_guard::Actor::Cli,
             };
             match inner.config_decide(&hash, accept, actor).await {
-                Ok(_) => Response::ConfigPending {
-                    pending: inner.guard.pending_info(),
-                },
+                Ok(_) => Response::ConfigPending { pending: inner.guard.pending_info() },
                 Err(r) => r,
             }
         }
@@ -584,27 +524,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::SelfCheck => inner.self_check(conn).await,
         Request::ReloadConfig => inner.reload_request(conn).await,
         Request::Shutdown => inner.shutdown_request(conn),
-        Request::HubAttach {
-            name,
-            ssh,
-            approver_name,
-            remote_socket,
-        } => {
-            inner
-                .hub_attach(name, ssh, approver_name, remote_socket)
-                .await
+        Request::HubAttach { name, ssh, approver_name, remote_socket } => {
+            inner.hub_attach(name, ssh, approver_name, remote_socket).await
         }
         Request::HubDetach { name } => inner.hub_detach(name).await,
-        Request::RemoteLinkSet {
-            name,
-            host,
-            ssh_config,
-            bin_dir,
-            forward_dir,
-        } => {
-            inner
-                .remote_link_set(conn, name, host, ssh_config, bin_dir, forward_dir)
-                .await
+        Request::RemoteLinkSet { name, host, ssh_config, bin_dir, forward_dir } => {
+            inner.remote_link_set(conn, name, host, ssh_config, bin_dir, forward_dir).await
         }
         Request::RemoteLinkRemove { name } => inner.remote_link_remove(name).await,
         Request::RemoteLinks => inner.remote_links(),
@@ -629,13 +554,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Lock { account } => inner.lock_accounts(account).await,
         Request::Reconnect { account } => inner.reconnect_accounts(account).await,
         Request::LoginCancel { session } => inner.login_cancel(session),
-        Request::SetQuickUnlock {
-            account,
-            enable,
-            method,
-            pin,
-            lifetime_secs,
-        } => {
+        Request::SetQuickUnlock { account, enable, method, pin, lifetime_secs } => {
             inner
                 .set_quick_unlock(
                     account,
@@ -670,10 +589,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::ReviewDeep { request_id } => inner.review_deep(request_id),
         Request::DesktopInfo => Response::Desktop {
             desktop_id: inner.desktop_id.clone(),
-            name: inner
-                .hostname
-                .clone()
-                .unwrap_or_else(|| "unknown-host".to_owned()),
+            name: inner.hostname.clone().unwrap_or_else(|| "unknown-host".to_owned()),
             hub: inner.hub_report().is_some(),
         },
         Request::OidcIssuers => inner.oidc_issuers(),
@@ -728,10 +644,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 )
                 .await
         }
-        Request::DecideSend {
-            request_id,
-            decision,
-        } => inner.decide_send(request_id, decision).await,
+        Request::DecideSend { request_id, decision } => {
+            inner.decide_send(request_id, decision).await
+        }
         Request::ListSends => inner.list_sends().await,
         Request::RevokeSend { id } => inner.revoke_send(&id).await,
         Request::ListAgents => match inner.store.agents() {
@@ -762,14 +677,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
             Err(e) => internal(&e),
         },
-        Request::SearchItems {
-            query,
-            kind,
-            path,
-            uri,
-            limit,
-            cursor,
-        } => {
+        Request::SearchItems { query, kind, path, uri, limit, cursor } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
@@ -777,39 +685,21 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 .search_items(
                     agent_id,
                     &conn.caller,
-                    crate::scope::SearchArgs {
-                        query,
-                        kind,
-                        path,
-                        uri,
-                        limit,
-                        cursor,
-                    },
+                    crate::scope::SearchArgs { query, kind, path, uri, limit, cursor },
                 )
                 .await
         }
         Request::SshAgentInfo => inner.ssh_agent_info().await,
         Request::ScopeCatalog => inner.scope_catalog().await,
         Request::ScopePreview { entries, limit } => inner.scope_preview(entries, limit).await,
-        Request::ScopeResolve {
-            spec,
-            this_level_only,
-        } => inner.scope_resolve(spec, this_level_only).await,
-        Request::SetAgentScope {
-            agent_id,
-            entries,
-            show_uri_hosts,
-            restrict_requests,
-        } => {
-            inner
-                .set_agent_scope(agent_id, entries, show_uri_hosts, restrict_requests)
-                .await
+        Request::ScopeResolve { spec, this_level_only } => {
+            inner.scope_resolve(spec, this_level_only).await
+        }
+        Request::SetAgentScope { agent_id, entries, show_uri_hosts, restrict_requests } => {
+            inner.set_agent_scope(agent_id, entries, show_uri_hosts, restrict_requests).await
         }
         Request::RemoveAgent { agent_id } => remove_agent(inner, agent_id).await,
-        Request::SetRenewInterval {
-            agent_id,
-            renew_secs,
-        } => {
+        Request::SetRenewInterval { agent_id, renew_secs } => {
             if let Err(e) = inner.cfg().policy.check_renew(renew_secs) {
                 return bad(e.to_string());
             }
@@ -922,18 +812,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             }
             Response::Items { items }
         }
-        Request::AuditTail { n } => Response::Audit {
-            events: inner.audit.tail(n.min(10_000)),
-        },
-        Request::CreateSecret {
-            target,
-            generate,
-            value,
-            captured,
-            source,
-            purpose,
-            binary,
-        } => {
+        Request::AuditTail { n } => Response::Audit { events: inner.audit.tail(n.min(10_000)) },
+        Request::CreateSecret { target, generate, value, captured, source, purpose, binary } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
             };
@@ -967,10 +847,9 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         }
         Request::HostProbeClose { id } => inner.host_probe_close(&id),
         Request::InboxList => inner.inbox_list().await,
-        Request::InboxPlace {
-            secret_id,
-            placement,
-        } => inner.inbox_place(secret_id, placement).await,
+        Request::InboxPlace { secret_id, placement } => {
+            inner.inbox_place(secret_id, placement).await
+        }
         Request::InboxDiscard { secret_id } => inner.inbox_discard(secret_id).await,
         Request::PlacementOptions { account } => inner.placement_options(account).await,
         Request::Subscribe => {

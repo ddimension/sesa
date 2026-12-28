@@ -87,10 +87,7 @@ fn write_snapshot(state_dir: &Path, s: &GuardedSettings) -> Result<()> {
     let path = snapshot_path(state_dir);
     let tmp = path.with_extension("toml.tmp");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = crate::os::private_options()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
+    let mut f = crate::os::private_options().write(true).create_new(true).open(&tmp)?;
     f.write_all(
         b"# sesa: last accepted values of the guarded settings (ADR 0024). Written by sesad.\n",
     )?;
@@ -141,11 +138,7 @@ impl GuardState {
         };
         Self {
             lock: tokio::sync::Mutex::new(()),
-            st: Mutex::new(St {
-                accepted,
-                pending: None,
-                dismissed: None,
-            }),
+            st: Mutex::new(St { accepted, pending: None, dismissed: None }),
             boot: Mutex::new(Some(boot)),
             accept_flag,
         }
@@ -234,9 +227,7 @@ impl Inner {
         }
         match boot {
             Boot::Bootstrap => return self.accept_now(cfg, "bootstrap").await,
-            Boot::Baseline {
-                warning: Some(w), ..
-            } => tracing::warn!("{w}"),
+            Boot::Baseline { warning: Some(w), .. } => tracing::warn!("{w}"),
             _ => {}
         }
         match self.guarded_install(cfg, hash).await {
@@ -324,9 +315,7 @@ impl Inner {
                 ev.detail = Some(format!("keys={}", keys_of(&i.weakenings).join(",")));
                 self.audit.record(ev);
             }
-            let _ = self
-                .events
-                .send(Event::ConfigPendingChanged { pending: info });
+            let _ = self.events.send(Event::ConfigPendingChanged { pending: info });
         }
         let mut report = self.apply_config(effective).await;
         report.held = keys_of(&weakenings);
@@ -360,16 +349,11 @@ impl Inner {
             let mut ev = self.ev(AuditKind::ConfigChangeRejected);
             ev.detail = Some(format!("keys={keys} actor={}", actor.as_str()));
             self.audit.record(ev);
-            let _ = self
-                .events
-                .send(Event::ConfigPendingChanged { pending: None });
+            let _ = self.events.send(Event::ConfigPendingChanged { pending: None });
             return Ok(ReloadReport::default());
         }
         let (now_hash, cfg) = self.read_config_file().map_err(|e| {
-            err(
-                ErrorCode::BadRequest,
-                format!("cannot read the configuration: {e}"),
-            )
+            err(ErrorCode::BadRequest, format!("cannot read the configuration: {e}"))
         })?;
         if now_hash != p.hash {
             return Err(err(
@@ -392,9 +376,7 @@ impl Inner {
         let mut ev = self.ev(AuditKind::ConfigChangeAccepted);
         ev.detail = Some(format!("keys={keys} actor={}", actor.as_str()));
         self.audit.record(ev);
-        let _ = self
-            .events
-            .send(Event::ConfigPendingChanged { pending: None });
+        let _ = self.events.send(Event::ConfigPendingChanged { pending: None });
         Ok(self.apply_config(cfg).await)
     }
 }

@@ -189,47 +189,29 @@ pub fn evaluate(
     use ApprovalReason as A;
     use Decision::{Allow, Deny, NeedApproval};
     if !unlocked {
-        return Deny {
-            why: DenyReason::Locked,
-        };
+        return Deny { why: DenyReason::Locked };
     }
     if req.mode == AccessMode::Reveal && !policy.allow_reveal {
-        return Deny {
-            why: DenyReason::RevealDisabled,
-        };
+        return Deny { why: DenyReason::RevealDisabled };
     }
     if req.mode == AccessMode::Reveal && req.mapping.selectors().any(FieldSelector::is_attachment) {
-        return Deny {
-            why: DenyReason::AttachmentReveal,
-        };
+        return Deny { why: DenyReason::AttachmentReveal };
     }
     if policy.require_reason && req.reason.trim().is_empty() {
-        return Deny {
-            why: DenyReason::ReasonRequired,
-        };
+        return Deny { why: DenyReason::ReasonRequired };
     }
     if req.mapping.touches_agent_field() {
-        return Deny {
-            why: DenyReason::ForbiddenField,
-        };
+        return Deny { why: DenyReason::ForbiddenField };
     }
     if now >= agent.lease_expires_at {
-        return NeedApproval {
-            why: A::LeaseExpired,
-        };
+        return NeedApproval { why: A::LeaseExpired };
     }
 
     // Project-paired agents work only from inside their project; elsewhere the approver decides.
     if let Some(p) = &agent.project
-        && !req
-            .caller
-            .cwd
-            .as_ref()
-            .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+        && !req.caller.cwd.as_ref().is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
     {
-        return NeedApproval {
-            why: A::BindingMismatch,
-        };
+        return NeedApproval { why: A::BindingMismatch };
     }
 
     let mut any_live = false;
@@ -348,9 +330,7 @@ pub fn evaluate_handle(
     use ApprovalReason as A;
     use HandleDecision::{Allow, Deny, NeedApproval, Reject};
     if !unlocked {
-        return Deny {
-            why: DenyReason::Locked,
-        };
+        return Deny { why: DenyReason::Locked };
     }
     let Some(g) = grant.filter(|g| g.agent_id == agent.id) else {
         return Reject(GrantRejection::UnknownGrant);
@@ -365,45 +345,27 @@ pub fn evaluate_handle(
         GrantStatus::Active => {}
     }
     if req.mode == AccessMode::Reveal && !policy.allow_reveal {
-        return Deny {
-            why: DenyReason::RevealDisabled,
-        };
+        return Deny { why: DenyReason::RevealDisabled };
     }
     if req.mode == AccessMode::Reveal && req.mapping.selectors().any(FieldSelector::is_attachment) {
-        return Deny {
-            why: DenyReason::AttachmentReveal,
-        };
+        return Deny { why: DenyReason::AttachmentReveal };
     }
     if policy.require_reason && req.reason.trim().is_empty() {
-        return Deny {
-            why: DenyReason::ReasonRequired,
-        };
+        return Deny { why: DenyReason::ReasonRequired };
     }
     if now >= agent.lease_expires_at {
-        return NeedApproval {
-            why: A::LeaseExpired,
-        };
+        return NeedApproval { why: A::LeaseExpired };
     }
     if let Some(p) = &agent.project
-        && !req
-            .caller
-            .cwd
-            .as_ref()
-            .is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
+        && !req.caller.cwd.as_ref().is_some_and(|c| sesa_platform::fs::path_starts_with(c, p))
     {
-        return NeedApproval {
-            why: A::BindingMismatch,
-        };
+        return NeedApproval { why: A::BindingMismatch };
     }
     if !(g.usable_by(&req.caller) && agent.bindings.matches(&req.caller)) {
-        return NeedApproval {
-            why: A::BindingMismatch,
-        };
+        return NeedApproval { why: A::BindingMismatch };
     }
     if !command_ok(g, req.mode, req.command.as_deref()) {
-        return NeedApproval {
-            why: A::CommandNotCovered,
-        };
+        return NeedApproval { why: A::CommandNotCovered };
     }
     Allow
 }
@@ -423,13 +385,7 @@ fn specificity(g: &Grant) -> impl Ord + use<> {
         .mapping
         .entries()
         .iter()
-        .map(|e| {
-            if e.selector == FieldSelector::All {
-                1000
-            } else {
-                1
-            }
-        })
+        .map(|e| if e.selector == FieldSelector::All { 1000 } else { 1 })
         .sum();
     let restrictive = match g.output_mode {
         OutputMode::None => 2u8,
@@ -553,10 +509,7 @@ mod tests {
             want: Want::Allow,
         };
         let cases = [
-            Case {
-                name: "allow",
-                ..base_clone(&base)
-            },
+            Case { name: "allow", ..base_clone(&base) },
             Case {
                 name: "locked",
                 unlocked: false,
@@ -664,10 +617,7 @@ mod tests {
             Case {
                 name: "grant binding mismatch",
                 grant: |g| {
-                    g.bindings = Bindings {
-                        host: Some("other".into()),
-                        ..Default::default()
-                    }
+                    g.bindings = Bindings { host: Some("other".into()), ..Default::default() }
                 },
                 want: Want::Need(A::BindingMismatch),
                 ..base_clone(&base)
@@ -675,10 +625,8 @@ mod tests {
             Case {
                 name: "grant binding match",
                 grant: |g| {
-                    g.bindings = Bindings {
-                        cwd_prefix: Some("/home/u".into()),
-                        ..Default::default()
-                    }
+                    g.bindings =
+                        Bindings { cwd_prefix: Some("/home/u".into()), ..Default::default() }
                 },
                 ..base_clone(&base)
             },
@@ -742,10 +690,8 @@ mod tests {
                 name: "no grant serves a host key discovery (ssh *)",
                 grant: |g| g.command_pattern = Some("ssh *".into()),
                 mutate_req: |r| {
-                    r.command = Some(format!(
-                        "ssh -J bastion web1 {}",
-                        crate::model::DISCOVER_COMMAND
-                    ));
+                    r.command =
+                        Some(format!("ssh -J bastion web1 {}", crate::model::DISCOVER_COMMAND));
                 },
                 want: Want::Need(A::CommandNotCovered),
                 ..base_clone(&base)
@@ -753,16 +699,12 @@ mod tests {
             Case {
                 name: "no grant serves a host key discovery (matching pattern)",
                 grant: |g| {
-                    g.command_pattern = Some(format!(
-                        "ssh -J bastion web1 {}",
-                        crate::model::DISCOVER_COMMAND
-                    ));
+                    g.command_pattern =
+                        Some(format!("ssh -J bastion web1 {}", crate::model::DISCOVER_COMMAND));
                 },
                 mutate_req: |r| {
-                    r.command = Some(format!(
-                        "ssh -J bastion web1 {}",
-                        crate::model::DISCOVER_COMMAND
-                    ));
+                    r.command =
+                        Some(format!("ssh -J bastion web1 {}", crate::model::DISCOVER_COMMAND));
                 },
                 want: Want::Need(A::CommandNotCovered),
                 ..base_clone(&base)
@@ -822,15 +764,7 @@ mod tests {
             let grants = if c.no_grant { vec![] } else { vec![g.clone()] };
             let mut req = request(&agent, c.req);
             (c.mutate_req)(&mut req);
-            let d = evaluate(
-                &policy,
-                t(c.now),
-                c.unlocked,
-                &agent,
-                &grants,
-                &req,
-                &item_ref(),
-            );
+            let d = evaluate(&policy, t(c.now), c.unlocked, &agent, &grants, &req, &item_ref());
             let ok = match (&c.want, d) {
                 (Want::Allow, Decision::Allow { grant_id }) => grant_id == g.id,
                 (Want::Need(a), Decision::NeedApproval { why }) => *a == why,
@@ -867,30 +801,12 @@ mod tests {
         let mut g = grant(&other, "A=password");
         let req = request(&a, "X=password");
         let p = Policy::default();
-        let d = evaluate(
-            &p,
-            t(1),
-            true,
-            &a,
-            std::slice::from_ref(&g),
-            &req,
-            &item_ref(),
-        );
-        assert_eq!(
-            d,
-            Decision::NeedApproval {
-                why: ApprovalReason::NoGrant
-            }
-        );
+        let d = evaluate(&p, t(1), true, &a, std::slice::from_ref(&g), &req, &item_ref());
+        assert_eq!(d, Decision::NeedApproval { why: ApprovalReason::NoGrant });
         g.agent_id = a.id;
         g.item.item_ref.item = ItemKey::Id(uuid::Uuid::from_u128(7));
         let d = evaluate(&p, t(1), true, &a, &[g], &req, &item_ref());
-        assert_eq!(
-            d,
-            Decision::NeedApproval {
-                why: ApprovalReason::NoGrant
-            }
-        );
+        assert_eq!(d, Decision::NeedApproval { why: ApprovalReason::NoGrant });
     }
 
     #[test]
@@ -900,12 +816,7 @@ mod tests {
         let g = grant(&a, "A=password");
         let req = request(&a, "X=password");
         let d = evaluate(&Policy::default(), t(1), true, &a, &[g], &req, &item_ref());
-        assert_eq!(
-            d,
-            Decision::NeedApproval {
-                why: ApprovalReason::BindingMismatch
-            }
-        );
+        assert_eq!(d, Decision::NeedApproval { why: ApprovalReason::BindingMismatch });
     }
 
     #[test]
@@ -915,31 +826,16 @@ mod tests {
         let g = grant(&a, "A=password");
         let req = request(&a, "A=password");
         let ev = |a: &crate::model::Agent, g: &Grant, req: &AccessRequest| {
-            evaluate(
-                &Policy::default(),
-                t(1),
-                true,
-                a,
-                std::slice::from_ref(g),
-                req,
-                &item_ref(),
-            )
+            evaluate(&Policy::default(), t(1), true, a, std::slice::from_ref(g), req, &item_ref())
         };
         // the fixture caller works in /home/u/proj/x: outside /home/u/other
         assert_eq!(
             ev(&a, &g, &req),
-            Decision::NeedApproval {
-                why: ApprovalReason::BindingMismatch
-            }
+            Decision::NeedApproval { why: ApprovalReason::BindingMismatch }
         );
         // no grant at all: still the binding reason
         let d = evaluate(&Policy::default(), t(1), true, &a, &[], &req, &item_ref());
-        assert_eq!(
-            d,
-            Decision::NeedApproval {
-                why: ApprovalReason::BindingMismatch
-            }
-        );
+        assert_eq!(d, Decision::NeedApproval { why: ApprovalReason::BindingMismatch });
         a.project = Some("/home/u/proj".into());
         assert!(matches!(ev(&a, &g, &req), Decision::Allow { .. }));
         // unknown caller cwd does not match
@@ -955,21 +851,8 @@ mod tests {
         old.status = GrantStatus::Expired;
         let live = grant(&a, "A=password");
         let req = request(&a, "X=username");
-        let d = evaluate(
-            &Policy::default(),
-            t(1),
-            true,
-            &a,
-            &[old, live],
-            &req,
-            &item_ref(),
-        );
-        assert_eq!(
-            d,
-            Decision::NeedApproval {
-                why: ApprovalReason::FieldsNotCovered
-            }
-        );
+        let d = evaluate(&Policy::default(), t(1), true, &a, &[old, live], &req, &item_ref());
+        assert_eq!(d, Decision::NeedApproval { why: ApprovalReason::FieldsNotCovered });
     }
 
     fn eval_with(grants: &[Grant], a: &Agent, req: &AccessRequest) -> Decision {
@@ -1035,9 +918,7 @@ mod tests {
         let req = request(&a, "X=username,Y=password");
         assert_eq!(
             eval_with(&[user.clone(), pass.clone()], &a, &req),
-            Decision::NeedApproval {
-                why: ApprovalReason::FieldsNotCovered
-            }
+            Decision::NeedApproval { why: ApprovalReason::FieldsNotCovered }
         );
         let req = request(&a, "Y=password");
         assert_eq!(
@@ -1058,9 +939,7 @@ mod tests {
         // one grant covers the fields but not the command: that is what the approver sees
         assert_eq!(
             eval_with(&[other.clone(), bound.clone()], &a, &req),
-            Decision::NeedApproval {
-                why: ApprovalReason::CommandNotCovered
-            }
+            Decision::NeedApproval { why: ApprovalReason::CommandNotCovered }
         );
         req.command = Some("npm test".into());
         assert_eq!(
@@ -1081,16 +960,10 @@ mod tests {
         };
         assert_eq!(ev(&a, Some(&g), 1, &req), H::Allow);
         // unknown and foreign grants look the same
-        assert_eq!(
-            ev(&a, None, 1, &req),
-            H::Reject(GrantRejection::UnknownGrant)
-        );
+        assert_eq!(ev(&a, None, 1, &req), H::Reject(GrantRejection::UnknownGrant));
         let other = agent(5);
         let foreign = grant(&other, "A=password");
-        assert_eq!(
-            ev(&a, Some(&foreign), 1, &req),
-            H::Reject(GrantRejection::UnknownGrant)
-        );
+        assert_eq!(ev(&a, Some(&foreign), 1, &req), H::Reject(GrantRejection::UnknownGrant));
         for (st, want) in [
             (GrantStatus::Revoked, GrantRejection::Revoked),
             (GrantStatus::Consumed, GrantRejection::Consumed),
@@ -1105,22 +978,13 @@ mod tests {
         let mut gl = grant(&long, "A=password");
         gl.expires_at = Some(t(10));
         assert_eq!(
-            evaluate_handle(
-                &p,
-                t(11),
-                true,
-                &long,
-                Some(&gl),
-                &request(&long, "A=password")
-            ),
+            evaluate_handle(&p, t(11), true, &long, Some(&gl), &request(&long, "A=password")),
             H::Reject(GrantRejection::Expired)
         );
         // lease lapsed: approval
         assert_eq!(
             ev(&a, Some(&g), 6, &req),
-            H::NeedApproval {
-                why: ApprovalReason::LeaseExpired
-            }
+            H::NeedApproval { why: ApprovalReason::LeaseExpired }
         );
         // command pattern
         let mut gc = g.clone();
@@ -1129,9 +993,7 @@ mod tests {
         r2.command = Some("curl".into());
         assert_eq!(
             ev(&a, Some(&gc), 1, &r2),
-            H::NeedApproval {
-                why: ApprovalReason::CommandNotCovered
-            }
+            H::NeedApproval { why: ApprovalReason::CommandNotCovered }
         );
         r2.command = Some("npm i".into());
         assert_eq!(ev(&a, Some(&gc), 1, &r2), H::Allow);
@@ -1140,16 +1002,12 @@ mod tests {
         gb.bindings.host = Some("other".into());
         assert_eq!(
             ev(&a, Some(&gb), 1, &req),
-            H::NeedApproval {
-                why: ApprovalReason::BindingMismatch
-            }
+            H::NeedApproval { why: ApprovalReason::BindingMismatch }
         );
         // locked
         assert_eq!(
             evaluate_handle(&p, t(1), false, &a, Some(&g), &req),
-            H::Deny {
-                why: DenyReason::Locked
-            }
+            H::Deny { why: DenyReason::Locked }
         );
         assert_eq!(GrantRejection::Revoked.as_str(), "revoked");
     }
@@ -1160,10 +1018,7 @@ mod tests {
         let mut g = grant(&a, "A=password");
         apply_access(&mut a, &mut g, t(2));
         assert_eq!(a.lease_expires_at, t(3));
-        assert_eq!(
-            (g.uses, g.last_access_at, g.status),
-            (1, Some(t(2)), GrantStatus::Active)
-        );
+        assert_eq!((g.uses, g.last_access_at, g.status), (1, Some(t(2)), GrantStatus::Active));
         g.once = true;
         apply_access(&mut a, &mut g, t(3));
         assert_eq!((g.uses, g.status), (2, GrantStatus::Consumed));
@@ -1190,11 +1045,7 @@ mod tests {
         assert_eq!(expire_sweep(&mut gs, t(10)), vec![g1.id]);
         assert_eq!(
             gs.iter().map(|g| g.status).collect::<Vec<_>>(),
-            [
-                GrantStatus::Expired,
-                GrantStatus::Active,
-                GrantStatus::Revoked
-            ]
+            [GrantStatus::Expired, GrantStatus::Active, GrantStatus::Revoked]
         );
     }
 
@@ -1208,10 +1059,7 @@ mod tests {
             p.check_duration(GrantDuration::Unlimited),
             Err(PolicyError::UnlimitedNotAllowed)
         );
-        assert_eq!(
-            p.check_duration(GrantDuration::For(3601)),
-            Err(PolicyError::TooLong(3600))
-        );
+        assert_eq!(p.check_duration(GrantDuration::For(3601)), Err(PolicyError::TooLong(3600)));
         assert!(p.check_duration(GrantDuration::For(3600)).is_ok());
         assert!(p.check_duration(GrantDuration::Once).is_ok());
         p.max_renew_secs = 7200;

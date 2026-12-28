@@ -108,13 +108,8 @@ fn decode_message(mut body: &[u8]) -> Option<Notification> {
     }
     let arg = a.get(4)?.as_array()?.first()?;
     let update_type = map_get(arg, "Type")?.as_i64()?;
-    let cipher_id = map_get(arg, "Payload")
-        .and_then(|p| map_get(p, "Id"))
-        .and_then(to_uuid);
-    Some(Notification {
-        update_type,
-        cipher_id,
-    })
+    let cipher_id = map_get(arg, "Payload").and_then(|p| map_get(p, "Id")).and_then(to_uuid);
+    Some(Notification { update_type, cipher_id })
 }
 
 #[cfg(test)]
@@ -181,10 +176,7 @@ mod tests {
 
     #[test]
     fn action_mapping() {
-        let n = |t, id| Notification {
-            update_type: t,
-            cipher_id: id,
-        };
+        let n = |t, id| Notification { update_type: t, cipher_id: id };
         assert_eq!(action(&n(4, None)), Action::FullSync);
         assert_eq!(action(&n(5, None)), Action::FullSync);
         assert_eq!(action(&n(6, None)), Action::FullSync);

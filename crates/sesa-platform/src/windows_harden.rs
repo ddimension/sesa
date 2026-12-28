@@ -77,11 +77,7 @@ unsafe extern "system" fn on_thread(_module: *mut core::ffi::c_void, reason: u32
 static THREAD_CALLBACK: unsafe extern "system" fn(*mut core::ffi::c_void, u32, *mut u8) = on_thread;
 
 fn check(ok: i32) -> io::Result<()> {
-    if ok != 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if ok != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 fn set_dacl(handle: HANDLE, sd: &PrivateDescriptor) -> io::Result<()> {
@@ -102,9 +98,8 @@ fn set_dacl(handle: HANDLE, sd: &PrivateDescriptor) -> io::Result<()> {
 pub fn protect_threads() -> io::Result<Vec<String>> {
     // Keeps the callback entry in the link.
     std::hint::black_box(&THREAD_CALLBACK);
-    let sd: &'static PrivateDescriptor = Box::leak(Box::new(PrivateDescriptor::from_sddl(
-        &limited_dacl(LIMITED_THREAD_RIGHTS)?,
-    )?));
+    let sd: &'static PrivateDescriptor =
+        Box::leak(Box::new(PrivateDescriptor::from_sddl(&limited_dacl(LIMITED_THREAD_RIGHTS)?)?));
     THREAD_SD.store(sd.raw(), Ordering::SeqCst);
     restrict_current_thread()
         .map_err(|e| io::Error::new(e.kind(), format!("the calling thread: {e}")))?;
@@ -172,13 +167,7 @@ fn read_default_dacl(token: &OwnedHandle) -> io::Result<Vec<u64>> {
     let mut len = 0u32;
     // SAFETY: size query.
     unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenDefaultDacl,
-            null_mut(),
-            0,
-            &mut len,
-        )
+        GetTokenInformation(token.as_raw_handle(), TokenDefaultDacl, null_mut(), 0, &mut len)
     };
     let mut buf = vec![0u64; (len as usize).div_ceil(8).max(1)];
     // SAFETY: the buffer has at least `len` bytes.
@@ -225,12 +214,7 @@ pub fn restrict_default_dacl() -> io::Result<()> {
     let original = read_default_dacl(&handle)?;
     let restricted = PrivateDescriptor::from_sddl(&limited_dacl(LIMITED_THREAD_RIGHTS)?)?;
     set_restricted(&handle, &restricted)?;
-    let _ = TOKEN.set(Token {
-        handle,
-        original,
-        restricted,
-        lock: Mutex::new(()),
-    });
+    let _ = TOKEN.set(Token { handle, original, restricted, lock: Mutex::new(()) });
     Ok(())
 }
 

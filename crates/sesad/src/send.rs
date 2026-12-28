@@ -95,12 +95,7 @@ impl SendDone {
 
 /// Removes control characters and limits the length.
 fn clean_hint(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(MAX_HINT)
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().filter(|c| !c.is_control()).take(MAX_HINT).collect::<String>().trim().to_owned()
 }
 
 fn secs_i64(s: u64) -> i64 {
@@ -109,11 +104,7 @@ fn secs_i64(s: u64) -> i64 {
 
 /// Effective delivery: never `agent` unless the policy allows it.
 fn effective_deliver(url_to_agent: bool, wanted: Option<SendDeliver>) -> SendDeliver {
-    if url_to_agent {
-        wanted.unwrap_or(SendDeliver::Agent)
-    } else {
-        SendDeliver::Approver
-    }
+    if url_to_agent { wanted.unwrap_or(SendDeliver::Agent) } else { SendDeliver::Approver }
 }
 
 fn gen_password() -> Result<SecretString, String> {
@@ -130,9 +121,7 @@ fn gen_password() -> Result<SecretString, String> {
     use rand::RngExt;
     const CHARS: &[u8] = b"abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = rand::rng();
-    let p: String = (0..24)
-        .map(|_| char::from(CHARS[rng.random_range(0..CHARS.len())]))
-        .collect();
+    let p: String = (0..24).map(|_| char::from(CHARS[rng.random_range(0..CHARS.len())])).collect();
     Ok(SecretString::from(p))
 }
 
@@ -186,9 +175,7 @@ impl Inner {
                 return bad("`*` cannot be shared; name the fields explicitly");
             }
             if sel == FieldSelector::SshSign {
-                return Response::AccessDenied {
-                    reason: "ssh.sign cannot be shared".to_owned(),
-                };
+                return Response::AccessDenied { reason: "ssh.sign cannot be shared".to_owned() };
             }
             if sel.touches_agent_field() {
                 return Response::AccessDenied {
@@ -220,11 +207,7 @@ impl Inner {
             }
         };
         let wanted: Vec<&FieldSelector> = selectors.iter().chain(att_sel.as_ref()).collect();
-        let mapping = wanted
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>()
-            .join(",");
+        let mapping = wanted.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
         let hint = clean_hint(&a.recipient_hint);
         let item_str = a.item.clone();
         let p = match self
@@ -258,10 +241,7 @@ impl Inner {
             }
         };
         if !p.backend.capabilities().sends {
-            return err(
-                ErrorCode::Unsupported,
-                "this account's backend cannot create Sends",
-            );
+            return err(ErrorCode::Unsupported, "this account's backend cannot create Sends");
         }
         let attachment = match &att_sel {
             None => None,
@@ -276,11 +256,7 @@ impl Inner {
                 if let Some(sz) = size
                     && sz > max
                 {
-                    let e = BackendError::TooLarge {
-                        field: name,
-                        size: sz,
-                        max,
-                    };
+                    let e = BackendError::TooLarge { field: name, size: sz, max };
                     let reason = format!("{e} (raise [limits] attachment_max_bytes to allow it)");
                     self.audit_denied(agent_id, caller, Some(&p.summary.name), &reason);
                     return Response::AccessDenied { reason };
@@ -371,11 +347,8 @@ impl Inner {
             ctx.deliver.as_str()
         ));
         self.audit.record(ev);
-        self.broker
-            .insert(pending.clone(), EntryKind::Send { ctx: Box::new(ctx) });
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        self.broker.insert(pending.clone(), EntryKind::Send { ctx: Box::new(ctx) });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         id
     }
@@ -421,10 +394,7 @@ impl Inner {
             );
         }
         if !backend.capabilities().sends {
-            return err(
-                ErrorCode::Unsupported,
-                "this account's backend cannot create Sends",
-            );
+            return err(ErrorCode::Unsupported, "this account's backend cannot create Sends");
         }
         // Read the values now; they never leave this function except into the Send.
         let (content, kind, labels) = match self.read_send_content(&backend, &ctx).await {
@@ -513,26 +483,12 @@ impl Inner {
             deliver,
             url: (deliver == SendDeliver::Agent).then(|| created.url.clone()),
         };
-        self.broker.replace_kind(
-            id,
-            EntryKind::SendDone {
-                agent_id: ctx.agent_id,
-                done: Box::new(done),
-            },
-        );
-        self.broker.resolve(
-            id,
-            Outcome::Approved {
-                grant_id: None,
-                agent_id: None,
-            },
-            None,
-            now,
-        );
-        let _ = self.events.send(Event::ApprovalResolved {
-            request_id: id,
-            outcome: ApprovalOutcome::Approved,
-        });
+        self.broker
+            .replace_kind(id, EntryKind::SendDone { agent_id: ctx.agent_id, done: Box::new(done) });
+        self.broker.resolve(id, Outcome::Approved { grant_id: None, agent_id: None }, None, now);
+        let _ = self
+            .events
+            .send(Event::ApprovalResolved { request_id: id, outcome: ApprovalOutcome::Approved });
         Response::SendCreated {
             send: info,
             url: SecretValue::new(url),
@@ -551,10 +507,7 @@ impl Inner {
             let max = self.cfg().limits.attachment_max_bytes;
             return match backend.read_attachment(ctx.item_id, sel, max).await {
                 Ok(bytes) => Ok((
-                    NewSendContent::File {
-                        file_name: info.name.clone(),
-                        content: bytes,
-                    },
+                    NewSendContent::File { file_name: info.name.clone(), content: bytes },
                     SendKind::File,
                     labels,
                 )),
@@ -576,10 +529,7 @@ impl Inner {
             Ok(v) => v,
             Err(BackendError::FieldUnavailable { field, reason }) => {
                 return Err(Response::AccessDenied {
-                    reason: format!(
-                        "field \"{field}\" {reason} on item \"{}\"",
-                        ctx.item_display
-                    ),
+                    reason: format!("field \"{field}\" {reason} on item \"{}\"", ctx.item_display),
                 });
             }
             Err(e) => return Err(backend_err(&e)),
@@ -620,10 +570,8 @@ impl Inner {
         let now = self.clock.now();
         let mut accounts: Vec<AccountId> = Vec::new();
         for s in &sends {
-            if matches!(
-                s.state,
-                SendState::Active | SendState::Expired | SendState::Exhausted
-            ) && !accounts.contains(&s.account)
+            if matches!(s.state, SendState::Active | SendState::Expired | SendState::Exhausted)
+                && !accounts.contains(&s.account)
             {
                 accounts.push(s.account.clone());
             }
@@ -680,10 +628,7 @@ impl Inner {
             return Response::Ok;
         }
         let Some(entry) = self.accounts.get(&info.account) else {
-            return err(
-                ErrorCode::NotFound,
-                "the account of this send is not configured",
-            );
+            return err(ErrorCode::NotFound, "the account of this send is not configured");
         };
         if let Err(e) = entry.backend.delete_send(id).await {
             return backend_err(&e);

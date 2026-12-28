@@ -4,10 +4,7 @@ use sesa_ipc::transport::{LocalListener, LocalStream};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn rt() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap()
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
 }
 
 #[test]
@@ -71,9 +68,7 @@ fn large_reply_survives_an_immediate_drop() {
 fn connect_without_listener_is_not_found() {
     rt().block_on(async {
         let dir = tempfile::tempdir().unwrap();
-        let e = LocalStream::connect(&dir.path().join("none.sock"))
-            .await
-            .unwrap_err();
+        let e = LocalStream::connect(&dir.path().join("none.sock")).await.unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
     });
 }
@@ -87,8 +82,5 @@ fn pipe_names() {
     assert!(a.starts_with(r"\\.\pipe\sesa-") && a.contains("-sesad.sock-"));
     assert_eq!(a, pipe_name(Path::new("c:/U/run/sesad.sock")).unwrap());
     assert_ne!(a, pipe_name(Path::new(r"C:\u\other\sesad.sock")).unwrap());
-    assert_eq!(
-        pipe_name(Path::new(r"\\.\pipe\mine")).unwrap(),
-        r"\\.\pipe\mine"
-    );
+    assert_eq!(pipe_name(Path::new(r"\\.\pipe\mine")).unwrap(), r"\\.\pipe\mine");
 }

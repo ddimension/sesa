@@ -79,10 +79,7 @@ impl Fake {
 /// The base name of the python the fake ssh runs in (the daemon sees it as the ssh client).
 fn python_name() -> String {
     let out = std::process::Command::new("python3")
-        .args([
-            "-c",
-            "import os,sys;print(os.path.basename(os.path.realpath(sys.executable)))",
-        ])
+        .args(["-c", "import os,sys;print(os.path.basename(os.path.realpath(sys.executable)))"])
         .output()
         .expect("python3 is needed for the hub tests");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -109,22 +106,17 @@ fn config(fake: &Fake, gateways: &[(&str, &str)]) -> String {
 
 async fn start_hub(fake: &Fake, gateways: &[(&str, &str)]) -> H {
     let program = fake.program();
-    H::start_opts(
-        &config(fake, gateways),
-        MockFactory::new().unlocked(),
-        None,
-        move |o| {
-            o.hub_mode = true;
-            o.hub = HubTunables {
-                ssh_program: program.into(),
-                backoff_min: Duration::from_millis(100),
-                backoff_max: Duration::from_millis(400),
-                up_grace: Duration::from_millis(300),
-                stable_after: Duration::from_secs(30),
-                ..HubTunables::default()
-            };
-        },
-    )
+    H::start_opts(&config(fake, gateways), MockFactory::new().unlocked(), None, move |o| {
+        o.hub_mode = true;
+        o.hub = HubTunables {
+            ssh_program: program.into(),
+            backoff_min: Duration::from_millis(100),
+            backoff_max: Duration::from_millis(400),
+            up_grace: Duration::from_millis(300),
+            stable_after: Duration::from_secs(30),
+            ..HubTunables::default()
+        };
+    })
     .await
 }
 
@@ -137,10 +129,7 @@ async fn report(ap: &mut Client) -> StatusReport {
 }
 
 async fn gateway(ap: &mut Client, name: &str) -> Option<HubGatewayReport> {
-    report(ap)
-        .await
-        .hub
-        .and_then(|h| h.gateways.into_iter().find(|g| g.name == name))
+    report(ap).await.hub.and_then(|h| h.gateways.into_iter().find(|g| g.name == name))
 }
 
 async fn wait_state(ap: &mut Client, name: &str, state: &str) -> HubGatewayReport {
@@ -152,10 +141,7 @@ async fn wait_state(ap: &mut Client, name: &str, state: &str) -> HubGatewayRepor
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!(
-        "gateway {name} did not reach state {state}: {:?}",
-        gateway(ap, name).await
-    );
+    panic!("gateway {name} did not reach state {state}: {:?}", gateway(ap, name).await);
 }
 
 fn kinds(h: &H) -> Vec<AuditKind> {
@@ -215,10 +201,7 @@ async fn tunnel_starts_with_strict_arguments_and_reports_up() {
     assert_eq!(a[r + 2], "--");
     assert_eq!(a[r + 3], "sesa@gw1.example.invalid");
     let hub_dir = h.daemon.state_dir().join("hub");
-    let known = a
-        .iter()
-        .find(|x| x.starts_with("UserKnownHostsFile="))
-        .unwrap();
+    let known = a.iter().find(|x| x.starts_with("UserKnownHostsFile=")).unwrap();
     assert!(known.ends_with("hub/known_hosts"), "{known}");
     assert!(
         std::fs::read_to_string(hub_dir.join("ssh_config"))
@@ -243,10 +226,7 @@ async fn failing_tunnel_backs_off_and_recovers() {
     let g = gateway(&mut ap, "gw1").await.unwrap();
     assert!(g.state == "backoff" || g.state == "connecting", "{g:?}");
     assert!(g.failures >= 2, "{g:?}");
-    assert_eq!(
-        g.last_error.as_deref(),
-        Some("sesa@gw1: Permission denied (publickey).")
-    );
+    assert_eq!(g.last_error.as_deref(), Some("sesa@gw1: Permission denied (publickey)."));
     assert!(g.last_connect.is_none());
     assert!(kinds(&h).contains(&AuditKind::HubTunnelFailed));
     let detail = h
@@ -275,34 +255,21 @@ async fn killed_ssh_and_restart_request_reconnect() {
     wait_for(|| !fake.calls().is_empty()).await;
     let (pid, _) = fake.calls()[0].clone();
     // The ssh process dies: the tunnel goes down, is audited and comes back.
-    std::process::Command::new("kill")
-        .arg(pid.to_string())
-        .status()
-        .unwrap();
+    std::process::Command::new("kill").arg(pid.to_string()).status().unwrap();
     wait_for(|| fake.calls().len() >= 2).await;
     wait_state(&mut ap, "gw1", "up").await;
     assert!(kinds(&h).contains(&AuditKind::HubTunnelDown));
     // `sesa hub tunnel restart`
     let (pid2, _) = fake.calls()[1].clone();
     assert!(alive(pid2));
-    assert_eq!(
-        ap.call(Request::HubTunnelRestart { name: "gw1".into() })
-            .await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::HubTunnelRestart { name: "gw1".into() }).await, Response::Ok);
     wait_for(|| fake.calls().len() >= 3).await;
     wait_for(|| !alive(pid2)).await;
     let g = wait_state(&mut ap, "gw1", "up").await;
     assert_eq!(g.failures, 0, "a requested restart is not a failure");
     assert!(matches!(
-        ap.call(Request::HubTunnelRestart {
-            name: "nope".into()
-        })
-        .await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        ap.call(Request::HubTunnelRestart { name: "nope".into() }).await,
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
 }
 
@@ -315,11 +282,7 @@ async fn reload_adds_changes_and_removes_tunnels() {
     let (pid1, _) = fake.calls()[0].clone();
 
     // A new gateway is a guarded (weakening) change: held until an approver confirms it.
-    std::fs::write(
-        &h.config_path,
-        config(&fake, &[("gw1", "shared"), ("gw2", "shared")]),
-    )
-    .unwrap();
+    std::fs::write(&h.config_path, config(&fake, &[("gw1", "shared"), ("gw2", "shared")])).unwrap();
     h.daemon.reload_config().await.unwrap();
     let pending = h.daemon.config_pending().expect("the new gateway is held");
     assert!(pending.weakenings.iter().any(|w| w.key == "hub.gateway"));
@@ -362,10 +325,7 @@ async fn changed_destination_is_held_and_trust_change_too() {
         assert_eq!(p.weakenings.len(), 1);
         assert_eq!(p.weakenings[0].key, "hub.gateway");
         // the tunnel keeps the accepted values
-        assert_eq!(
-            gateway(&mut ap, "gw1").await.unwrap().ssh,
-            "sesa@gw1.example.invalid"
-        );
+        assert_eq!(gateway(&mut ap, "gw1").await.unwrap().ssh, "sesa@gw1.example.invalid");
         h.daemon.config_decide(&p.hash, false).await.unwrap();
     }
 }
@@ -388,11 +348,8 @@ impl Remote {
     fn write_key(&self, id: AgentId) {
         use std::os::unix::fs::PermissionsExt;
         let p = self.dir.path().join("relay.key");
-        std::fs::write(
-            &p,
-            format!("{}\nagent_id: {id}\n", B64.encode(self.key.to_bytes())),
-        )
-        .unwrap();
+        std::fs::write(&p, format!("{}\nagent_id: {id}\n", B64.encode(self.key.to_bytes())))
+            .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
 }
@@ -418,13 +375,9 @@ async fn start_relay(forward_dir: &Path) -> Remote {
 /// The relay pairs through the forward (what `sesa relay pair` does on the gateway); the approval
 /// is on the hub.
 async fn pair_relay(ap: &mut Client, forward: &Path, remote: &Remote) -> AgentId {
-    let (mut p, _) = Client::connect(
-        forward,
-        ClientAuth::Pairing {
-            display_name: "relay:gateway-1".into(),
-        },
-    )
-    .await;
+    let (mut p, _) =
+        Client::connect(forward, ClientAuth::Pairing { display_name: "relay:gateway-1".into() })
+            .await;
     let Response::PairPending { request_id, .. } = p
         .call(Request::PairStart {
             display_name: "relay:gateway-1".into(),
@@ -467,14 +420,9 @@ async fn relay_pairs_through_the_tunnel_and_the_hub_serves_its_requests() {
     let remote = start_relay(&fwd).await;
 
     let agent_id = pair_relay(&mut ap, &forward, &remote).await;
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     let rec = agents.iter().find(|a| a.id == agent_id).unwrap();
-    assert_eq!(
-        rec.relay.as_ref().unwrap().trust,
-        Some(RelayTrust::Personal)
-    );
+    assert_eq!(rec.relay.as_ref().unwrap().trust, Some(RelayTrust::Personal));
     let paired_audit = h
         .daemon
         .audit_tail(100)
@@ -497,9 +445,7 @@ async fn relay_pairs_through_the_tunnel_and_the_hub_serves_its_requests() {
     // An agent on the gateway pairs and reads through the relay: served by the hub.
     let (mut a, reply) = Client::connect(
         &remote.socket(),
-        ClientAuth::Pairing {
-            display_name: "runner-job".into(),
-        },
+        ClientAuth::Pairing { display_name: "runner-job".into() },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -516,30 +462,24 @@ async fn relay_pairs_through_the_tunnel_and_the_hub_serves_its_requests() {
     else {
         panic!()
     };
-    ap.decide(request_id, true, GrantDuration::Once, Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
     let Response::Paired { token, .. } = a.call(Request::PairWait { request_id }).await else {
         panic!()
     };
     let (mut agent, reply) = Client::connect(
         &remote.socket(),
-        ClientAuth::AgentToken {
-            token: SecretValue::new(token.unwrap().expose().to_owned()),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new(token.unwrap().expose().to_owned()) },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!("expected pending")
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     let pr = requests.iter().find(|r| r.id == request_id).unwrap();
     assert!(pr.caller.remote);
     assert_eq!(pr.caller.host.as_deref(), Some("gateway-1"));
-    ap.decide(request_id, true, GrantDuration::For(60), Some(3600))
-        .await;
+    ap.decide(request_id, true, GrantDuration::For(60), Some(3600)).await;
     let Response::AccessGranted { values, .. } =
         agent.call(Request::WaitDecision { request_id }).await
     else {
@@ -566,9 +506,7 @@ async fn shared_gateway_serves_agents_outside_any_desktop_session() {
 
     let (mut a, reply) = Client::connect(
         &remote.socket(),
-        ClientAuth::Pairing {
-            display_name: "runner-job".into(),
-        },
+        ClientAuth::Pairing { display_name: "runner-job".into() },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)), "{reply:?}");
@@ -585,9 +523,7 @@ async fn shared_gateway_serves_agents_outside_any_desktop_session() {
     else {
         panic!("the relay must reach the hub")
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     let pr = requests.iter().find(|r| r.id == request_id).unwrap();
     assert!(pr.caller.remote);
     assert_eq!(pr.caller.host.as_deref(), Some("gateway-1"));

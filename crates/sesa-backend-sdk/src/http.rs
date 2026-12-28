@@ -42,19 +42,11 @@ impl Http {
         let u = Url::parse(base_url)
             .map_err(|e| BackendError::Internal(format!("invalid instance url: {e}")))?;
         if !matches!(u.scheme(), "http" | "https") {
-            return Err(BackendError::Internal(
-                "instance url must be http(s)".into(),
-            ));
+            return Err(BackendError::Internal("instance url must be http(s)".into()));
         }
         let mut h = HeaderMap::new();
-        h.insert(
-            "Bitwarden-Client-Name",
-            HeaderValue::from_static(CLIENT_NAME),
-        );
-        h.insert(
-            "Bitwarden-Client-Version",
-            HeaderValue::from_static(CLIENT_VERSION),
-        );
+        h.insert("Bitwarden-Client-Name", HeaderValue::from_static(CLIENT_NAME));
+        h.insert("Bitwarden-Client-Version", HeaderValue::from_static(CLIENT_VERSION));
         h.insert("Device-Type", HeaderValue::from_static(DEVICE_TYPE));
         let tls = sesa_core::tls::http_client_config()
             .map_err(|e| BackendError::Internal(format!("tls configuration: {e}")))?;
@@ -67,10 +59,7 @@ impl Http {
             .timeout(Duration::from_secs(60))
             .build()
             .map_err(net)?;
-        Ok(Self {
-            client,
-            base: base_url.trim_end_matches('/').to_owned(),
-        })
+        Ok(Self { client, base: base_url.trim_end_matches('/').to_owned() })
     }
 
     pub fn base(&self) -> &str {
@@ -88,10 +77,8 @@ impl Http {
         let mut u = Url::parse(&format!("{}/notifications/hub", self.base))
             .map_err(|e| BackendError::Internal(e.to_string()))?;
         let scheme = if u.scheme() == "https" { "wss" } else { "ws" };
-        u.set_scheme(scheme)
-            .map_err(|()| BackendError::Internal("scheme".into()))?;
-        u.query_pairs_mut()
-            .append_pair("access_token", access_token);
+        u.set_scheme(scheme).map_err(|()| BackendError::Internal("scheme".into()))?;
+        u.query_pairs_mut().append_pair("access_token", access_token);
         Ok(u)
     }
 
@@ -126,9 +113,7 @@ impl Http {
             if attempt >= MAX_429_RETRIES {
                 return Err(BackendError::RateLimited { retry_after });
             }
-            let wait = retry_after
-                .unwrap_or(Duration::from_secs(2u64 << attempt))
-                .min(MAX_BACKOFF);
+            let wait = retry_after.unwrap_or(Duration::from_secs(2u64 << attempt)).min(MAX_BACKOFF);
             tracing::warn!(?wait, "rate limited by server, backing off");
             tokio::time::sleep(wait).await;
             attempt += 1;
@@ -137,13 +122,7 @@ impl Http {
 }
 
 fn parse_retry_after(h: &HeaderMap) -> Option<Duration> {
-    h.get(RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(Duration::from_secs)
+    h.get(RETRY_AFTER)?.to_str().ok()?.trim().parse::<u64>().ok().map(Duration::from_secs)
 }
 
 /// Extracts a short human-readable message from a server error body (never the whole body).
@@ -198,16 +177,10 @@ mod tests {
     #[test]
     fn urls() {
         let h = http("http://localhost:18080/");
-        assert_eq!(
-            h.identity("/connect/token"),
-            "http://localhost:18080/identity/connect/token"
-        );
+        assert_eq!(h.identity("/connect/token"), "http://localhost:18080/identity/connect/token");
         assert_eq!(h.api("/sync"), "http://localhost:18080/api/sync");
         let h = http("https://vw.example.org/base");
-        assert_eq!(
-            h.api("/ciphers/x"),
-            "https://vw.example.org/base/api/ciphers/x"
-        );
+        assert_eq!(h.api("/ciphers/x"), "https://vw.example.org/base/api/ciphers/x");
     }
 
     #[test]
@@ -228,30 +201,15 @@ mod tests {
     #[test]
     fn error_mapping() {
         let stale = r#"{"message":"The client copy of this cipher is out of date. Resync the client and try again."}"#;
-        assert!(matches!(
-            map_api_error(400, stale, None),
-            BackendError::Conflict
-        ));
-        assert!(matches!(
-            map_api_error(401, "", None),
-            BackendError::Auth(_)
-        ));
-        assert!(matches!(
-            map_api_error(403, "", None),
-            BackendError::Forbidden
-        ));
-        assert!(matches!(
-            map_api_error(404, "", None),
-            BackendError::NotFound
-        ));
+        assert!(matches!(map_api_error(400, stale, None), BackendError::Conflict));
+        assert!(matches!(map_api_error(401, "", None), BackendError::Auth(_)));
+        assert!(matches!(map_api_error(403, "", None), BackendError::Forbidden));
+        assert!(matches!(map_api_error(404, "", None), BackendError::NotFound));
         assert!(matches!(
             map_api_error(429, "", Some(Duration::from_secs(3))),
             BackendError::RateLimited { retry_after: Some(d) } if d.as_secs() == 3
         ));
-        assert!(matches!(
-            map_api_error(502, "x", None),
-            BackendError::Network(_)
-        ));
+        assert!(matches!(map_api_error(502, "x", None), BackendError::Network(_)));
         let e = map_api_error(400, r#"{"ErrorModel":{"Message":"boom"}}"#, None);
         assert!(e.to_string().contains("boom"));
     }
@@ -320,10 +278,7 @@ mod tests {
         for put in [true, false] {
             let (url, hits) = scripted(vec![R503, R200]).await;
             let h = http(&url);
-            let r = h
-                .send(|c| if put { c.put(&url) } else { c.post(&url) })
-                .await
-                .unwrap();
+            let r = h.send(|c| if put { c.put(&url) } else { c.post(&url) }).await.unwrap();
             assert_eq!(r.status().as_u16(), 503);
             assert_eq!(hits.load(Ordering::SeqCst), 1);
         }

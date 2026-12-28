@@ -34,11 +34,8 @@ impl Env {
             .arg(dir.path().join("hostkey.pub"))
             .output()
             .unwrap();
-        let fingerprint = String::from_utf8_lossy(&fp.stdout)
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .to_owned();
+        let fingerprint =
+            String::from_utf8_lossy(&fp.stdout).split_whitespace().nth(1).unwrap().to_owned();
         let scan = bin.join("ssh-keyscan");
         // prints `<last argument> <key>` like ssh-keyscan (host or [host]:port)
         std::fs::write(
@@ -101,11 +98,7 @@ fn gateway_add_list_remove() {
         "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     ]);
     assert!(!o.status.success());
-    assert!(
-        text(&o.stderr).contains("does not match"),
-        "{}",
-        text(&o.stderr)
-    );
+    assert!(text(&o.stderr).contains("does not match"), "{}", text(&o.stderr));
     assert!(!e.state().join("hub/known_hosts").exists());
     assert_eq!(
         std::fs::read_to_string(e.dir.path().join("config.toml")).unwrap(),
@@ -149,19 +142,10 @@ fn gateway_add_list_remove() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     let kh = e.state().join("hub/known_hosts");
     let known = std::fs::read_to_string(&kh).unwrap();
-    assert!(
-        known.starts_with("[runner-1.example.org]:2222 ssh-ed25519 "),
-        "{known}"
-    );
-    assert_eq!(
-        std::fs::metadata(&kh).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert!(known.starts_with("[runner-1.example.org]:2222 ssh-ed25519 "), "{known}");
+    assert_eq!(std::fs::metadata(&kh).unwrap().permissions().mode() & 0o777, 0o600);
     let cfg = std::fs::read_to_string(e.dir.path().join("config.toml")).unwrap();
-    assert!(
-        cfg.contains("# my hub") && cfg.contains("[[hub.gateway]]"),
-        "{cfg}"
-    );
+    assert!(cfg.contains("# my hub") && cfg.contains("[[hub.gateway]]"), "{cfg}");
     let parsed = sesa_core::config::Config::from_toml_str(&cfg).unwrap();
     let g = &parsed.hub_gateways()[0];
     assert_eq!(g.name, "gw1");
@@ -184,10 +168,7 @@ fn gateway_add_list_remove() {
     // list (text and json)
     let o = e.run(&["hub", "gateway", "list"]);
     let out = text(&o.stdout);
-    assert!(
-        o.status.success() && out.contains("gw1") && out.contains("personal"),
-        "{out}"
-    );
+    assert!(o.status.success() && out.contains("gw1") && out.contains("personal"), "{out}");
     let o = e.run(&["--json", "hub", "gateway", "list"]);
     let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["gateways"][0]["name"], "gw1");
@@ -196,16 +177,9 @@ fn gateway_add_list_remove() {
     let o = e.run(&["hub", "key"]);
     let out = text(&o.stdout);
     assert!(o.status.success(), "{}", text(&o.stderr));
-    assert!(
-        out.contains("restrict,port-forwarding,command=\"/bin/false\" ssh-ed25519 "),
-        "{out}"
-    );
+    assert!(out.contains("restrict,port-forwarding,command=\"/bin/false\" ssh-ed25519 "), "{out}");
     assert_eq!(
-        std::fs::metadata(e.state().join("hub/id_ed25519"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        std::fs::metadata(e.state().join("hub/id_ed25519")).unwrap().permissions().mode() & 0o777,
         0o600
     );
 
@@ -214,11 +188,7 @@ fn gateway_add_list_remove() {
     assert!(o.status.success(), "{}", text(&o.stderr));
     let cfg = std::fs::read_to_string(e.dir.path().join("config.toml")).unwrap();
     assert!(!cfg.contains("gw1") && cfg.contains("# my hub"), "{cfg}");
-    assert!(
-        !std::fs::read_to_string(&kh)
-            .unwrap_or_default()
-            .contains("runner-1")
-    );
+    assert!(!std::fs::read_to_string(&kh).unwrap_or_default().contains("runner-1"));
     let o = e.run(&["hub", "gateway", "remove", "gw1"]);
     assert!(!o.status.success());
     // the status needs a running daemon

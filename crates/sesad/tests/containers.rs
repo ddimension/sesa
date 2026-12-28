@@ -61,20 +61,13 @@ impl World {
         let proc = tempfile::tempdir().unwrap();
         let tools = tempfile::tempdir().unwrap();
         let cli = fake_docker(tools.path(), inside, fail_inspect);
-        let cfg = format!(
-            "{BASE_CONFIG}\n[containers]\nruntime_cli = \"{}\"\n",
-            cli.display()
-        );
+        let cfg = format!("{BASE_CONFIG}\n[containers]\nruntime_cli = \"{}\"\n", cli.display());
         let root = proc.path().to_owned();
         let h = H::start_opts(&cfg, MockFactory::new().unlocked(), None, move |o| {
             o.container_proc_root = root;
         })
         .await;
-        Self {
-            h,
-            proc,
-            _tools: tools,
-        }
+        Self { h, proc, _tools: tools }
     }
 
     async fn covering() -> Self {
@@ -85,23 +78,14 @@ impl World {
     fn enter_container(&self) {
         let d = self.proc.path().join(own_pid().to_string());
         std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(
-            d.join("cgroup"),
-            format!("0::/system.slice/docker-{CONTAINER_ID}.scope\n"),
-        )
-        .unwrap();
+        std::fs::write(d.join("cgroup"), format!("0::/system.slice/docker-{CONTAINER_ID}.scope\n"))
+            .unwrap();
     }
 }
 
 async fn pending_caller(ap: &mut Client, id: RequestId) -> CallerContext {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
-    requests
-        .into_iter()
-        .find(|p| p.id == id)
-        .expect("pending")
-        .caller
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
+    requests.into_iter().find(|p| p.id == id).expect("pending").caller
 }
 
 async fn decide_with(ap: &mut Client, id: RequestId, bindings: Option<Bindings>) -> Response {
@@ -134,10 +118,7 @@ fn pending_id(r: &Response) -> Option<RequestId> {
 }
 
 fn container_change(b: ContainerBinding) -> GrantChanges {
-    GrantChanges {
-        container: Some(Some(b)),
-        ..Default::default()
-    }
+    GrantChanges { container: Some(Some(b)), ..Default::default() }
 }
 
 #[tokio::test]
@@ -166,30 +147,19 @@ async fn container_caller_is_enriched_and_translated() {
 
     // approve bound to the compose service (what the approver window proposes)
     let binding = k.suggested_binding();
-    assert_eq!(
-        binding.as_ref().and_then(|b| b.compose_service.as_deref()),
-        Some("web")
-    );
+    assert_eq!(binding.as_ref().and_then(|b| b.compose_service.as_deref()), Some("web"));
     let r = decide_with(
         &mut ap,
         id,
-        Some(Bindings {
-            container: binding.clone(),
-            ..Default::default()
-        }),
+        Some(Bindings { container: binding.clone(), ..Default::default() }),
     )
     .await;
     assert_eq!(r, Response::Ok);
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(grants[0].bindings.container, binding);
     // the grant covers the next request from the same container
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
     // narrow the grant to another image: this container no longer matches
     let r = ap
         .call(Request::UpdateGrant {
@@ -216,23 +186,15 @@ async fn container_caller_is_enriched_and_translated() {
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
     // clearing the binding works as well
     let r = ap
         .call(Request::UpdateGrant {
             grant_id: grants[0].id,
-            changes: GrantChanges {
-                container: Some(None),
-                ..Default::default()
-            },
+            changes: GrantChanges { container: Some(None), ..Default::default() },
         })
         .await;
-    let Response::GrantUpdated { grant } = r else {
-        panic!("{r:?}")
-    };
+    let Response::GrantUpdated { grant } = r else { panic!("{r:?}") };
     assert!(grant.bindings.container.is_none());
     // audit lines name the container
     let tail = w.h.daemon.audit_tail(1000);
@@ -283,10 +245,7 @@ async fn grant_without_container_binding_serves_a_container_caller() {
     assert!(pending_caller(&mut ap, id).await.container.is_some());
     assert_eq!(decide_with(&mut ap, id, None).await, Response::Ok);
     // no container binding: the grant keeps working for a caller in a container (ADR 0031)
-    assert!(matches!(
-        agent.access(LOGIN, MAP, false).await,
-        Response::AccessGranted { .. }
-    ));
+    assert!(matches!(agent.access(LOGIN, MAP, false).await, Response::AccessGranted { .. }));
 }
 
 #[tokio::test]
@@ -300,20 +259,11 @@ async fn unmapped_cwd_is_container_internal_and_matches_no_host_prefix() {
     let c = pending_caller(&mut ap, id).await;
     let cwd = std::env::current_dir().unwrap();
     assert_eq!(c.cwd, None, "no mount covers the cwd");
-    assert_eq!(
-        c.container.unwrap().cwd_inside.as_deref(),
-        Some(cwd.as_path())
-    );
+    assert_eq!(c.container.unwrap().cwd_inside.as_deref(), Some(cwd.as_path()));
     // a grant bound to that very path (which exists on the host) does not match the caller
-    let r = decide_with(
-        &mut ap,
-        id,
-        Some(Bindings {
-            cwd_prefix: Some(cwd),
-            ..Default::default()
-        }),
-    )
-    .await;
+    let r =
+        decide_with(&mut ap, id, Some(Bindings { cwd_prefix: Some(cwd), ..Default::default() }))
+            .await;
     assert_eq!(r, Response::Ok);
     assert!(
         pending_id(&agent.access(LOGIN, MAP, false).await).is_some(),
@@ -339,10 +289,7 @@ async fn failing_inspect_leaves_id_and_runtime_only() {
         &mut ap,
         id,
         Some(Bindings {
-            container: Some(ContainerBinding {
-                image: Some("*".into()),
-                ..Default::default()
-            }),
+            container: Some(ContainerBinding { image: Some("*".into()), ..Default::default() }),
             ..Default::default()
         }),
     )
@@ -357,11 +304,7 @@ async fn inspect_off_never_runs_the_cli() {
     let tools = tempfile::tempdir().unwrap();
     let marker = tools.path().join("ran");
     let cli = tools.path().join("cli");
-    std::fs::write(
-        &cli,
-        format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display()),
-    )
-    .unwrap();
+    std::fs::write(&cli, format!("#!/bin/sh\ntouch {}\nexit 1\n", marker.display())).unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
     let cfg = format!(
         "{BASE_CONFIG}\n[containers]\ninspect = \"off\"\nruntime_cli = \"{}\"\n",
@@ -390,9 +333,7 @@ async fn approver_role_is_refused_from_a_container() {
     w.enter_container();
     let (_, reply) = Client::connect(
         w.h.daemon.socket_path(),
-        ClientAuth::Approver {
-            secret: SecretValue::new(w.h.secret()),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(w.h.secret()) },
     )
     .await;
     let HelloReply::Rejected { code, message } = reply else {
@@ -400,11 +341,6 @@ async fn approver_role_is_refused_from_a_container() {
     };
     assert_eq!(code, ErrorCode::Forbidden);
     assert!(message.contains("container"), "{message}");
-    assert!(
-        w.h.daemon
-            .audit_tail(100)
-            .iter()
-            .any(|e| e.kind == AuditKind::ApproverSessionDenied
-                && e.detail.as_deref().is_some_and(|d| d.contains("container")))
-    );
+    assert!(w.h.daemon.audit_tail(100).iter().any(|e| e.kind == AuditKind::ApproverSessionDenied
+        && e.detail.as_deref().is_some_and(|d| d.contains("container"))));
 }

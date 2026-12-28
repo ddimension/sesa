@@ -90,10 +90,7 @@ pub struct Destination {
 pub enum Identity {
     /// A vault key through the one-shot agent socket; `public_key_file` holds its public key so
     /// that ssh offers exactly that key from the agent.
-    Vault {
-        socket: PathBuf,
-        public_key_file: PathBuf,
-    },
+    Vault { socket: PathBuf, public_key_file: PathBuf },
     /// The caller's own ssh-agent (`SSH_AUTH_SOCK`).
     LocalAgent,
     /// No key at all (a password login): no agent, no key files.
@@ -226,10 +223,7 @@ fn trusted_system_program(name: &str) -> Result<String, String> {
     }
     for p in [&dir, &file] {
         sesa_platform::windows::check_system_owned(p).map_err(|e| {
-            format!(
-                "`{}` {e}: sesa runs only the unmodified OpenSSH of Windows",
-                p.display()
-            )
+            format!("`{}` {e}: sesa runs only the unmodified OpenSSH of Windows", p.display())
         })?;
     }
     Ok(file.display().to_string())
@@ -238,11 +232,7 @@ fn trusted_system_program(name: &str) -> Result<String, String> {
 /// The program that runs for `name` (`ssh`, `scp`): on Windows always the absolute path of the
 /// OpenSSH of Windows ([`trusted_program`]), elsewhere the name (looked up in `PATH`).
 pub(crate) fn local_program(name: &str) -> Result<String, String> {
-    if cfg!(windows) {
-        trusted_program(name)
-    } else {
-        Ok(name.to_owned())
-    }
+    if cfg!(windows) { trusted_program(name) } else { Ok(name.to_owned()) }
 }
 
 /// Windows: the short `ssh` calls (`-V`, `-G`, the facts probe) open no console window (the GUI
@@ -262,9 +252,7 @@ fn ssh_path_value(path: &Path, windows: bool) -> Result<String, String> {
     let s = path.display().to_string();
     if !windows {
         return if s.contains(char::is_whitespace) {
-            Err(format!(
-                "`{s}` contains whitespace and cannot be passed to ssh"
-            ))
+            Err(format!("`{s}` contains whitespace and cannot be passed to ssh"))
         } else {
             Ok(s)
         };
@@ -275,11 +263,7 @@ fn ssh_path_value(path: &Path, windows: bool) -> Result<String, String> {
         ));
     }
     let s = s.replace('\\', "/");
-    Ok(if s.contains([' ', '\'', '#']) {
-        format!("\"{s}\"")
-    } else {
-        s
-    })
+    Ok(if s.contains([' ', '\'', '#']) { format!("\"{s}\"") } else { s })
 }
 
 /// The agent pipe as OpenSSH takes it (`//./pipe/<name>`, at most [`MAX_AGENT_PIPE`] bytes).
@@ -335,11 +319,7 @@ fn trusted_program_in(name: &str, dirs: &[&str]) -> Result<String, String> {
         None => format!(
             "`{name}` was not found in {}: ssh_su_exec runs it only from these root-owned directories (install OpenSSH{})",
             dirs.join(", "),
-            if name == "sshpass" {
-                " and sshpass"
-            } else {
-                ""
-            }
+            if name == "sshpass" { " and sshpass" } else { "" }
         ),
     })
 }
@@ -383,12 +363,7 @@ pub fn normalize_target(t: &SshTarget) -> Result<SshTarget, String> {
     if out.port == Some(0) {
         return Err("invalid port".into());
     }
-    out.key = out
-        .key
-        .as_deref()
-        .map(str::trim)
-        .filter(|k| !k.is_empty())
-        .map(str::to_owned);
+    out.key = out.key.as_deref().map(str::trim).filter(|k| !k.is_empty()).map(str::to_owned);
     out.jump = crate::route::normalize_jump(&t.jump)?;
     Ok(out)
 }
@@ -508,11 +483,7 @@ pub fn build_scp_prefix_via(
 
 /// The known_hosts name of a destination: `host`, or `[host]:port` for another port than 22.
 pub fn host_key_alias(hostname: &str, port: u16) -> String {
-    if port == 22 {
-        hostname.to_owned()
-    } else {
-        format!("[{hostname}]:{port}")
-    }
+    if port == 22 { hostname.to_owned() } else { format!("[{hostname}]:{port}") }
 }
 
 /// Options that keep the user's ssh configuration from redirecting or weakening the host key
@@ -543,10 +514,7 @@ pub fn harden_prefix(
         opts.push("KnownHostsCommand=none".to_owned());
     }
     // after `ssh -T` / `scp -s -q`: before the first `-o`
-    let at = prefix
-        .iter()
-        .position(|w| w == "-o")
-        .unwrap_or(prefix.len());
+    let at = prefix.iter().position(|w| w == "-o").unwrap_or(prefix.len());
     let mut ins = Vec::new();
     for o in opts {
         ins.push("-o".to_owned());
@@ -584,11 +552,7 @@ fn build_args_for(
         vec!["ssh".into(), "-T".into()]
     };
     for o in [
-        if *auth == PasswordAuth::None {
-            "BatchMode=yes"
-        } else {
-            "BatchMode=no"
-        },
+        if *auth == PasswordAuth::None { "BatchMode=yes" } else { "BatchMode=no" },
         "ControlMaster=no",
         "ControlPath=none",
         "ForwardAgent=no",
@@ -654,18 +618,11 @@ fn build_args_for(
             a.push(o.into());
         }
     }
-    if let Identity::Vault {
-        socket,
-        public_key_file,
-    } = identity
-    {
+    if let Identity::Vault { socket, public_key_file } = identity {
         let (agent, file) = if windows {
             (pipe_value(socket)?, ssh_path_value(public_key_file, true)?)
         } else {
-            (
-                ssh_path_value(socket, false)?,
-                ssh_path_value(public_key_file, false)?,
-            )
+            (ssh_path_value(socket, false)?, ssh_path_value(public_key_file, false)?)
         };
         for o in [
             "IdentitiesOnly=yes".to_owned(),
@@ -771,8 +728,7 @@ pub fn valid_remote_file_name(n: &str) -> bool {
         && n != "."
         && n != ".."
         && n.len() <= 128
-        && n.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 /// Replaces `{{file:NAME}}` by `"$SESA_FILES/NAME"` (the private remote directory of the
@@ -785,10 +741,7 @@ pub fn substitute_remote_files(command: &str, files: &[RemoteFile], shell: Remot
     };
     let mut out = command.to_owned();
     for f in files {
-        out = out.replace(
-            &format!("{{{{file:{}}}}}", f.name),
-            &format!("\"{dir}{}\"", f.name),
-        );
+        out = out.replace(&format!("{{{{file:{}}}}}", f.name), &format!("\"{dir}{}\"", f.name));
     }
     out
 }
@@ -816,19 +769,9 @@ pub fn remote_command_with_files(
     let (script, command) = if files.is_empty() {
         (BOOTSTRAP, command.to_owned())
     } else {
-        (
-            BOOTSTRAP_FILES,
-            substitute_remote_files(command, files, RemoteShell::Posix),
-        )
+        (BOOTSTRAP_FILES, substitute_remote_files(command, files, RemoteShell::Posix))
     };
-    Ok((
-        format!(
-            "sh -c {} sesa-ssh {}",
-            shell_quote(script),
-            shell_quote(&command)
-        ),
-        Some(payload),
-    ))
+    Ok((format!("sh -c {} sesa-ssh {}", shell_quote(script), shell_quote(&command)), Some(payload)))
 }
 
 /// [`remote_command_with_files`] for the wrapper of `shell` (the same stdin payload).
@@ -882,9 +825,7 @@ fn stdin_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<Paylo
         payload.extend_from_slice(f.name.as_bytes());
         payload.push(b'=');
         payload.extend_from_slice(
-            base64::engine::general_purpose::STANDARD
-                .encode(f.content.as_slice())
-                .as_bytes(),
+            base64::engine::general_purpose::STANDARD.encode(f.content.as_slice()).as_bytes(),
         );
         payload.push(b'\n');
     }
@@ -895,9 +836,7 @@ fn stdin_payload(env: &[(String, String)], files: &[RemoteFile]) -> Result<Paylo
         payload.extend_from_slice(n.as_bytes());
         payload.push(b'=');
         payload.extend_from_slice(
-            base64::engine::general_purpose::STANDARD
-                .encode(v.as_bytes())
-                .as_bytes(),
+            base64::engine::general_purpose::STANDARD.encode(v.as_bytes()).as_bytes(),
         );
         payload.push(b'\n');
     }
@@ -1112,17 +1051,8 @@ pub const ENCODED_COMMAND: &str = "powershell -EncodedCommand";
 /// The canonical name of a program the refusal looks at, for a Windows spelling of it (a path
 /// with `\` or `/`, `.exe`, any case). `None` for everything else.
 fn windows_program(word: &str) -> Option<&'static str> {
-    const NAMES: &[&str] = &[
-        "ssh",
-        "scp",
-        "sftp",
-        "sshpass",
-        "rsync",
-        "cmd",
-        "powershell",
-        "pwsh",
-        "wsl",
-    ];
+    const NAMES: &[&str] =
+        &["ssh", "scp", "sftp", "sshpass", "rsync", "cmd", "powershell", "pwsh", "wsl"];
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
     let base = base.to_ascii_lowercase();
     let base = base.strip_suffix(".exe").unwrap_or(&base);
@@ -1158,11 +1088,7 @@ fn reduce_windows_line(line: &str, encoded: &mut bool) -> String {
     s.push_str(rest);
     let s = s.replace('\\', "/");
     let separator = |c: char| c.is_whitespace() || ";|&()<>`\"'{}=".contains(c);
-    let mut r = Reducer {
-        out: String::new(),
-        state: WinState::Command,
-        encoded: false,
-    };
+    let mut r = Reducer { out: String::new(), state: WinState::Command, encoded: false };
     let mut word = String::new();
     for c in s.chars().chain([' ']) {
         if !separator(c) {
@@ -1345,9 +1271,7 @@ impl Reducer {
 fn refused_posix(command: &ExecCommand) -> Option<&'static str> {
     match command {
         ExecCommand::Argv(a) => scan_words(a, 0).or_else(|| {
-            a.iter()
-                .filter(|w| w.contains(char::is_whitespace))
-                .find_map(|w| scan_string(w, 0))
+            a.iter().filter(|w| w.contains(char::is_whitespace)).find_map(|w| scan_string(w, 0))
         }),
         ExecCommand::Shell(s) => scan_string(s, 0),
     }
@@ -1370,9 +1294,8 @@ fn scan_string(s: &str, depth: u8) -> Option<&'static str> {
         // Only when the segment's command word is a shell or takes `-c` the same way (`grep -c
         // ssh file` counts matches).
         if command_word(&words).is_some_and(|c| takes_command_string(&c))
-            && let Some(i) = words
-                .iter()
-                .position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
+            && let Some(i) =
+                words.iter().position(|w| matches!(w.as_str(), "-c" | "-lc" | "-ic" | "--command"))
             && i > 0
         {
             let rest = seg
@@ -1404,10 +1327,7 @@ fn normalize_words(words: &[String]) -> Vec<String> {
             Some(i) => (&w[..i], Some(&w[i..])),
             None => (w.as_str(), None),
         };
-        let clean: String = head
-            .chars()
-            .filter(|c| !matches!(c, '\\' | '\'' | '"'))
-            .collect();
+        let clean: String = head.chars().filter(|c| !matches!(c, '\\' | '\'' | '"')).collect();
         let clean = clean.trim_matches(['{', '}']).to_owned();
         if let Some(r) = redirect {
             // a lone operator (`>`, `2>`, `<`, `>>`) takes the next word as its target
@@ -1427,20 +1347,16 @@ fn normalize_words(words: &[String]) -> Vec<String> {
 /// Options of a wrapper that take the next word as their argument.
 fn wrapper_option_takes_arg(wrapper: &str, option: &str) -> bool {
     match wrapper {
-        "sudo" | "doas" => matches!(
-            option,
-            "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-D" | "-U"
-        ),
+        "sudo" | "doas" => {
+            matches!(option, "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T" | "-D" | "-U")
+        }
         "env" => matches!(option, "-u" | "-C" | "-S"),
         "nice" | "watch" => option == "-n",
         "ionice" => matches!(option, "-c" | "-n" | "-p"),
         "stdbuf" => matches!(option, "-i" | "-o" | "-e"),
         "time" => matches!(option, "-f" | "-o"),
         "exec" => option == "-a",
-        "xargs" => matches!(
-            option,
-            "-n" | "-I" | "-L" | "-P" | "-s" | "-d" | "-E" | "-a"
-        ),
+        "xargs" => matches!(option, "-n" | "-I" | "-L" | "-P" | "-s" | "-d" | "-E" | "-a"),
         "strace" => matches!(
             option,
             "-e" | "-o" | "-p" | "-s" | "-u" | "-E" | "-P" | "-a" | "-b" | "-O" | "-S"
@@ -1491,11 +1407,7 @@ fn command_word(words: &[String]) -> Option<String> {
             | "torsocks" | "proxychains" | "proxychains4" => {
                 i += 1;
                 while let Some(o) = words.get(i).filter(|x| x.starts_with('-') && x.len() > 1) {
-                    i += if wrapper_option_takes_arg(base, o) {
-                        2
-                    } else {
-                        1
-                    };
+                    i += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
                 }
             }
             "timeout" => {
@@ -1558,11 +1470,7 @@ fn scan_words(words: &[String], depth: u8) -> Option<&'static str> {
                     {
                         return Some(p);
                     }
-                    i += if wrapper_option_takes_arg(base, o) {
-                        2
-                    } else {
-                        1
-                    };
+                    i += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
                 }
                 match base {
                     // `flock FILE cmd` and `flock FILE -c 'cmd'`; `chroot ROOT cmd`
@@ -1673,11 +1581,7 @@ pub fn remote_privilege_switch(command: &str) -> Option<&'static str> {
                         while let Some(o) =
                             words.get(i).filter(|x| x.starts_with('-') && x.len() > 1)
                         {
-                            i += if wrapper_option_takes_arg(base, o) {
-                                2
-                            } else {
-                                1
-                            };
+                            i += if wrapper_option_takes_arg(base, o) { 2 } else { 1 };
                         }
                     }
                     "timeout" => {
@@ -1761,10 +1665,8 @@ fn shell_segments(s: &str) -> Vec<Vec<String>> {
                 // `$(...)` and backticks are live inside double quotes
                 let body: String = chars[start..i.min(chars.len())].iter().collect();
                 let mut rest = body.as_str();
-                while let Some(p) = rest
-                    .find("$(")
-                    .map(|p| (p, 2))
-                    .or_else(|| rest.find('`').map(|p| (p, 1)))
+                while let Some(p) =
+                    rest.find("$(").map(|p| (p, 2)).or_else(|| rest.find('`').map(|p| (p, 1)))
                 {
                     let after = &rest[p.0 + p.1..];
                     let end = after.find([')', '`']).unwrap_or(after.len());
@@ -1832,11 +1734,7 @@ the user approves the su user and the command as `ssh-su <host> --su <user> <com
             "`{program}` {} is not run through run_with_secrets: use the ssh_copy tool for file transfers (CLI: `sesa scp [options] SRC DST`; local paths inside the project, remote paths literal) or ssh_exec for remote commands; \
 they approve the transfer as `scp-up|scp-down <host>:<remote> <local>`, pick the key or password login from the vault and keep ssh options out of the agent's hands. \
 (The user can allow it again with [ssh_exec] refuse_in_run = false.)",
-            if program == "rsync" {
-                "to or from a remote host"
-            } else {
-                ""
-            }
+            if program == "rsync" { "to or from a remote host" } else { "" }
         );
     }
     format!(
@@ -1905,11 +1803,7 @@ pub fn parse_ssh_version(out: &str) -> Option<(u32, u32)> {
     let rest = rest.strip_prefix("for_Windows_").unwrap_or(rest);
     let mut parts = rest.splitn(2, '.');
     let major: u32 = parts.next()?.parse().ok()?;
-    let minor: String = parts
-        .next()?
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
+    let minor: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
     Some((major, minor.parse().ok()?))
 }
 
@@ -1955,12 +1849,7 @@ pub(crate) async fn local_ssh_version() -> Option<(u32, u32)> {
     *V.get_or_init(|| async {
         let mut c = tokio::process::Command::new(local_program("ssh").ok()?);
         no_window(&mut c);
-        let out = c
-            .arg("-V")
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await
-            .ok()?;
+        let out = c.arg("-V").stdin(std::process::Stdio::null()).output().await.ok()?;
         // `ssh -V` prints to stderr
         parse_ssh_version(&String::from_utf8_lossy(&out.stderr))
             .or_else(|| parse_ssh_version(&String::from_utf8_lossy(&out.stdout)))
@@ -2040,9 +1929,7 @@ pub async fn ssh_exec_with(
         return Err(usage("ssh_exec does not support capture or --pty".into()));
     }
     let approved = approved_command(&target, &command);
-    run_remote(client, spec, target, approved, Job::Exec { command }, opts)
-        .await
-        .map(|(r, _)| r)
+    run_remote(client, spec, target, approved, Job::Exec { command }, opts).await.map(|(r, _)| r)
 }
 
 /// Runs `command` as `su_user` on `target`: ssh login (key, password or local agent as for
@@ -2058,15 +1945,7 @@ pub async fn ssh_su_exec(
     su_user: String,
     command: String,
 ) -> Result<ExecResult, ExecError> {
-    ssh_su_exec_with(
-        client,
-        spec,
-        target,
-        su_user,
-        command,
-        SshOptions::default(),
-    )
-    .await
+    ssh_su_exec_with(client, spec, target, su_user, command, SshOptions::default()).await
 }
 
 /// [`ssh_su_exec`] with overrides.
@@ -2108,16 +1987,9 @@ pub async fn ssh_su_exec_with(
         ));
     }
     let approved = approved_su_command(&target, &su_user, &command);
-    run_remote(
-        client,
-        spec,
-        target,
-        approved,
-        Job::SuExec { command, su_user },
-        opts,
-    )
-    .await
-    .map(|(r, _)| r)
+    run_remote(client, spec, target, approved, Job::SuExec { command, su_user }, opts)
+        .await
+        .map(|(r, _)| r)
 }
 
 /// What runs on the remote host.
@@ -2171,11 +2043,7 @@ async fn require_windows_ssh(copy: bool) -> Result<(), String> {
     if copy {
         trusted_program("scp")?;
     }
-    let min = if copy {
-        MIN_WINDOWS_SCP
-    } else {
-        MIN_WINDOWS_SSH
-    };
+    let min = if copy { MIN_WINDOWS_SCP } else { MIN_WINDOWS_SSH };
     match local_ssh_version().await {
         Some(v) if v >= min => Ok(()),
         v => Err(format!(
@@ -2183,10 +2051,7 @@ async fn require_windows_ssh(copy: bool) -> Result<(), String> {
             if copy { "ssh_copy" } else { "ssh_exec" },
             min.0,
             min.1,
-            v.map_or_else(
-                || "an unknown version".to_owned(),
-                |v| format!("{}.{}", v.0, v.1)
-            )
+            v.map_or_else(|| "an unknown version".to_owned(), |v| format!("{}.{}", v.0, v.1))
         )),
     }
 }
@@ -2203,9 +2068,7 @@ pub(crate) async fn run_remote(
 ) -> Result<(ExecResult, Option<u64>), ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     if cfg!(windows) {
-        require_windows_ssh(matches!(job, Job::Copy { .. }))
-            .await
-            .map_err(usage)?;
+        require_windows_ssh(matches!(job, Job::Copy { .. })).await.map_err(usage)?;
     }
     if target.forward_agent {
         if matches!(job, Job::Copy { .. }) {
@@ -2257,9 +2120,7 @@ pub(crate) async fn run_remote(
                 "learning the host keys of the route did not settle; try again".into(),
             ));
         }
-        let hops_resolved = crate::route::resolve_hops(&target.jump)
-            .await
-            .map_err(usage)?;
+        let hops_resolved = crate::route::resolve_hops(&target.jump).await.map_err(usage)?;
         let route: Vec<sesa_ipc::proto::RouteHop> = hops_resolved
             .iter()
             .map(|(h, d)| sesa_ipc::proto::RouteHop {
@@ -2380,14 +2241,9 @@ pub(crate) async fn run_remote(
     let mut bytes = None;
     if let Ok(ExecResult::Ran(o)) = &result {
         let note = o.su_staged.then(|| {
-            let failed = o
-                .warnings
-                .iter()
-                .any(|w| w.starts_with(crate::su_secrets::CLEANUP_FAILED));
-            format!(
-                "su_secrets=staged cleanup={}",
-                if failed { "failed" } else { "ok" }
-            )
+            let failed =
+                o.warnings.iter().any(|w| w.starts_with(crate::su_secrets::CLEANUP_FAILED));
+            format!("su_secrets=staged cleanup={}", if failed { "failed" } else { "ok" })
         });
         if let Job::Copy { measure, .. } = &job
             && o.exit_code == 0
@@ -2496,10 +2352,7 @@ fn route_proxy(
                 ..Default::default()
             },
             identity,
-            alias: a
-                .known_hosts
-                .as_ref()
-                .map(|_| host_key_alias(&a.hostname, a.port)),
+            alias: a.known_hosts.as_ref().map(|_| host_key_alias(&a.hostname, a.port)),
             known_hosts: a.known_hosts.clone(),
             auth,
             known_hosts_command: hdest.known_hosts_command,
@@ -2586,10 +2439,7 @@ async fn run_discovery(
         &Identity::NoKey,
         Some(&learned),
         &PasswordAuth::None,
-        &Via {
-            proxy: Some(proxy.unwrap_or_else(|| "none".to_owned())),
-            forward: None,
-        },
+        &Via { proxy: Some(proxy.unwrap_or_else(|| "none".to_owned())), forward: None },
     )
     .map_err(usage)?;
     // ssh stores the key it sees; nothing authenticates
@@ -2598,14 +2448,8 @@ async fn run_discovery(
             "StrictHostKeyChecking=accept-new".clone_into(w);
         }
     }
-    let at = prefix
-        .iter()
-        .position(|w| w == "--")
-        .unwrap_or(prefix.len());
-    prefix.splice(
-        at..at,
-        ["-o".to_owned(), "PreferredAuthentications=none".to_owned()],
-    );
+    let at = prefix.iter().position(|w| w == "--").unwrap_or(prefix.len());
+    prefix.splice(at..at, ["-o".to_owned(), "PreferredAuthentications=none".to_owned()]);
     harden_prefix(
         &mut prefix,
         Some(&host_key_alias(&d.hostname, d.port)),
@@ -2628,10 +2472,7 @@ async fn run_discovery(
         prefix,
         command: DISCOVER_COMMAND.to_owned(),
         // the destination does not authenticate here, the hops before it do
-        env: local_agent_env(None, agent, before)
-            .map_err(usage)?
-            .into_iter()
-            .collect(),
+        env: local_agent_env(None, agent, before).map_err(usage)?.into_iter().collect(),
         sshpass_id: None,
         sshpass: None,
         copy: None,
@@ -2653,10 +2494,7 @@ async fn run_discovery(
                 d.hostname, d.port
             )));
         }
-        client
-            .ssh_exec_learn(agent.id.clone(), keys)
-            .await
-            .map_err(ExecError::Client)?;
+        client.ssh_exec_learn(agent.id.clone(), keys).await.map_err(ExecError::Client)?;
     }
     Ok(result)
 }
@@ -2690,18 +2528,14 @@ async fn run_announced(
     let (auth, env, sshpass_id) = match (&agent.password_item, delivery) {
         (Some(_), Some(D::Askpass)) => {
             let Some(sock) = &agent.askpass_socket else {
-                return Err(ExecError::Usage(
-                    "the daemon did not open the askpass socket".into(),
-                ));
+                return Err(ExecError::Usage("the daemon did not open the askpass socket".into()));
             };
             let helper = askpass_program(&dir, opts)?;
             (PasswordAuth::Askpass, askpass_env(&helper, sock), None)
         }
         (Some(_), Some(D::Sshpass)) => (PasswordAuth::Sshpass, Vec::new(), Some(agent.id.clone())),
         (Some(_), None) => {
-            return Err(ExecError::Usage(
-                "this client cannot hand a password to ssh".into(),
-            ));
+            return Err(ExecError::Usage("this client cannot hand a password to ssh".into()));
         }
         (None, _) => (PasswordAuth::None, Vec::new(), None),
     };
@@ -2712,12 +2546,8 @@ async fn run_announced(
     }
     let mut env = env;
     env.extend(
-        local_agent_env(
-            (identity == Identity::LocalAgent).then_some(dest),
-            agent,
-            hops,
-        )
-        .map_err(ExecError::Usage)?,
+        local_agent_env((identity == Identity::LocalAgent).then_some(dest), agent, hops)
+            .map_err(ExecError::Usage)?,
     );
     let ssh_version = local_ssh_version().await;
     // the name the managed known_hosts stores the keys under (`host`, or `[host]:port`):
@@ -2739,48 +2569,22 @@ async fn run_announced(
     let (prefix, command, copy) = match job {
         Job::Exec { command } | Job::SuExec { command, .. } => (
             {
-                let mut p = build_prefix_via(
-                    &target,
-                    &identity,
-                    agent.known_hosts.as_deref(),
-                    &auth,
-                    &via,
-                )
-                .map_err(ExecError::Usage)?;
-                harden_prefix(
-                    &mut p,
-                    alias.as_deref(),
-                    ssh_version,
-                    dest.known_hosts_command,
-                )
-                .map_err(ExecError::Usage)?;
+                let mut p =
+                    build_prefix_via(&target, &identity, agent.known_hosts.as_deref(), &auth, &via)
+                        .map_err(ExecError::Usage)?;
+                harden_prefix(&mut p, alias.as_deref(), ssh_version, dest.known_hosts_command)
+                    .map_err(ExecError::Usage)?;
                 p
             },
             command.clone(),
             None,
         ),
-        Job::Copy {
-            upload,
-            remote_path,
-            local,
-            recursive,
-            ..
-        } => {
-            let mut prefix = build_scp_prefix_via(
-                &target,
-                &identity,
-                agent.known_hosts.as_deref(),
-                &auth,
-                &via,
-            )
-            .map_err(ExecError::Usage)?;
-            harden_prefix(
-                &mut prefix,
-                alias.as_deref(),
-                ssh_version,
-                dest.known_hosts_command,
-            )
-            .map_err(ExecError::Usage)?;
+        Job::Copy { upload, remote_path, local, recursive, .. } => {
+            let mut prefix =
+                build_scp_prefix_via(&target, &identity, agent.known_hosts.as_deref(), &auth, &via)
+                    .map_err(ExecError::Usage)?;
+            harden_prefix(&mut prefix, alias.as_deref(), ssh_version, dest.known_hosts_command)
+                .map_err(ExecError::Usage)?;
             if *recursive {
                 prefix.push("-r".into());
             }
@@ -2789,11 +2593,7 @@ async fn run_announced(
             if cfg!(windows) {
                 local = local.replace('\\', "/");
             }
-            let args = if *upload {
-                vec![local, remote]
-            } else {
-                vec![remote, local]
-            };
+            let args = if *upload { vec![local, remote] } else { vec![remote, local] };
             (prefix, String::new(), Some(args))
         }
     };
@@ -2894,10 +2694,7 @@ pub fn askpass_env(helper: &Path, socket: &Path) -> Vec<(String, String)> {
     vec![
         ("SSH_ASKPASS".to_owned(), helper.display().to_string()),
         ("SSH_ASKPASS_REQUIRE".to_owned(), "force".to_owned()),
-        (
-            crate::askpass::ENV_SOCKET.to_owned(),
-            socket.display().to_string(),
-        ),
+        (crate::askpass::ENV_SOCKET.to_owned(), socket.display().to_string()),
     ]
 }
 
@@ -2929,10 +2726,7 @@ fn askpass_program(dir: &PrivDir, opts: &SshOptions) -> Result<PathBuf, ExecErro
         {
             return Ok(beside);
         }
-        if !exe
-            .file_stem()
-            .is_some_and(|s| s.eq_ignore_ascii_case("sesa"))
-        {
+        if !exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("sesa")) {
             return Err(ExecError::Usage(format!(
                 "password logins need `{name}` next to {}",
                 exe.display()
@@ -2968,13 +2762,7 @@ fn local_agent_env(
 /// The identity ssh authenticates with: the one-shot agent socket of a vault key (its public
 /// key file lives in `dir`), the caller's own ssh-agent, or no key (password login).
 fn identity_for(dir: &PrivDir, agent: &crate::SshExecAgent) -> std::io::Result<Identity> {
-    identity_from(
-        dir,
-        "key",
-        agent.socket.as_ref(),
-        agent.public_key.as_deref(),
-        agent.local_agent,
-    )
+    identity_from(dir, "key", agent.socket.as_ref(), agent.public_key.as_deref(), agent.local_agent)
 }
 
 /// [`identity_for`] from the pieces (a hop's fields too); the public key file is `<name>.pub`.
@@ -2989,10 +2777,7 @@ fn identity_from(
         (Some(sock), Some(pk)) => {
             let file = dir.0.join(format!("{name}.pub"));
             std::fs::write(&file, format!("{}\n", pk.trim()))?;
-            Identity::Vault {
-                socket: sock.clone(),
-                public_key_file: file,
-            }
+            Identity::Vault { socket: sock.clone(), public_key_file: file }
         }
         _ if local_agent => Identity::LocalAgent,
         _ => Identity::NoKey,
@@ -3058,18 +2843,12 @@ pub async fn probe_output(
         }
         Ok(Ok(o)) => {
             let err = String::from_utf8_lossy(&o.stderr);
-            let last = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("");
+            let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
             (
                 None,
                 Some(format!(
                     "ssh exited with {}: {}",
-                    o.status
-                        .code()
-                        .map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
+                    o.status.code().map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
                     last.chars().take(200).collect::<String>()
                 )),
             )
@@ -3082,21 +2861,18 @@ pub async fn probe_output(
 /// approver connection with presence. Errors of the probe itself are recorded as the host's
 /// `facts_error`, not returned.
 pub async fn probe_host(client: &Client, host: &str) -> Result<(), ExecError> {
-    let agent = client
-        .host_probe_open(host.to_owned())
-        .await
-        .map_err(|e| match e {
-            crate::Error::Server {
-                code:
-                    sesa_ipc::proto::ErrorCode::NotFound
-                    | sesa_ipc::proto::ErrorCode::Ambiguous
-                    | sesa_ipc::proto::ErrorCode::Conflict
-                    | sesa_ipc::proto::ErrorCode::Unavailable
-                    | sesa_ipc::proto::ErrorCode::Locked,
-                message,
-            } => ExecError::Usage(message),
-            e => ExecError::Client(e),
-        })?;
+    let agent = client.host_probe_open(host.to_owned()).await.map_err(|e| match e {
+        crate::Error::Server {
+            code:
+                sesa_ipc::proto::ErrorCode::NotFound
+                | sesa_ipc::proto::ErrorCode::Ambiguous
+                | sesa_ipc::proto::ErrorCode::Conflict
+                | sesa_ipc::proto::ErrorCode::Unavailable
+                | sesa_ipc::proto::ErrorCode::Locked,
+            message,
+        } => ExecError::Usage(message),
+        e => ExecError::Client(e),
+    })?;
     let r = probe_with(client, &agent).await;
     let _ = client.host_probe_close(agent.id.clone()).await;
     r
@@ -3104,9 +2880,7 @@ pub async fn probe_host(client: &Client, host: &str) -> Result<(), ExecError> {
 
 async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), ExecError> {
     let Some(t) = agent.probe.clone() else {
-        return Err(ExecError::Usage(
-            "the daemon did not return the probe destination".into(),
-        ));
+        return Err(ExecError::Usage("the daemon did not return the probe destination".into()));
     };
     let dir = PrivDir::create()?;
     let identity = identity_for(&dir, agent)?;
@@ -3119,40 +2893,25 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         forward_agent: false,
         shell: None,
     };
-    let mut prefix = build_prefix(
-        &target,
-        &identity,
-        agent.known_hosts.as_deref(),
-        &PasswordAuth::None,
-    )
-    .map_err(ExecError::Usage)?;
-    let probe_dest = resolve_destination(&target)
-        .await
-        .map_err(ExecError::Usage)?;
+    let mut prefix =
+        build_prefix(&target, &identity, agent.known_hosts.as_deref(), &PasswordAuth::None)
+            .map_err(ExecError::Usage)?;
+    let probe_dest = resolve_destination(&target).await.map_err(ExecError::Usage)?;
     harden_prefix(
         &mut prefix,
-        agent
-            .known_hosts
-            .as_ref()
-            .map(|_| host_key_alias(&t.hostname, t.port))
-            .as_deref(),
+        agent.known_hosts.as_ref().map(|_| host_key_alias(&t.hostname, t.port)).as_deref(),
         local_ssh_version().await,
         probe_dest.known_hosts_command,
     )
     .map_err(ExecError::Usage)?;
     prefix[0] = local_program("ssh").map_err(ExecError::Usage)?;
-    let env: Vec<_> = local_agent_env(
-        (identity == Identity::LocalAgent).then_some(&probe_dest),
-        agent,
-        &[],
-    )
-    .map_err(ExecError::Usage)?
-    .into_iter()
-    .collect();
+    let env: Vec<_> =
+        local_agent_env((identity == Identity::LocalAgent).then_some(&probe_dest), agent, &[])
+            .map_err(ExecError::Usage)?
+            .into_iter()
+            .collect();
     let (output, error) = probe_output(&prefix, &env).await;
-    client
-        .host_probe_facts(agent.id.clone(), output, error)
-        .await?;
+    client.host_probe_facts(agent.id.clone(), output, error).await?;
     Ok(())
 }
 
@@ -3175,13 +2934,7 @@ async fn run_approved_ssh(
             .await?
     } else {
         client
-            .capture_command(
-                approved.to_owned(),
-                cwd,
-                Vec::new(),
-                spec.reason.clone(),
-                false,
-            )
+            .capture_command(approved.to_owned(), cwd, Vec::new(), spec.reason.clone(), false)
             .await?
     };
     match approval {
@@ -3223,25 +2976,17 @@ mod tests {
         ] {
             assert_eq!(hit(line), None, "{line}");
         }
-        let argv = ExecCommand::Argv(vec![
-            r"C:\Windows\System32\OpenSSH\ssh.exe".into(),
-            "web1".into(),
-        ]);
+        let argv =
+            ExecCommand::Argv(vec![r"C:\Windows\System32\OpenSSH\ssh.exe".into(), "web1".into()]);
         assert_eq!(refused_program_for(&argv, true), Some("ssh"));
         // elsewhere these spellings are other programs
         assert_eq!(refused_program_for(&argv, false), None);
-        assert_eq!(
-            refused_program_for(&ExecCommand::Shell("SSH.EXE h".into()), false),
-            None
-        );
+        assert_eq!(refused_program_for(&ExecCommand::Shell("SSH.EXE h".into()), false), None);
     }
 
     #[test]
     fn windows_ssh_argv_uses_pipes_and_quoted_forward_slash_paths() {
-        let t = SshTarget {
-            host: "web1".into(),
-            ..Default::default()
-        };
+        let t = SshTarget { host: "web1".into(), ..Default::default() };
         let identity = Identity::Vault {
             socket: PathBuf::from(r"\\.\pipe\sesa-0123-x-ab.sock-cd"),
             public_key_file: PathBuf::from(r"C:\Users\A B\AppData\Local\Temp\k.pub"),
@@ -3274,34 +3019,17 @@ mod tests {
 
     #[test]
     fn windows_ssh_version_is_parsed() {
-        assert_eq!(
-            parse_ssh_version("OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"),
-            Some((9, 5))
-        );
-        assert_eq!(
-            parse_ssh_version("OpenSSH_for_Windows_8.6p1, LibreSSL 3.4.3"),
-            Some((8, 6))
-        );
+        assert_eq!(parse_ssh_version("OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"), Some((9, 5)));
+        assert_eq!(parse_ssh_version("OpenSSH_for_Windows_8.6p1, LibreSSL 3.4.3"), Some((8, 6)));
     }
 
     fn t(host: &str) -> SshTarget {
-        SshTarget {
-            host: host.into(),
-            ..Default::default()
-        }
+        SshTarget { host: host.into(), ..Default::default() }
     }
 
     #[test]
     fn validation_rejects_option_like_and_odd_values() {
-        for bad in [
-            "",
-            "-oProxyCommand=x",
-            "a b",
-            "a\tb",
-            "a\nb",
-            "x\u{7}y",
-            "a@b@c",
-        ] {
+        for bad in ["", "-oProxyCommand=x", "a b", "a\tb", "a\nb", "x\u{7}y", "a@b@c"] {
             assert!(normalize_target(&t(bad)).is_err(), "{bad:?}");
         }
         let mut u = t("web1");
@@ -3316,10 +3044,7 @@ mod tests {
         p.port = Some(0);
         assert!(normalize_target(&p).is_err());
         let n = normalize_target(&t("root@web1.example.org")).unwrap();
-        assert_eq!(
-            (n.host.as_str(), n.user.as_deref()),
-            ("web1.example.org", Some("root"))
-        );
+        assert_eq!((n.host.as_str(), n.user.as_deref()), ("web1.example.org", Some("root")));
         assert!(normalize_target(&t("[::1]")).is_ok());
     }
 
@@ -3340,10 +3065,7 @@ mod tests {
         );
         x.user = Some("root".into());
         x.port = Some(2222);
-        assert_eq!(
-            approved_command(&x, "uptime"),
-            "ssh -p 2222 root@web1 uptime"
-        );
+        assert_eq!(approved_command(&x, "uptime"), "ssh -p 2222 root@web1 uptime");
     }
 
     #[test]
@@ -3363,10 +3085,7 @@ mod tests {
             "PermitLocalCommand=no",
             "StrictHostKeyChecking=yes",
         ] {
-            let i = a
-                .iter()
-                .position(|w| w == o)
-                .unwrap_or_else(|| panic!("{o}"));
+            let i = a.iter().position(|w| w == o).unwrap_or_else(|| panic!("{o}"));
             assert_eq!(a[i - 1], "-o");
         }
         assert!(!a.iter().any(|w| w.starts_with("IdentityAgent")));
@@ -3397,19 +3116,11 @@ mod tests {
             ),
             forward: None,
         };
-        let mut a = build_prefix_via(
-            &t("web1"),
-            &Identity::LocalAgent,
-            None,
-            &PasswordAuth::None,
-            &via,
-        )
-        .unwrap();
+        let mut a =
+            build_prefix_via(&t("web1"), &Identity::LocalAgent, None, &PasswordAuth::None, &via)
+                .unwrap();
         with_forward_agent(&mut a, sock).unwrap();
-        let fwd: Vec<&String> = a
-            .iter()
-            .filter(|w| w.starts_with("ForwardAgent="))
-            .collect();
+        let fwd: Vec<&String> = a.iter().filter(|w| w.starts_with("ForwardAgent=")).collect();
         assert_eq!(fwd, [&format!("ForwardAgent={}", sock.display())]);
         assert!(!a.contains(&"ForwardAgent=no".to_owned()));
         // the hop's command is one `ProxyCommand=` word that still says `ForwardAgent=no`
@@ -3418,12 +3129,7 @@ mod tests {
         // port forwards stay cleared (ClearAllForwardings does not touch agent forwarding)
         assert!(a.contains(&"ClearAllForwardings=yes".to_owned()));
         // unusable socket paths are refused
-        for bad in [
-            "rel/f.sock",
-            "/run/with space/f.sock",
-            "/run/a,b/f.sock",
-            "/run/a\"b",
-        ] {
+        for bad in ["rel/f.sock", "/run/with space/f.sock", "/run/a,b/f.sock", "/run/a\"b"] {
             let mut x = plain.clone();
             assert!(with_forward_agent(&mut x, Path::new(bad)).is_err(), "{bad}");
         }
@@ -3457,13 +3163,8 @@ mod tests {
         assert_eq!(&a[a.len() - 2..], ["--", "web1"]);
         // the destination can never be taken for an option
         assert!(
-            build_prefix(
-                &t("-oProxyCommand=x"),
-                &Identity::LocalAgent,
-                None,
-                &PasswordAuth::None
-            )
-            .is_err()
+            build_prefix(&t("-oProxyCommand=x"), &Identity::LocalAgent, None, &PasswordAuth::None)
+                .is_err()
         );
     }
 
@@ -3472,13 +3173,8 @@ mod tests {
     #[test]
     fn prefix_with_the_managed_known_hosts() {
         let kh = std::path::Path::new("/run/user/1/sesa/kh-1");
-        let a = build_prefix(
-            &t("web1"),
-            &Identity::LocalAgent,
-            Some(kh),
-            &PasswordAuth::None,
-        )
-        .unwrap();
+        let a =
+            build_prefix(&t("web1"), &Identity::LocalAgent, Some(kh), &PasswordAuth::None).unwrap();
         for o in [
             "UserKnownHostsFile=/run/user/1/sesa/kh-1",
             "GlobalKnownHostsFile=/dev/null",
@@ -3537,10 +3233,8 @@ mod tests {
     fn simulate(command: &str, env: &[(&str, &str)]) -> (String, i32) {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let env: Vec<(String, String)> = env
-            .iter()
-            .map(|(a, b)| ((*a).into(), (*b).into()))
-            .collect();
+        let env: Vec<(String, String)> =
+            env.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect();
         let (remote, payload) = remote_command(command, &env).unwrap();
         let mut ch = Command::new("sh")
             .arg("-c")
@@ -3556,10 +3250,7 @@ mod tests {
             }
         }
         let o = ch.wait_with_output().unwrap();
-        (
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-            o.status.code().unwrap_or(-1),
-        )
+        (String::from_utf8_lossy(&o.stdout).into_owned(), o.status.code().unwrap_or(-1))
     }
 
     // Unix only: runs the remote bootstrap with a local `sh`.
@@ -3605,16 +3296,11 @@ mod tests {
     ) -> (String, i32) {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        let env: Vec<(String, String)> = env
-            .iter()
-            .map(|(a, b)| ((*a).into(), (*b).into()))
-            .collect();
+        let env: Vec<(String, String)> =
+            env.iter().map(|(a, b)| ((*a).into(), (*b).into())).collect();
         let files: Vec<RemoteFile> = files
             .iter()
-            .map(|(n, c)| RemoteFile {
-                name: (*n).into(),
-                content: Zeroizing::new(c.to_vec()),
-            })
+            .map(|(n, c)| RemoteFile { name: (*n).into(), content: Zeroizing::new(c.to_vec()) })
             .collect();
         let (remote, payload) = remote_command_with_files(command, &env, &files).unwrap();
         let mut ch = Command::new("sh")
@@ -3631,10 +3317,7 @@ mod tests {
             }
         }
         let o = ch.wait_with_output().unwrap();
-        (
-            String::from_utf8_lossy(&o.stdout).into_owned(),
-            o.status.code().unwrap_or(-1),
-        )
+        (String::from_utf8_lossy(&o.stdout).into_owned(), o.status.code().unwrap_or(-1))
     }
 
     // Unix only: runs the remote bootstrap with a local `sh`.
@@ -3657,9 +3340,7 @@ mod tests {
         assert!(!std::path::Path::new(lines[2]).exists(), "{}", lines[2]);
         // exact bytes
         let (out, _) = simulate_files("base64 {{file:app.conf}}", &[], &[("app.conf", content)]);
-        let got = base64::engine::general_purpose::STANDARD
-            .decode(out.replace('\n', ""))
-            .unwrap();
+        let got = base64::engine::general_purpose::STANDARD.decode(out.replace('\n', "")).unwrap();
         assert_eq!(got, content);
         // the exit code survives, the directory is removed on failure too
         let (out, code) = simulate_files("echo \"$SESA_FILES\"; exit 9", &[], &[("a", b"1")]);
@@ -3677,9 +3358,7 @@ mod tests {
         .unwrap();
         assert!(!cmd.contains("sup3r-s3cret-content"));
         assert!(
-            !String::from_utf8(payload.unwrap().to_vec())
-                .unwrap()
-                .contains("sup3r-s3cret-content")
+            !String::from_utf8(payload.unwrap().to_vec()).unwrap().contains("sup3r-s3cret-content")
         );
         assert!(cmd.contains("\"$SESA_FILES/x\""));
     }
@@ -3695,10 +3374,7 @@ mod tests {
         let r = remote_command_with_files(
             "x",
             &[],
-            &[RemoteFile {
-                name: "a/b".into(),
-                content: Zeroizing::new(vec![]),
-            }],
+            &[RemoteFile { name: "a/b".into(), content: Zeroizing::new(vec![]) }],
         );
         assert!(r.is_err());
         let big = RemoteFile {
@@ -3763,22 +3439,15 @@ mod tests {
         assert_eq!(argv(&["wsl", "ssh", "h"]), Some("ssh"));
         assert_eq!(argv(&["pwsh", "-enc", "x"]), Some(ENCODED_COMMAND));
         // Unix is unchanged
-        assert_eq!(
-            refused_program_for(&ExecCommand::Shell("pwsh -enc x".into()), false),
-            None
-        );
+        assert_eq!(refused_program_for(&ExecCommand::Shell("pwsh -enc x".into()), false), None);
     }
 
     #[test]
     fn scp_is_told_which_ssh_to_start() {
-        let mut p: Vec<String> = ["scp", "-s", "-q", "-o", "BatchMode=yes"]
-            .map(str::to_owned)
-            .to_vec();
+        let mut p: Vec<String> =
+            ["scp", "-s", "-q", "-o", "BatchMode=yes"].map(str::to_owned).to_vec();
         with_ssh_program(&mut p, r"C:\Windows\System32\OpenSSH\ssh.exe".to_owned());
-        assert_eq!(
-            p[..3],
-            ["scp", "-S", r"C:\Windows\System32\OpenSSH\ssh.exe"]
-        );
+        assert_eq!(p[..3], ["scp", "-S", r"C:\Windows\System32\OpenSSH\ssh.exe"]);
         assert_eq!(p[3..5], ["-s", "-q"]);
     }
 
@@ -3808,10 +3477,7 @@ mod tests {
         // the port is -P, the user belongs to the remote spec, the host too
         let i = a.iter().position(|w| w == "-P").unwrap();
         assert_eq!(a[i + 1], "2200");
-        assert!(
-            !a.iter()
-                .any(|w| w == "-l" || w == "-p" || w == "web1" || w == "--")
-        );
+        assert!(!a.iter().any(|w| w == "-l" || w == "-p" || w == "web1" || w == "--"));
         // the argv: prefix, `--`, then the two paths
         let plan = SshPlan {
             prefix: a,
@@ -3902,14 +3568,10 @@ mod tests {
 
     #[test]
     fn a_pty_run_disables_the_ssh_escape_character() {
-        let mut p: Vec<String> = ["ssh", "-tt", "-o", "BatchMode=no", "host"]
-            .map(String::from)
-            .to_vec();
+        let mut p: Vec<String> =
+            ["ssh", "-tt", "-o", "BatchMode=no", "host"].map(String::from).to_vec();
         disable_escape_char(&mut p);
-        assert_eq!(
-            p[..4],
-            ["ssh", "-tt", "-o", "EscapeChar=none"].map(String::from)
-        );
+        assert_eq!(p[..4], ["ssh", "-tt", "-o", "EscapeChar=none"].map(String::from));
     }
 
     // Unix only: on Windows ssh does not take `$SHELL`.
@@ -3918,18 +3580,10 @@ mod tests {
     fn a_sesa_built_proxy_command_runs_with_a_fixed_shell() {
         let w = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            route_shell_env(&w(&[
-                "ssh",
-                "-o",
-                "ProxyCommand='ssh' '-W' 'a:22' 'b'",
-                "web1"
-            ])),
+            route_shell_env(&w(&["ssh", "-o", "ProxyCommand='ssh' '-W' 'a:22' 'b'", "web1"])),
             Some(("SHELL", "/bin/sh"))
         );
-        assert_eq!(
-            route_shell_env(&w(&["ssh", "-o", "ProxyCommand=none", "web1"])),
-            None
-        );
+        assert_eq!(route_shell_env(&w(&["ssh", "-o", "ProxyCommand=none", "web1"])), None);
         assert_eq!(route_shell_env(&w(&["ssh", "web1"])), None);
     }
 
@@ -4066,11 +3720,7 @@ mod tests {
             Some("ssh")
         );
         assert_eq!(
-            refused_program(&ExecCommand::Argv(vec![
-                "sh".into(),
-                "-c".into(),
-                "scp a b:c".into()
-            ])),
+            refused_program(&ExecCommand::Argv(vec!["sh".into(), "-c".into(), "scp a b:c".into()])),
             Some("scp")
         );
         assert!(refusal_message("ssh").contains("ssh_exec"));
@@ -4080,10 +3730,7 @@ mod tests {
 
     #[test]
     fn hardening_pins_the_host_key_alias_and_disables_known_hosts_command() {
-        let t = SshTarget {
-            host: "web1".into(),
-            ..Default::default()
-        };
+        let t = SshTarget { host: "web1".into(), ..Default::default() };
         let kh = PathBuf::from("/run/kh-1");
         let mut a =
             build_prefix(&t, &Identity::LocalAgent, Some(&kh), &PasswordAuth::None).unwrap();
@@ -4098,12 +3745,7 @@ mod tests {
                 < a.iter().position(|w| w == "--")
         );
         // old OpenSSH has no KnownHostsCommand; no alias without the managed file
-        let mut b = vec![
-            "ssh".to_owned(),
-            "-T".to_owned(),
-            "--".to_owned(),
-            "h".to_owned(),
-        ];
+        let mut b = vec!["ssh".to_owned(), "-T".to_owned(), "--".to_owned(), "h".to_owned()];
         harden_prefix(&mut b, None, Some((8, 4)), false).unwrap();
         assert_eq!(b, ["ssh", "-T", "--", "h"]);
         // an alias that could be an option or a list is never passed
@@ -4215,9 +3857,7 @@ mod tests {
         }
         assert_eq!(
             refused_program(&ExecCommand::Argv(
-                ["sudo", "systemctl", "restart", "ssh"]
-                    .map(String::from)
-                    .to_vec()
+                ["sudo", "systemctl", "restart", "ssh"].map(String::from).to_vec()
             )),
             None
         );
@@ -4260,14 +3900,8 @@ mod tests {
     #[test]
     fn openssh_versions_are_parsed() {
         for (out, v) in [
-            (
-                "OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024",
-                (9, 6),
-            ),
-            (
-                "OpenSSH_8.4p1 Debian-5+deb11u3, OpenSSL 1.1.1w  11 Sep 2023",
-                (8, 4),
-            ),
+            ("OpenSSH_9.6p1 Ubuntu-3ubuntu13.5, OpenSSL 3.0.13 30 Jan 2024", (9, 6)),
+            ("OpenSSH_8.4p1 Debian-5+deb11u3, OpenSSL 1.1.1w  11 Sep 2023", (8, 4)),
             ("OpenSSH_7.9p1, OpenSSL 1.1.1d  10 Sep 2019", (7, 9)),
             ("OpenSSH_10.0p2 Debian-7, OpenSSL 3.5.1", (10, 0)),
             ("OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2", (9, 5)),
@@ -4317,11 +3951,7 @@ mod tests {
         let plain =
             build_prefix(&t("web1"), &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
         assert!(plain.iter().any(|w| w == "BatchMode=yes"));
-        assert!(
-            !plain
-                .iter()
-                .any(|w| w.starts_with("PreferredAuthentications"))
-        );
+        assert!(!plain.iter().any(|w| w.starts_with("PreferredAuthentications")));
     }
 
     #[test]
@@ -4339,12 +3969,8 @@ mod tests {
         assert!(payload.is_none());
         // Debug never shows the password
         assert!(!format!("{plan:?}").contains("dummy-pass"));
-        let (argv, _) = SshPlan {
-            prefix: vec!["ssh".into()],
-            ..Default::default()
-        }
-        .build(&[])
-        .unwrap();
+        let (argv, _) =
+            SshPlan { prefix: vec!["ssh".into()], ..Default::default() }.build(&[]).unwrap();
         assert_eq!(argv[0], "ssh");
     }
 
@@ -4355,15 +3981,9 @@ mod tests {
             std::path::Path::new("/run/user/1/sesa/a-1.sock"),
         );
         let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
-        assert_eq!(
-            get("SSH_ASKPASS"),
-            Some("/run/user/1/sesa-ssh-x/sesa-askpass")
-        );
+        assert_eq!(get("SSH_ASKPASS"), Some("/run/user/1/sesa-ssh-x/sesa-askpass"));
         assert_eq!(get("SSH_ASKPASS_REQUIRE"), Some("force"));
-        assert_eq!(
-            get("SESA_ASKPASS_SOCKET"),
-            Some("/run/user/1/sesa/a-1.sock")
-        );
+        assert_eq!(get("SESA_ASKPASS_SOCKET"), Some("/run/user/1/sesa/a-1.sock"));
         assert_eq!(env.len(), 3);
     }
 }

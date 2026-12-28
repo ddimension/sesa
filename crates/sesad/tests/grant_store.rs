@@ -60,9 +60,8 @@ async fn with_grant() -> (H, Client, Client, sesa_core::ids::GrantId) {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessGranted { grant_id, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await
+    let Response::AccessGranted { grant_id, .. } =
+        agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await
     else {
         panic!()
     };
@@ -74,44 +73,25 @@ async fn key_item_is_created_hidden_and_grants_are_signed() {
     let (h, _ap, mut agent, id) = with_grant().await;
     let b = backend(&h);
     let item = key_item(&b);
-    assert!(
-        b.custom_value(item, "grant_key")
-            .is_some_and(|v| v.len() > 40)
-    );
+    assert!(b.custom_value(item, "grant_key").is_some_and(|v| v.len() > 40));
     assert_eq!(
         b.item_folder(item),
-        b.folders_snapshot()
-            .iter()
-            .find(|f| f.name == "sesa")
-            .map(|f| f.id)
+        b.folders_snapshot().iter().find(|f| f.name == "sesa").map(|f| f.id)
     );
     assert!(b.item_org(item).is_none());
     // hidden from everything agents can reach
     let _ = &mut agent;
     let entry = h.daemon.accounts().get(&alice()).unwrap();
-    assert!(
-        !entry
-            .backend
-            .list_items()
-            .await
-            .unwrap()
-            .iter()
-            .any(|i| i.name == KEY_ITEM)
-    );
+    assert!(!entry.backend.list_items().await.unwrap().iter().any(|i| i.name == KEY_ITEM));
     assert!(matches!(
-        entry
-            .backend
-            .read_fields(item, &[FieldSelector::Custom("grant_key".into())])
-            .await,
+        entry.backend.read_fields(item, &[FieldSelector::Custom("grant_key".into())]).await,
         Err(sesa_backend::BackendError::NotFound)
     ));
     // the row carries a MAC and the key id
     let (mac, kid): (String, String) = db(&h)
-        .query_row(
-            "SELECT mac, key_id FROM grants WHERE id = ?1",
-            [id.to_string()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
+        .query_row("SELECT mac, key_id FROM grants WHERE id = ?1", [id.to_string()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
     assert_eq!(mac.len(), 64);
     assert_eq!(kid.len(), 16);
@@ -128,16 +108,10 @@ async fn tampered_rows_are_not_served_and_audited_once() {
             "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
         ),
         ("status column", "UPDATE grants SET status = 'revoked'"),
-        (
-            "key id swap",
-            "UPDATE grants SET key_id = '0000000000000000'",
-        ),
+        ("key id swap", "UPDATE grants SET key_id = '0000000000000000'"),
         ("unsigned", "UPDATE grants SET mac = NULL, key_id = NULL"),
         ("agent column", "UPDATE grants SET agent_id = 'other'"),
-        (
-            "mac flip",
-            "UPDATE grants SET mac = replace(mac, substr(mac,1,1), 'x')",
-        ),
+        ("mac flip", "UPDATE grants SET mac = replace(mac, substr(mac,1,1), 'x')"),
     ] {
         let (h, mut ap, mut agent, _id) = with_grant().await;
         assert!(served(&agent.access(LOGIN, MAP, false).await), "{name}");
@@ -145,23 +119,13 @@ async fn tampered_rows_are_not_served_and_audited_once() {
         assert_eq!(n, 1, "{name}");
         // not served: a new approval is needed
         assert!(
-            matches!(
-                agent.access(LOGIN, MAP, false).await,
-                Response::AccessPending { .. }
-            ),
+            matches!(agent.access(LOGIN, MAP, false).await, Response::AccessPending { .. }),
             "{name}"
         );
-        assert_eq!(
-            h.daemon.store().invalid_grants().unwrap().len(),
-            1,
-            "{name}"
-        );
+        assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1, "{name}");
         h.daemon.sweep_now().await;
         h.daemon.sweep_now().await;
-        let n = kinds(&h)
-            .iter()
-            .filter(|k| **k == AuditKind::GrantSignatureInvalid)
-            .count();
+        let n = kinds(&h).iter().filter(|k| **k == AuditKind::GrantSignatureInvalid).count();
         assert_eq!(n, 1, "{name}: audited exactly once");
         // the status report shows the problem
         let report = report(&mut ap).await;
@@ -178,9 +142,7 @@ async fn grants_of_one_account_do_not_verify_with_the_key_of_another() {
     let h = H::start(&cfg, MockFactory::new().unlocked()).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
     let ka = h.factory.backend(&alice()).unwrap();
     let kb = h.factory.backend(&AccountId::from("bob")).unwrap();
     assert_ne!(
@@ -188,9 +150,7 @@ async fn grants_of_one_account_do_not_verify_with_the_key_of_another() {
         kb.custom_value(key_item(&kb), "grant_key")
     );
     // move the row to bob's account: bob's key does not verify it
-    db(&h)
-        .execute("UPDATE grants SET account = 'bob'", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET account = 'bob'", []).unwrap();
     let inv = h.daemon.store().invalid_grants().unwrap();
     assert_eq!(inv.len(), 1);
     assert_eq!(inv[0].account, "bob");
@@ -264,13 +224,9 @@ fn make_legacy(h: &H, grants: &[(sesa_core::ids::GrantId, &str)], foreign: Uuid,
     let (n, v) = mirror_field(sesa_core::ids::GrantId::from_uuid(foreign), "active");
     futures(b.upsert_text_field(MockFactory::LOGIN_ID, &n, &v)).unwrap();
     let c = db(h);
-    c.execute("UPDATE grants SET mac = NULL, key_id = NULL", [])
+    c.execute("UPDATE grants SET mac = NULL, key_id = NULL", []).unwrap();
+    c.execute("DELETE FROM meta WHERE key LIKE 'grant_store_v2%' OR key = 'fresh_install'", [])
         .unwrap();
-    c.execute(
-        "DELETE FROM meta WHERE key LIKE 'grant_store_v2%' OR key = 'fresh_install'",
-        [],
-    )
-    .unwrap();
     if key_exists {
         futures(b.update_item(
             key_item(&b),
@@ -310,14 +266,8 @@ fn field_names(h: &H) -> Vec<String> {
 async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempotent() {
     let (h, mut ap, mut agent, g1) = with_grant().await;
     // a second, narrower grant to be revoked in the vault
-    let Response::AccessGranted { grant_id: g2, .. } = agent
-        .access_approved(
-            &mut ap,
-            LOGIN,
-            "API=field:api_key",
-            GrantDuration::For(3600),
-        )
-        .await
+    let Response::AccessGranted { grant_id: g2, .. } =
+        agent.access_approved(&mut ap, LOGIN, "API=field:api_key", GrantDuration::For(3600)).await
     else {
         panic!()
     };
@@ -327,14 +277,8 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
     h.daemon.wait_for_grant_cleanup().await;
 
     let store = h.daemon.store();
-    assert_eq!(
-        store.grant(g1).unwrap().unwrap().status,
-        GrantStatus::Active
-    );
-    assert_eq!(
-        store.grant(g2).unwrap().unwrap().status,
-        GrantStatus::Revoked
-    );
+    assert_eq!(store.grant(g1).unwrap().unwrap().status, GrantStatus::Active);
+    assert_eq!(store.grant(g2).unwrap().unwrap().status, GrantStatus::Revoked);
     assert!(store.invalid_grants().unwrap().is_empty());
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     // own fields gone, the field of another machine untouched
@@ -345,29 +289,19 @@ async fn upgrade_signs_applies_revocations_removes_only_own_fields_and_is_idempo
     let backup = std::fs::read_dir(h.daemon.state_dir())
         .unwrap()
         .filter_map(|e| e.ok())
-        .find(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("grants-backup-")
-        })
+        .find(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
         .expect("backup file");
     // Unix only: file modes and socket files.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            backup.metadata().unwrap().permissions().mode() & 0o777,
-            0o600
-        );
+        assert_eq!(backup.metadata().unwrap().permissions().mode() & 0o777, 0o600);
     }
     let text = std::fs::read_to_string(backup.path()).unwrap();
     assert!(text.contains(&g1.to_string()));
     assert!(!text.contains(sesad::accounts::secrets::PASSWORD));
     assert!(kinds(&h).contains(&AuditKind::GrantStoreMigrated));
-    assert_eq!(
-        store.meta_get("grant_store_v2:alice").unwrap().as_deref(),
-        Some("done")
-    );
+    assert_eq!(store.meta_get("grant_store_v2:alice").unwrap().as_deref(), Some("done"));
 
     // second unlock: no migration traffic at all
     let b = backend(&h);
@@ -402,31 +336,20 @@ async fn fresh_install_never_migrates_and_leaves_foreign_fields_alone() {
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
     assert!(
-        !b.calls().iter().any(|c| matches!(
-            c,
-            Call::AgentFields(_) | Call::Remove(..) | Call::Upsert(..)
-        )),
+        !b.calls()
+            .iter()
+            .any(|c| matches!(c, Call::AgentFields(_) | Call::Remove(..) | Call::Upsert(..))),
         "{:?}",
         b.calls()
     );
     assert_eq!(field_names(&h).len(), 1);
-    assert_eq!(
-        h.daemon
-            .store()
-            .meta_get("grant_store_v2:alice")
-            .unwrap()
-            .as_deref(),
-        Some("done")
-    );
+    assert_eq!(h.daemon.store().meta_get("grant_store_v2:alice").unwrap().as_deref(), Some("done"));
     assert!(!kinds(&h).contains(&AuditKind::GrantStoreMigrated));
     assert!(
         !std::fs::read_dir(h.daemon.state_dir())
             .unwrap()
             .filter_map(|e| e.ok())
-            .any(|e| e
-                .file_name()
-                .to_string_lossy()
-                .starts_with("grants-backup-"))
+            .any(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
     );
 }
 
@@ -438,10 +361,7 @@ async fn an_unlock_runs_the_migration_step_even_if_the_sweeper_loaded_the_keys_f
     h.daemon.store().meta_set(flag, "").unwrap();
     h.daemon.drop_grant_keys("alice");
     h.daemon.sweep_now().await;
-    assert!(
-        h.daemon.store().has_keys("alice"),
-        "the sweeper loads the keys"
-    );
+    assert!(h.daemon.store().has_keys("alice"), "the sweeper loads the keys");
     assert_eq!(
         h.daemon.store().meta_get(flag).unwrap().as_deref(),
         Some(""),
@@ -463,18 +383,14 @@ async fn a_finished_cleanup_without_outstanding_marker_sets_the_flag() {
     // crash between "cleanup finished" and the marker write: nothing outstanding, no flag
     let st = h.daemon.store();
     st.meta_set(flag, "").unwrap();
-    st.meta_set("grant_store_v2_cleanup_wanted:alice", "0")
-        .unwrap();
-    st.meta_set("grant_store_v2_marker_pending:alice", "")
-        .unwrap();
+    st.meta_set("grant_store_v2_cleanup_wanted:alice", "0").unwrap();
+    st.meta_set("grant_store_v2_marker_pending:alice", "").unwrap();
     let b = backend(&h);
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
     assert_eq!(st.meta_get(flag).unwrap().as_deref(), Some("done"));
     assert!(
-        !b.calls()
-            .iter()
-            .any(|c| matches!(c, Call::AgentFields(_) | Call::Remove(..))),
+        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_) | Call::Remove(..))),
         "no scan: {:?}",
         b.calls()
     );
@@ -501,38 +417,20 @@ async fn interrupted_migration_resumes_without_rescanning_cleaned_items() {
     h.daemon.store().sign_unsigned("alice", None).unwrap();
     h.daemon
         .store()
-        .meta_set(
-            "grant_store_v2_cleaned:alice",
-            &format!("[\"{}\"]", MockFactory::LOGIN_ID),
-        )
+        .meta_set("grant_store_v2_cleaned:alice", &format!("[\"{}\"]", MockFactory::LOGIN_ID))
         .unwrap();
     // keys are loaded (rows signed above need them): reopen drops and reloads
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(
-        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
-        "{:?}",
-        b.calls()
-    );
-    assert_eq!(
-        h.daemon
-            .store()
-            .meta_get("grant_store_v2:alice")
-            .unwrap()
-            .as_deref(),
-        Some("done")
-    );
+    assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))), "{:?}", b.calls());
+    assert_eq!(h.daemon.store().meta_get("grant_store_v2:alice").unwrap().as_deref(), Some("done"));
 }
 
 // ---- rotation ----
 
 fn slot(k: &SigningKey) -> String {
-    format!(
-        "{}:{}",
-        k.id,
-        base64::engine::general_purpose::STANDARD.encode(k.bytes())
-    )
+    format!("{}:{}", k.id, base64::engine::general_purpose::STANDARD.encode(k.bytes()))
 }
 
 fn key_ids(h: &H) -> Vec<String> {
@@ -547,41 +445,23 @@ async fn rekey_resigns_everything_and_keeps_the_previous_key() {
     let b = backend(&h);
     let item = key_item(&b);
     let old = b.custom_value(item, "grant_key").unwrap();
-    let r = ap
-        .call(Request::GrantsRekey {
-            account: Some(alice()),
-            drop_previous: false,
-        })
-        .await;
-    let Response::GrantsRekeyed { result } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::GrantsRekey { account: Some(alice()), drop_previous: false }).await;
+    let Response::GrantsRekeyed { result } = r else { panic!("{r:?}") };
     assert_eq!(result.accounts.len(), 1);
     assert_eq!(result.accounts[0].resigned, 1);
     let new = b.custom_value(item, "grant_key").unwrap();
     assert_ne!(old, new);
     assert_eq!(b.custom_value(item, "grant_prev_key").unwrap(), old);
-    assert_eq!(
-        b.custom_value(item, "grant_next_key").unwrap_or_default(),
-        ""
-    );
+    assert_eq!(b.custom_value(item, "grant_next_key").unwrap_or_default(), "");
     assert_eq!(key_ids(&h), vec![new.split(':').next().unwrap().to_owned()]);
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     assert!(kinds(&h).contains(&AuditKind::GrantKeyRotated));
     // the audit log never holds key material
     assert!(!format!("{:?}", h.daemon.audit_tail(500)).contains(&new[17..]));
     // dropping the previous key
-    let r = ap
-        .call(Request::GrantsRekey {
-            account: Some(alice()),
-            drop_previous: true,
-        })
-        .await;
+    let r = ap.call(Request::GrantsRekey { account: Some(alice()), drop_previous: true }).await;
     assert!(matches!(r, Response::GrantsRekeyed { .. }));
-    assert_eq!(
-        b.custom_value(item, "grant_prev_key").unwrap_or_default(),
-        ""
-    );
+    assert_eq!(b.custom_value(item, "grant_prev_key").unwrap_or_default(), "");
     assert!(served(&agent.access(LOGIN, MAP, false).await));
 }
 
@@ -615,25 +495,11 @@ async fn interrupted_rotation_is_finished_at_every_step() {
             .unwrap();
         }
         h.daemon.reopen_grant_keys("alice").await;
-        assert_eq!(
-            b.custom_value(item, "grant_key").unwrap(),
-            slot(&new),
-            "step {step}"
-        );
-        assert_eq!(
-            b.custom_value(item, "grant_prev_key").unwrap(),
-            old,
-            "step {step}"
-        );
-        assert_eq!(
-            b.custom_value(item, "grant_next_key").unwrap_or_default(),
-            ""
-        );
+        assert_eq!(b.custom_value(item, "grant_key").unwrap(), slot(&new), "step {step}");
+        assert_eq!(b.custom_value(item, "grant_prev_key").unwrap(), old, "step {step}");
+        assert_eq!(b.custom_value(item, "grant_next_key").unwrap_or_default(), "");
         assert_eq!(key_ids(&h), vec![new.id.clone()], "step {step}");
-        assert!(
-            served(&agent.access(LOGIN, MAP, false).await),
-            "step {step}"
-        );
+        assert!(served(&agent.access(LOGIN, MAP, false).await), "step {step}");
     }
 }
 
@@ -641,20 +507,10 @@ async fn interrupted_rotation_is_finished_at_every_step() {
 async fn rotation_does_not_launder_a_tampered_row() {
     let (h, mut ap, mut agent, _id) = with_grant().await;
     db(&h)
-        .execute(
-            "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
-            [],
-        )
+        .execute("UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')", [])
         .unwrap();
-    let r = ap
-        .call(Request::GrantsRekey {
-            account: Some(alice()),
-            drop_previous: false,
-        })
-        .await;
-    let Response::GrantsRekeyed { result } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::GrantsRekey { account: Some(alice()), drop_previous: false }).await;
+    let Response::GrantsRekeyed { result } = r else { panic!("{r:?}") };
     assert_eq!(result.accounts[0].skipped, 1);
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
@@ -666,9 +522,7 @@ async fn deprecated_mirror_config_still_loads_and_nothing_is_written_to_the_vaul
     let h = H::start(&cfg, MockFactory::new().unlocked()).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
     assert!(h.daemon.config().deprecation_warnings().len() == 1);
     assert!(field_names(&h).is_empty(), "the vault item is not written");
     assert_eq!(backend(&h).status().await, BackendStatus::Unlocked);
@@ -680,11 +534,7 @@ fn count_backups(h: &H) -> usize {
     std::fs::read_dir(h.daemon.state_dir())
         .unwrap()
         .filter_map(|e| e.ok())
-        .filter(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("grants-backup-")
-        })
+        .filter(|e| e.file_name().to_string_lossy().starts_with("grants-backup-"))
         .count()
 }
 
@@ -700,20 +550,14 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     // no mirror scan, nothing removed from the vault yet
-    assert!(
-        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
-        "{:?}",
-        b.calls()
-    );
+    assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))), "{:?}", b.calls());
     assert_eq!(field_names(&h).len(), 2);
     let r = report(&mut ap).await;
     assert_eq!(r.accounts[0].grant_store.unsigned, 1);
 
     // Local writes cannot re-trigger the trust on upgrade: change flags, insert more unsigned
     // rows, reopen: still not signed.
-    db(&h)
-        .execute("DELETE FROM meta WHERE key LIKE 'grant_store_v2%'", [])
-        .unwrap();
+    db(&h).execute("DELETE FROM meta WHERE key LIKE 'grant_store_v2%'", []).unwrap();
     db(&h)
         .execute(
             "INSERT INTO grants (id, agent_id, account, item_id, status, data, mac, key_id)
@@ -725,20 +569,11 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
     h.daemon.wait_for_grant_cleanup().await;
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 2);
-    db(&h)
-        .execute("DELETE FROM grants WHERE id = 'planted'", [])
-        .unwrap();
+    db(&h).execute("DELETE FROM grants WHERE id = 'planted'", []).unwrap();
 
     // The approver lists, then adopts; an agent cannot.
-    let r = ap
-        .call(Request::GrantsAdopt {
-            account: Some(alice()),
-            rows: None,
-        })
-        .await;
-    let Response::GrantsAdopted { report: list } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::GrantsAdopt { account: Some(alice()), rows: None }).await;
+    let Response::GrantsAdopted { report: list } = r else { panic!("{r:?}") };
     assert_eq!(list.rows.len(), 1);
     assert_eq!(list.adopted, 0);
     assert_eq!(list.rows[0].id, g1);
@@ -756,62 +591,30 @@ async fn second_machine_upgrade_needs_an_explicit_adoption() {
             [],
         )
         .unwrap();
-    let Response::GrantsAdopted { report: relist } = ap
-        .call(Request::GrantsAdopt {
-            account: Some(alice()),
-            rows: None,
-        })
-        .await
+    let Response::GrantsAdopted { report: relist } =
+        ap.call(Request::GrantsAdopt { account: Some(alice()), rows: None }).await
     else {
         panic!()
     };
-    assert_eq!(
-        relist.rows[0].item, "demo-login",
-        "name resolved from the vault"
-    );
-    assert_ne!(
-        relist.rows[0].digest, list.rows[0].digest,
-        "content changed"
-    );
+    assert_eq!(relist.rows[0].item, "demo-login", "name resolved from the vault");
+    assert_ne!(relist.rows[0].digest, list.rows[0].digest, "content changed");
     let sel = |l: &GrantsAdoptReport| {
-        Some(vec![AdoptSelection {
-            id: l.rows[0].id,
-            digest: l.rows[0].digest.clone(),
-        }])
+        Some(vec![AdoptSelection { id: l.rows[0].id, digest: l.rows[0].digest.clone() }])
     };
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     assert!(matches!(
-        agent
-            .call(Request::GrantsAdopt {
-                account: None,
-                rows: sel(&relist)
-            })
-            .await,
+        agent.call(Request::GrantsAdopt { account: None, rows: sel(&relist) }).await,
         Response::Error { .. }
     ));
     // a row that changed after the listing is refused (digest of the old listing)
-    let r = ap
-        .call(Request::GrantsAdopt {
-            account: Some(alice()),
-            rows: sel(&list),
-        })
-        .await;
-    let Response::GrantsAdopted { report: refused } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::GrantsAdopt { account: Some(alice()), rows: sel(&list) }).await;
+    let Response::GrantsAdopted { report: refused } = r else { panic!("{r:?}") };
     assert_eq!(refused.adopted, 0);
     assert_eq!(refused.changed, vec![g1]);
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     // the digest of the current listing signs it
-    let r = ap
-        .call(Request::GrantsAdopt {
-            account: Some(alice()),
-            rows: sel(&relist),
-        })
-        .await;
-    let Response::GrantsAdopted { report: done } = r else {
-        panic!("{r:?}")
-    };
+    let r = ap.call(Request::GrantsAdopt { account: Some(alice()), rows: sel(&relist) }).await;
+    let Response::GrantsAdopted { report: done } = r else { panic!("{r:?}") };
     assert_eq!(done.adopted, 1);
     assert!(done.changed.is_empty());
     assert!(served(&agent.access(LOGIN, MAP, false).await));
@@ -851,10 +654,7 @@ async fn reserved_names_cannot_be_created_and_a_planted_key_item_is_not_trusted(
         assert!(matches!(r, Response::Error { .. }), "{name}: {r:?}");
     }
     assert_eq!(
-        b.item_ids()
-            .into_iter()
-            .filter(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM))
-            .count(),
+        b.item_ids().into_iter().filter(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM)).count(),
         1
     );
     // a planted second item (younger, in the folder) is ignored and reported
@@ -879,10 +679,7 @@ async fn reserved_names_cannot_be_created_and_a_planted_key_item_is_not_trusted(
     assert_eq!(r.accounts[0].grant_store.unexpected_key_items, 1);
     // a row signed with the planted key does not verify
     let grant = h.daemon.store().all_grants().unwrap().remove(0);
-    let ring = sesad::grantsig::AccountKeys {
-        current: Some(evil),
-        others: vec![],
-    };
+    let ring = sesad::grantsig::AccountKeys { current: Some(evil), others: vec![] };
     h.daemon.store().set_keys("alice", ring);
     assert!(h.daemon.store().put_grant(&grant).is_ok());
     h.daemon.reopen_grant_keys("alice").await;
@@ -910,11 +707,9 @@ async fn agent_authorization_material_is_bound_to_its_grants() {
         "UPDATE agents SET data = json_set(data, '$.agent_type', 'other')",
     ] {
         let before: (String, String) = db(&h)
-            .query_row(
-                "SELECT token_hash, data FROM agents WHERE id = ?1",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
+            .query_row("SELECT token_hash, data FROM agents WHERE id = ?1", [&id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .unwrap();
         sql(tamper);
         assert_eq!(ok(&h), 0, "{tamper}");
@@ -934,10 +729,7 @@ async fn agent_authorization_material_is_bound_to_its_grants() {
     assert_eq!(ok(&h), 1);
     // a lease renewal through the daemon keeps the grants valid
     h.clock.advance_secs(60);
-    assert!(matches!(
-        agent.call(Request::Renew).await,
-        Response::Renewed { .. }
-    ));
+    assert!(matches!(agent.call(Request::Renew).await, Response::Renewed { .. }));
     assert_eq!(ok(&h), 1);
     // an approver edit through the daemon re-signs the agent's grants
     let mut a = h.daemon.store().agents().unwrap().remove(0);
@@ -948,20 +740,9 @@ async fn agent_authorization_material_is_bound_to_its_grants() {
 
 fn row_dump(h: &H) -> (String, String, String, String, i64, String) {
     db(h)
-        .query_row(
-            "SELECT status, data, mac, key_id, mac_ver, sig_account FROM grants",
-            [],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
-            },
-        )
+        .query_row("SELECT status, data, mac, key_id, mac_ver, sig_account FROM grants", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+        })
         .unwrap()
 }
 
@@ -982,10 +763,7 @@ async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
     assert_eq!(early.4, 2);
     assert_eq!(early.5, "alice");
     assert!(served(&agent.access(LOGIN, MAP, false).await));
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: id }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: id }).await, Response::Ok);
     let revoked = row_dump(&h);
     // (a) in memory: the early row does not come back
     restore_row(&h, &early);
@@ -999,9 +777,7 @@ async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
     restore_row(&h, &revoked);
     h.daemon.sweep_now().await;
     let b = backend(&h);
-    let list = b
-        .custom_value(key_item(&b), "grant_revoked_1")
-        .unwrap_or_default();
+    let list = b.custom_value(key_item(&b), "grant_revoked_1").unwrap_or_default();
     assert!(b.custom_value(key_item(&b), "grant_revoked_2").is_none());
     let entries: Vec<&str> = list.split(',').filter(|e| !e.is_empty()).collect();
     assert_eq!(entries.len(), 1, "{list}");
@@ -1017,10 +793,7 @@ async fn replayed_rows_are_rejected_while_running_and_after_a_restart() {
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     // the revoked row itself still shows (status revoked) once it is back
     restore_row(&h, &revoked);
-    assert_eq!(
-        h.daemon.store().grant(id).unwrap().unwrap().status,
-        GrantStatus::Revoked
-    );
+    assert_eq!(h.daemon.store().grant(id).unwrap().unwrap().status, GrantStatus::Revoked);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1049,9 +822,8 @@ async fn a_shortened_grant_stays_protected_past_its_new_expiry() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessGranted { grant_id: id, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::Unlimited)
-        .await
+    let Response::AccessGranted { grant_id: id, .. } =
+        agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::Unlimited).await
     else {
         panic!()
     };
@@ -1059,10 +831,7 @@ async fn a_shortened_grant_stays_protected_past_its_new_expiry() {
     let r = ap
         .call(Request::UpdateGrant {
             grant_id: id,
-            changes: GrantChanges {
-                expires: Some(GrantDuration::For(3600)),
-                ..Default::default()
-            },
+            changes: GrantChanges { expires: Some(GrantDuration::For(3600)), ..Default::default() },
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
@@ -1082,25 +851,14 @@ async fn a_shortened_grant_stays_protected_past_its_new_expiry() {
 #[tokio::test(flavor = "multi_thread")]
 async fn undoing_a_narrowing_does_not_blacklist_the_grant() {
     let (h, mut ap, mut agent, id) = with_grant().await;
-    let update = |c: GrantChanges| Request::UpdateGrant {
-        grant_id: id,
-        changes: c,
-    };
+    let update = |c: GrantChanges| Request::UpdateGrant { grant_id: id, changes: c };
     // confirm_each_use on, then off again (widening back), through restarts
-    let r = ap
-        .call(update(GrantChanges {
-            confirm_each_use: Some(true),
-            ..Default::default()
-        }))
-        .await;
+    let r =
+        ap.call(update(GrantChanges { confirm_each_use: Some(true), ..Default::default() })).await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
     h.daemon.sweep_now().await;
-    let r = ap
-        .call(update(GrantChanges {
-            confirm_each_use: Some(false),
-            ..Default::default()
-        }))
-        .await;
+    let r =
+        ap.call(update(GrantChanges { confirm_each_use: Some(false), ..Default::default() })).await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
     h.daemon.sweep_now().await;
     h.daemon.store().forget_replay_state();
@@ -1127,10 +885,7 @@ async fn revocation_list_writes_are_immediate_and_back_off_after_failures() {
         |c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")),
     ));
     b.clear_calls();
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: id }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: id }).await, Response::Ok);
     // the background task tries at once ...
     for _ in 0..100 {
         if writes(&b) > 0 {
@@ -1145,12 +900,8 @@ async fn revocation_list_writes_are_immediate_and_back_off_after_failures() {
     }
     assert_eq!(writes(&b), 1);
     // the entry is effective locally meanwhile (pending list)
-    let pending = h
-        .daemon
-        .store()
-        .meta_get("grant_revoked_pending:alice")
-        .unwrap()
-        .unwrap_or_default();
+    let pending =
+        h.daemon.store().meta_get("grant_revoked_pending:alice").unwrap().unwrap_or_default();
     assert!(pending.starts_with(&id.to_string()), "{pending}");
     // an unlock tries again (and succeeds once the vault accepts the write)
     b.fail_while(None);
@@ -1171,9 +922,7 @@ async fn revocation_list_writes_are_immediate_and_back_off_after_failures() {
 async fn a_deleted_grant_row_does_not_come_back() {
     let (h, _ap, _agent, id) = with_grant().await;
     let row = row_dump(&h);
-    let item_id: String = db(&h)
-        .query_row("SELECT item_id FROM grants", [], |r| r.get(0))
-        .unwrap();
+    let item_id: String = db(&h).query_row("SELECT item_id FROM grants", [], |r| r.get(0)).unwrap();
     h.daemon.store().delete_grant(id).unwrap();
     // re-insert with the original columns
     let agent_id: String = serde_json::from_str::<serde_json::Value>(&row.1).unwrap()["agent_id"]
@@ -1224,11 +973,7 @@ async fn cleanup_failure_keeps_serving_and_is_bounded() {
         h.daemon.sweep_now().await;
     }
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(
-        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
-        "{:?}",
-        b.calls()
-    );
+    assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))), "{:?}", b.calls());
     // attempts 2 and 3 happen at unlocks; then it is over, whatever the outcome
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
@@ -1244,13 +989,7 @@ async fn cleanup_failure_keeps_serving_and_is_bounded() {
         .filter(|e| e.kind == AuditKind::GrantStoreMigrated)
         .collect::<Vec<_>>();
     assert_eq!(migrated.len(), 1);
-    assert!(
-        migrated[0]
-            .detail
-            .as_deref()
-            .unwrap_or("")
-            .contains("leftover_own_fields=1")
-    );
+    assert!(migrated[0].detail.as_deref().unwrap_or("").contains("leftover_own_fields=1"));
     // afterwards nothing touches the mirror fields again
     b.clear_calls();
     h.daemon.reopen_grant_keys("alice").await;
@@ -1273,59 +1012,37 @@ async fn invalid_rows_can_be_purged_and_revoked_by_id() {
     tamper(&h);
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
     let r = ap.call(Request::GrantsPurgeInvalid { account: None }).await;
-    let Response::GrantsPurged { purged } = r else {
-        panic!("{r:?}")
-    };
+    let Response::GrantsPurged { purged } = r else { panic!("{r:?}") };
     assert_eq!(purged.len(), 1);
     assert_eq!(purged[0].id, id.to_string());
-    let n: i64 = db(&h)
-        .query_row("SELECT COUNT(*) FROM grants", [], |r| r.get(0))
-        .unwrap();
+    let n: i64 = db(&h).query_row("SELECT COUNT(*) FROM grants", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 0);
     // `sesa revoke <id>` of an unverifiable row deletes it and says so
-    let Response::AccessGranted { grant_id: g2, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await
+    let Response::AccessGranted { grant_id: g2, .. } =
+        agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await
     else {
         panic!()
     };
     tamper(&h);
     let r = ap.call(Request::Revoke { grant_id: g2 }).await;
-    let Response::GrantsPurged { purged } = r else {
-        panic!("{r:?}")
-    };
+    let Response::GrantsPurged { purged } = r else { panic!("{r:?}") };
     assert_eq!(purged[0].id, g2.to_string());
-    assert!(matches!(
-        ap.call(Request::Revoke { grant_id: g2 }).await,
-        Response::Error { .. }
-    ));
+    assert!(matches!(ap.call(Request::Revoke { grant_id: g2 }).await, Response::Error { .. }));
     // a locked account's grant: a clear error instead of "no such grant"
-    let Response::AccessGranted { grant_id: g3, .. } = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await
+    let Response::AccessGranted { grant_id: g3, .. } =
+        agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await
     else {
         panic!()
     };
     assert_eq!(ap.call(Request::Lock { account: None }).await, Response::Ok);
     let r = ap.call(Request::Revoke { grant_id: g3 }).await;
-    assert!(
-        matches!(
-            &r,
-            Response::Error {
-                code: ErrorCode::Locked,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(&r, Response::Error { code: ErrorCode::Locked, .. }), "{r:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn rows_of_a_removed_signer_account_are_reported_and_purgeable() {
     let (h, mut ap, _agent, _id) = with_grant().await;
-    db(&h)
-        .execute("UPDATE grants SET sig_account = 'gone'", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET sig_account = 'gone'", []).unwrap();
     let inv = h.daemon.store().invalid_grants().unwrap();
     assert_eq!(inv[0].reason, sesad::grantsig::Invalid::SignerRemoved);
     let r = report(&mut ap).await;
@@ -1340,14 +1057,8 @@ async fn deleting_the_item_in_the_vault_revokes_its_grants() {
     assert!(served(&agent.access(LOGIN, MAP, false).await));
     backend(&h).external_delete(MockFactory::LOGIN_ID);
     let store = h.daemon.store();
-    eventually(|| {
-        store
-            .grant(id)
-            .ok()
-            .flatten()
-            .is_some_and(|g| g.status == GrantStatus::Revoked)
-    })
-    .await;
+    eventually(|| store.grant(id).ok().flatten().is_some_and(|g| g.status == GrantStatus::Revoked))
+        .await;
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
 }
 
@@ -1355,9 +1066,7 @@ async fn deleting_the_item_in_the_vault_revokes_its_grants() {
 async fn rows_of_an_older_mac_format_are_invalid() {
     let (h, _ap, mut agent, _id) = with_grant().await;
     assert!(served(&agent.access(LOGIN, MAP, false).await));
-    db(&h)
-        .execute("UPDATE grants SET mac_ver = NULL", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET mac_ver = NULL", []).unwrap();
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
     assert!(!served(&agent.access(LOGIN, MAP, false).await));
     db(&h).execute("UPDATE grants SET mac_ver = 1", []).unwrap();
@@ -1370,15 +1079,10 @@ async fn a_fresh_install_never_signs_rows_it_finds_when_it_creates_the_key_item(
     let (h, _ap, _agent, _id) = with_grant().await;
     let b = backend(&h);
     // a row written from outside before the key item exists
-    db(&h)
-        .execute("UPDATE grants SET mac = NULL, key_id = NULL", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET mac = NULL, key_id = NULL", []).unwrap();
     b.external_delete(key_item(&b));
     h.daemon.reopen_grant_keys("alice").await;
-    assert!(
-        h.daemon.store().has_keys("alice"),
-        "a new key item was created"
-    );
+    assert!(h.daemon.store().has_keys("alice"), "a new key item was created");
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
@@ -1390,16 +1094,10 @@ async fn a_fresh_install_never_signs_rows_it_finds_when_it_creates_the_key_item(
 async fn following_a_rotation_ignores_rows_that_do_not_verify() {
     let (h, _ap, _agent, _id) = with_grant().await;
     let rotated = |h: &H| {
-        h.daemon
-            .audit_tail(500)
-            .iter()
-            .filter(|e| e.kind == AuditKind::GrantKeyRotated)
-            .count()
+        h.daemon.audit_tail(500).iter().filter(|e| e.kind == AuditKind::GrantKeyRotated).count()
     };
     let before = rotated(&h);
-    db(&h)
-        .execute("UPDATE grants SET key_id = '0000000000000000'", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET key_id = '0000000000000000'", []).unwrap();
     h.daemon.reopen_grant_keys("alice").await;
     assert_eq!(rotated(&h), before, "no re-signing, no audit entry");
     assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
@@ -1409,10 +1107,7 @@ async fn following_a_rotation_ignores_rows_that_do_not_verify() {
 async fn an_older_single_revocation_field_is_read_and_replaced_by_chunks() {
     let (h, mut ap, mut agent, id) = with_grant().await;
     let early = row_dump(&h);
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: id }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: id }).await, Response::Ok);
     h.daemon.sweep_now().await;
     let b = backend(&h);
     let item = key_item(&b);
@@ -1422,19 +1117,11 @@ async fn an_older_single_revocation_field_is_read_and_replaced_by_chunks() {
         item,
         vec![
             ("grant_revoked_1".into(), None),
-            (
-                "grant_revoked".into(),
-                Some(format!("{id}:1:{prune}").into()),
-            ),
+            ("grant_revoked".into(), Some(format!("{id}:1:{prune}").into())),
         ],
     ))
     .unwrap();
-    db(&h)
-        .execute(
-            "DELETE FROM meta WHERE key LIKE 'grant_revoked_pending%'",
-            [],
-        )
-        .unwrap();
+    db(&h).execute("DELETE FROM meta WHERE key LIKE 'grant_revoked_pending%'", []).unwrap();
     h.daemon.store().forget_replay_state();
     h.daemon.reopen_grant_keys("alice").await;
     restore_row(&h, &early);
@@ -1475,9 +1162,8 @@ async fn an_extension_that_only_changes_the_pattern_is_not_undone_by_the_old_row
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::AccessGranted { grant_id: id, .. } = agent
-        .access_approved(&mut ap, LOGIN, "DB_USER=username", GrantDuration::For(3600))
-        .await
+    let Response::AccessGranted { grant_id: id, .. } =
+        agent.access_approved(&mut ap, LOGIN, "DB_USER=username", GrantDuration::For(3600)).await
     else {
         panic!()
     };
@@ -1524,10 +1210,7 @@ async fn an_explicit_revoke_of_an_unverifiable_row_survives_a_restart() {
     let (h, mut ap, _agent, id) = with_grant().await;
     let good = row_dump(&h);
     db(&h)
-        .execute(
-            "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
-            [],
-        )
+        .execute("UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')", [])
         .unwrap();
     let r = ap.call(Request::Revoke { grant_id: id }).await;
     assert!(matches!(r, Response::GrantsPurged { .. }), "{r:?}");
@@ -1553,19 +1236,11 @@ async fn an_explicit_revoke_of_an_unverifiable_row_survives_a_restart() {
 async fn bulk_purge_of_invalid_rows_does_not_queue_revocations() {
     let (h, mut ap, _agent, _id) = with_grant().await;
     db(&h)
-        .execute(
-            "UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')",
-            [],
-        )
+        .execute("UPDATE grants SET data = replace(data, '\"once\":false', '\"once\":true')", [])
         .unwrap();
     let r = ap.call(Request::GrantsPurgeInvalid { account: None }).await;
     assert!(matches!(r, Response::GrantsPurged { .. }), "{r:?}");
-    assert_eq!(
-        report(&mut ap).await.accounts[0]
-            .grant_store
-            .pending_revocations,
-        0
-    );
+    assert_eq!(report(&mut ap).await.accounts[0].grant_store.pending_revocations, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1573,9 +1248,7 @@ async fn the_revocation_minimum_of_any_signer_list_counts() {
     let (h, _ap, _agent, id) = with_grant().await;
     assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
     // an entry queued under another signer account than the row's
-    h.daemon
-        .store()
-        .raise_revoked_min("other-signer", &id.to_string(), 99);
+    h.daemon.store().raise_revoked_min("other-signer", &id.to_string(), 99);
     assert!(h.daemon.store().active_grants().unwrap().is_empty());
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
@@ -1597,10 +1270,7 @@ async fn unflushed_revocations_are_counted_and_a_failed_flush_is_audited_per_att
         |c| matches!(c, Call::WriteSecrets(_, f) if f.iter().any(|n| n == "grant_revoked_1")),
     ));
     b.clear_calls();
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: id }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: id }).await, Response::Ok);
     for _ in 0..100 {
         if writes(&b) > 0 {
             break;
@@ -1610,31 +1280,13 @@ async fn unflushed_revocations_are_counted_and_a_failed_flush_is_audited_per_att
     for _ in 0..3 {
         h.daemon.sweep_now().await;
     }
-    assert_eq!(
-        report(&mut ap).await.accounts[0]
-            .grant_store
-            .pending_revocations,
-        1
-    );
-    let failed = |h: &H| {
-        kinds(h)
-            .iter()
-            .filter(|k| **k == AuditKind::GrantRevokedFlushFailed)
-            .count()
-    };
-    assert_eq!(
-        failed(&h),
-        1,
-        "one event per attempt, none while the backoff runs"
-    );
+    assert_eq!(report(&mut ap).await.accounts[0].grant_store.pending_revocations, 1);
+    let failed =
+        |h: &H| kinds(h).iter().filter(|k| **k == AuditKind::GrantRevokedFlushFailed).count();
+    assert_eq!(failed(&h), 1, "one event per attempt, none while the backoff runs");
     b.fail_while(None);
     h.daemon.reopen_grant_keys("alice").await;
-    assert_eq!(
-        report(&mut ap).await.accounts[0]
-            .grant_store
-            .pending_revocations,
-        0
-    );
+    assert_eq!(report(&mut ap).await.accounts[0].grant_store.pending_revocations, 0);
 }
 
 fn base36(mut n: u64) -> String {
@@ -1656,10 +1308,7 @@ async fn a_flush_keeps_entries_another_machine_wrote_in_between() {
     let entry = format!("{}:{}:{}", foreign.simple(), base36(3), base36(days));
     // another machine writes its entry after this daemon's last read and before its write
     b.before_next_merge(move |m| m.external_set_field(item, "grant_revoked_1", Some(&entry)));
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: id }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: id }).await, Response::Ok);
     h.daemon.sweep_now().await;
     let mut list = String::new();
     for _ in 0..100 {
@@ -1686,10 +1335,7 @@ async fn a_lost_key_item_does_not_sign_unsigned_rows_again() {
         .unwrap();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
-    assert!(
-        h.daemon.store().has_keys("alice"),
-        "a new key item was created"
-    );
+    assert!(h.daemon.store().has_keys("alice"), "a new key item was created");
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
     assert_eq!(
         h.daemon.store().invalid_grants().unwrap()[0].reason,
@@ -1702,9 +1348,7 @@ async fn rows_that_carry_a_key_id_are_not_signed_over_by_a_new_key_item() {
     let (h, _ap, _agent, g1) = with_grant().await;
     make_legacy(&h, &[(g1, "active")], Uuid::new_v4(), false);
     // no local flag, but the row proves that a key existed once
-    db(&h)
-        .execute("UPDATE grants SET key_id = '0000000000000000'", [])
-        .unwrap();
+    db(&h).execute("UPDATE grants SET key_id = '0000000000000000'", []).unwrap();
     h.daemon.reopen_grant_keys("alice").await;
     h.daemon.wait_for_grant_cleanup().await;
     assert!(h.daemon.store().all_grants().unwrap().is_empty());
@@ -1716,10 +1360,7 @@ async fn a_finished_cleanup_is_not_rerun_when_only_the_marker_is_missing() {
     let (h, _ap, mut agent, _id) = with_grant().await;
     let b = backend(&h);
     db(&h)
-        .execute(
-            "DELETE FROM meta WHERE key = 'grant_store_v2:alice' OR key = 'fresh_install'",
-            [],
-        )
+        .execute("DELETE FROM meta WHERE key = 'grant_store_v2:alice' OR key = 'fresh_install'", [])
         .unwrap();
     db(&h)
         .execute(
@@ -1732,18 +1373,8 @@ async fn a_finished_cleanup_is_not_rerun_when_only_the_marker_is_missing() {
         h.daemon.reopen_grant_keys("alice").await;
         h.daemon.wait_for_grant_cleanup().await;
     }
-    assert!(
-        !b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))),
-        "{:?}",
-        b.calls()
-    );
-    assert_eq!(
-        h.daemon
-            .store()
-            .meta_get("grant_store_v2_cleanup_tries:alice")
-            .unwrap(),
-        None
-    );
+    assert!(!b.calls().iter().any(|c| matches!(c, Call::AgentFields(_))), "{:?}", b.calls());
+    assert_eq!(h.daemon.store().meta_get("grant_store_v2_cleanup_tries:alice").unwrap(), None);
     assert!(served(&agent.access(LOGIN, MAP, false).await));
 }
 
@@ -1798,11 +1429,7 @@ async fn remember_exec(agent: &mut Client, ap: &mut Client) -> Response {
 
 fn exec_signer(h: &H) -> String {
     db(h)
-        .query_row(
-            "SELECT sig_account FROM grants WHERE account = 'exec'",
-            [],
-            |r| r.get(0),
-        )
+        .query_row("SELECT sig_account FROM grants WHERE account = 'exec'", [], |r| r.get(0))
         .unwrap()
 }
 
@@ -1821,9 +1448,7 @@ async fn revoked_list(h: &H, account: &str) -> Option<String> {
 }
 
 fn key_item_opt(b: &MockBackend) -> Option<Uuid> {
-    b.item_ids()
-        .into_iter()
-        .find(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM))
+    b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some(KEY_ITEM))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1832,9 +1457,7 @@ async fn exec_grant_is_signed_by_the_default_account_when_the_smallest_is_locked
     h.daemon.drop_grant_keys("alice");
     assert_eq!(remember_exec(&mut agent, &mut ap).await, Response::Ok);
     assert_eq!(exec_signer(&h), "bob");
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     assert_eq!(grants.len(), 1);
     assert_eq!(h.daemon.store().active_grants().unwrap().len(), 1);
     assert!(h.daemon.store().invalid_grants().unwrap().is_empty());
@@ -1870,15 +1493,11 @@ async fn exec_grant_without_an_unlocked_account_is_a_clear_error() {
     h.daemon.drop_grant_keys("alice");
     h.daemon.drop_grant_keys("bob");
     let r = remember_exec(&mut agent, &mut ap).await;
-    let Response::Error { code, message } = r else {
-        panic!("{r:?}")
-    };
+    let Response::Error { code, message } = r else { panic!("{r:?}") };
     assert_eq!(code, ErrorCode::Locked);
     assert!(message.contains("no unlocked account"), "{message}");
     assert_eq!(
-        db(&h)
-            .query_row("SELECT COUNT(*) FROM grants", [], |r| r.get::<_, i64>(0))
-            .unwrap(),
+        db(&h).query_row("SELECT COUNT(*) FROM grants", [], |r| r.get::<_, i64>(0)).unwrap(),
         0
     );
 }
@@ -1890,10 +1509,7 @@ async fn revoking_an_exec_row_queues_the_entry_for_its_signer() {
     assert_eq!(remember_exec(&mut agent, &mut ap).await, Response::Ok);
     assert_eq!(exec_signer(&h), "bob");
     let gid = h.daemon.store().active_grants().unwrap()[0].id;
-    assert_eq!(
-        ap.call(Request::Revoke { grant_id: gid }).await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::Revoke { grant_id: gid }).await, Response::Ok);
     let list = revoked_list(&h, "bob").await.expect("entry in bob's list");
     assert!(list.contains(&gid.to_string().replace('-', "")), "{list}");
     assert!(h.daemon.store().active_grants().unwrap().is_empty());

@@ -8,12 +8,7 @@ use crate::profile::{self, Profile};
 pub fn run(ctx: &Ctx, cmd: ProfileCmd) -> Res<u8> {
     let dir = ctx.config_dir();
     match cmd {
-        ProfileCmd::Save {
-            name,
-            item,
-            map,
-            reason,
-        } => {
+        ProfileCmd::Save { name, item, map, reason } => {
             let path = profile::save(&dir, &name, &Profile { item, map, reason })?;
             if ctx.json {
                 return print_json(&serde_json::json!({"saved": name, "path": path}));

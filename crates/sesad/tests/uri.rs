@@ -44,9 +44,11 @@ async fn world() -> World {
     let org = b.add_org("Org");
     let infra = b.add_collection(org, "Infra", true);
     let other = b.add_collection(org, "Other", true);
-    let netbox = login("netbox")
-        .with_uri("https://netbox.example.org/login", None)
-        .in_org(org, "Org", &[infra]);
+    let netbox = login("netbox").with_uri("https://netbox.example.org/login", None).in_org(
+        org,
+        "Org",
+        &[infra],
+    );
     let netbox_other = login("netbox-other")
         .with_uri("https://www.example.org", Some(UriMatch::Domain))
         .in_org(org, "Org", &[other]);
@@ -86,9 +88,7 @@ async fn world() -> World {
         ],
     ));
     let (agent, _) = h.pair(&mut approver, "uri-agent").await;
-    let Response::Agents { agents } = approver.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = approver.call(Request::ListAgents).await else { panic!() };
     let agent_id = agents[0].id;
     World {
         _h: h,
@@ -104,10 +104,9 @@ async fn world() -> World {
 
 fn values(r: &Response) -> Vec<(String, String)> {
     match r {
-        Response::AccessGranted { values, .. } => values
-            .iter()
-            .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-            .collect(),
+        Response::AccessGranted { values, .. } => {
+            values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect()
+        }
         other => panic!("expected access_granted, got {other:?}"),
     }
 }
@@ -116,10 +115,7 @@ impl World {
     async fn resolve(&mut self, spec: &str) -> ScopeEntry {
         match self
             .approver
-            .call(Request::ScopeResolve {
-                spec: spec.into(),
-                this_level_only: false,
-            })
+            .call(Request::ScopeResolve { spec: spec.into(), this_level_only: false })
             .await
         {
             Response::ScopeResolved { entry } => entry.entry,
@@ -155,9 +151,7 @@ impl World {
         let Response::AccessPending { request_id } = r else {
             panic!("expected pending, got {r:?}")
         };
-        self.approver
-            .decide(request_id, true, GrantDuration::For(3600), Some(3600))
-            .await;
+        self.approver.decide(request_id, true, GrantDuration::For(3600), Some(3600)).await;
         self.agent.call(Request::WaitDecision { request_id }).await
     }
 }
@@ -179,11 +173,7 @@ async fn single_match_resolves_and_binds_the_grant_to_the_item_id() {
     // Domain default: another subdomain, port and path still match one item
     let r = w
         .agent
-        .access(
-            "uri:https://other.linked.example.dev:9443/x?y=1",
-            "X=password",
-            false,
-        )
+        .access("uri:https://other.linked.example.dev:9443/x?y=1", "X=password", false)
         .await;
     let granted = w.approve(r).await;
     assert_eq!(values(&granted), [("X".to_owned(), PW.to_owned())]);
@@ -193,13 +183,7 @@ async fn single_match_resolves_and_binds_the_grant_to_the_item_id() {
     assert_eq!(grants.len(), 1);
     // the grant names the item by id, never by the URI
     assert!(matches!(grants[0].item.item_ref.item, ItemKey::Id(_)));
-    assert!(
-        !grants[0]
-            .item
-            .item_ref
-            .to_string()
-            .contains("linked.example.dev")
-    );
+    assert!(!grants[0].item.item_ref.to_string().contains("linked.example.dev"));
     assert_eq!(grants[0].item.display_name, "linked");
 }
 
@@ -230,13 +214,7 @@ async fn match_types_through_requests() {
             // not found: the user is asked to pick the item (ADR 0019)
             assert!(
                 matches!(&r, Response::AccessPending { .. })
-                    || matches!(
-                        &r,
-                        Response::Error {
-                            code: ErrorCode::BadRequest,
-                            ..
-                        }
-                    ),
+                    || matches!(&r, Response::Error { code: ErrorCode::BadRequest, .. }),
                 "{uri}: {r:?}"
             );
         }
@@ -246,27 +224,17 @@ async fn match_types_through_requests() {
 #[tokio::test]
 async fn no_match_and_bad_uri_are_clear_errors() {
     let mut w = world().await;
-    let r = w
-        .agent
-        .access("uri:https://unknown.example.invalid", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://unknown.example.invalid", "X=password", false).await;
     // nothing matches: the user picks the item; denying gives a clear not_found
-    let Response::AccessPending { request_id } = r else {
-        panic!("{r:?}")
-    };
+    let Response::AccessPending { request_id } = r else { panic!("{r:?}") };
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
     };
     assert!(matches!(
         &requests.iter().find(|p| p.id == request_id).unwrap().kind,
-        PendingKind::PickItem {
-            not_found: Some(_),
-            ..
-        }
+        PendingKind::PickItem { not_found: Some(_), .. }
     ));
-    w.approver
-        .decide_raw(request_id, false, GrantDuration::Once, None, None, None)
-        .await;
+    w.approver.decide_raw(request_id, false, GrantDuration::Once, None, None, None).await;
     match w.agent.call(Request::WaitDecision { request_id }).await {
         Response::Error { code, message } => {
             assert_eq!(code, ErrorCode::NotFound);
@@ -283,58 +251,32 @@ async fn no_match_and_bad_uri_are_clear_errors() {
 #[tokio::test]
 async fn several_matches_become_a_pick_among_the_candidates() {
     let mut w = world().await;
-    let Response::AccessPending { request_id } = w
-        .agent
-        .access("uri:https://x.multi-uri.test", "X=password", false)
-        .await
+    let Response::AccessPending { request_id } =
+        w.agent.access("uri:https://x.multi-uri.test", "X=password", false).await
     else {
         panic!("expected a pending pick")
     };
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
     };
-    let PendingKind::PickItem {
-        uri,
-        candidates,
-        targets,
-        ..
-    } = &requests[0].kind
-    else {
+    let PendingKind::PickItem { uri, candidates, targets, .. } = &requests[0].kind else {
         panic!("{:?}", requests[0].kind)
     };
     assert_eq!(uri.as_deref(), Some("https://x.multi-uri.test"));
     assert_eq!(candidates.len(), 2);
-    assert!(
-        candidates
-            .iter()
-            .any(|c| c.ends_with(&w.multi_a.to_string()))
-    );
-    assert!(
-        candidates
-            .iter()
-            .any(|c| c.ends_with(&w.multi_b.to_string()))
-    );
+    assert!(candidates.iter().any(|c| c.ends_with(&w.multi_a.to_string())));
+    assert!(candidates.iter().any(|c| c.ends_with(&w.multi_b.to_string())));
     assert_eq!(targets[0].target, "X");
     // an item that does not match the URI is rejected
     let r = w
         .approver
-        .decide_full(
-            request_id,
-            Some(&w.netbox.to_string()),
-            Some("X=password"),
-            None,
-        )
+        .decide_full(request_id, Some(&w.netbox.to_string()), Some("X=password"), None)
         .await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
     // a candidate is accepted
     let r = w
         .approver
-        .decide_full(
-            request_id,
-            Some(&w.multi_b.to_string()),
-            Some("X=password"),
-            None,
-        )
+        .decide_full(request_id, Some(&w.multi_b.to_string()), Some("X=password"), None)
         .await;
     assert_eq!(r, Response::Ok);
     let granted = w.agent.call(Request::WaitDecision { request_id }).await;
@@ -345,10 +287,7 @@ async fn several_matches_become_a_pick_among_the_candidates() {
     assert_eq!(grants[0].item.display_name, "multi-b");
     assert_eq!(grants[0].item.item_ref.item, ItemKey::Id(w.multi_b));
     // a pick request needs a mapping
-    let r = w
-        .agent
-        .access("uri:https://x.multi-uri.test", "", false)
-        .await;
+    let r = w.agent.access("uri:https://x.multi-uri.test", "", false).await;
     assert!(matches!(r, Response::Error { .. }), "{r:?}");
 }
 
@@ -356,10 +295,7 @@ async fn several_matches_become_a_pick_among_the_candidates() {
 async fn scope_and_restrict_switch_limit_the_candidates() {
     let mut w = world().await;
     // example.org matches netbox (Infra) and netbox-other (Other)
-    let r = w
-        .agent
-        .access("uri:https://netbox.example.org", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://netbox.example.org", "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }));
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
@@ -369,16 +305,11 @@ async fn scope_and_restrict_switch_limit_the_candidates() {
         PendingKind::PickItem { candidates, .. } if candidates.len() == 2
     ));
     let sid = requests[0].id;
-    w.approver
-        .decide_raw(sid, false, GrantDuration::Once, None, None, None)
-        .await;
+    w.approver.decide_raw(sid, false, GrantDuration::Once, None, None, None).await;
     // a scope without the switch does not limit `uri:` requests
     let e = w.resolve("collection:alice/Org/Infra").await;
     w.set(vec![e], None).await;
-    let r = w
-        .agent
-        .access("uri:https://netbox.example.org", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://netbox.example.org", "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }));
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
@@ -390,10 +321,7 @@ async fn scope_and_restrict_switch_limit_the_candidates() {
     // the switch is only a warning now: both candidates are still offered
     let e = w.resolve("collection:alice/Org/Infra").await;
     w.set(vec![e], Some(true)).await;
-    let r = w
-        .agent
-        .access("uri:https://netbox.example.org", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://netbox.example.org", "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
@@ -404,17 +332,11 @@ async fn scope_and_restrict_switch_limit_the_candidates() {
             && candidates.iter().any(|c| c.contains(&w.netbox_other.to_string()))
     )));
     // nothing matches at all: the user picks (pending), no scope error
-    let r = w
-        .agent
-        .access("uri:https://x.multi-uri.test", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://x.multi-uri.test", "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
     // empty scope with the switch: still no denial
     w.set(Vec::new(), None).await;
-    let r = w
-        .agent
-        .access("uri:https://netbox.example.org", "X=password", false)
-        .await;
+    let r = w.agent.access("uri:https://netbox.example.org", "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
 }
 
@@ -424,38 +346,20 @@ async fn list_items_uri_filter() {
     // no scope, no search (also with a uri filter)
     assert!(matches!(
         w.search_uri("https://x.multi-uri.test").await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
     let e = w.resolve("account:alice").await;
     w.set(vec![e], None).await;
-    assert_eq!(
-        names(&w.search_uri("https://x.multi-uri.test").await),
-        ["multi-a", "multi-b"]
-    );
-    assert_eq!(
-        names(&w.search_uri("https://host.example.com:8443").await),
-        ["host-only"]
-    );
+    assert_eq!(names(&w.search_uri("https://x.multi-uri.test").await), ["multi-a", "multi-b"]);
+    assert_eq!(names(&w.search_uri("https://host.example.com:8443").await), ["host-only"]);
     assert!(names(&w.search_uri("https://host.example.com").await).is_empty());
     assert!(names(&w.search_uri("https://never.example.net").await).is_empty());
-    assert_eq!(
-        names(&w.search_uri("netbox.example.org").await),
-        ["netbox", "netbox-other"]
-    );
+    assert_eq!(names(&w.search_uri("netbox.example.org").await), ["netbox", "netbox-other"]);
     // invalid filter
-    assert!(matches!(
-        w.search_uri("   ").await,
-        Response::SearchResults { .. }
-    ));
+    assert!(matches!(w.search_uri("   ").await, Response::SearchResults { .. }));
     assert!(matches!(
         w.search_uri("http://").await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     // the result shows the host only when enabled, never a stored URI
     let Response::SearchResults { items, .. } = w.search_uri("https://x.multi-uri.test").await
@@ -464,10 +368,7 @@ async fn list_items_uri_filter() {
     };
     assert!(items.iter().all(|i| i.uri_hosts.is_empty()));
     let dump = format!("{items:?}");
-    assert!(
-        !dump.contains("multi-uri") && !dump.contains("https://"),
-        "{dump}"
-    );
+    assert!(!dump.contains("multi-uri") && !dump.contains("https://"), "{dump}");
     // scope limits the filter too
     let e = w.resolve("collection:alice/Org/Infra").await;
     w.set(vec![e], None).await;
@@ -478,17 +379,11 @@ async fn list_items_uri_filter() {
 async fn linked_fields_cards_and_identities() {
     let mut w = world().await;
     // linked field: `field:<name>` gives the value of the property it points to
-    let r = w
-        .agent
-        .access("linked", "P=field:pwlink,U=field:userlink", false)
-        .await;
+    let r = w.agent.access("linked", "P=field:pwlink,U=field:userlink", false).await;
     let granted = w.approve(r).await;
     assert_eq!(
         values(&granted),
-        [
-            ("P".to_owned(), PW.to_owned()),
-            ("U".to_owned(), "dummy-user".to_owned())
-        ]
+        [("P".to_owned(), PW.to_owned()), ("U".to_owned(), "dummy-user".to_owned())]
     );
     // card
     let r = w
@@ -507,10 +402,7 @@ async fn linked_fields_cards_and_identities() {
     assert_eq!(v[5].1, "123");
     assert_eq!(v[6].1, CARD);
     // identity
-    let r = w
-        .agent
-        .access("person", "F=identity.first_name,S=identity.ssn", false)
-        .await;
+    let r = w.agent.access("person", "F=identity.first_name,S=identity.ssn", false).await;
     let v = values(&w.approve(r).await);
     assert_eq!(v[0].1, "Alice");
     assert_eq!(v[1].1, "000-00-0000");

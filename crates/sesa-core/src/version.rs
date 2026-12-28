@@ -14,10 +14,7 @@ pub fn build_version() -> String {
 
 /// [`build_version`], or the value of `SESA_TEST_VERSION` when set (tests only).
 pub fn current() -> String {
-    std::env::var(ENV_TEST_VERSION)
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(build_version)
+    std::env::var(ENV_TEST_VERSION).ok().filter(|v| !v.is_empty()).unwrap_or_else(build_version)
 }
 
 /// Numeric `x.y.z` of a release (optional `v`, build metadata ignored) and whether it is final;
@@ -27,19 +24,13 @@ pub fn release_key(version: &str) -> Option<([u64; 3], bool)> {
     let v = v.split_once('+').map_or(v, |(v, _)| v);
     let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p)));
     if pre.is_some_and(|p| {
-        p.is_empty()
-            || !p
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
     }) {
         return None;
     }
-    let mut parts = core.split('.').map(|p| {
-        p.bytes()
-            .all(|b| b.is_ascii_digit())
-            .then(|| p.parse::<u64>().ok())
-            .flatten()
-    });
+    let mut parts = core
+        .split('.')
+        .map(|p| p.bytes().all(|b| b.is_ascii_digit()).then(|| p.parse::<u64>().ok()).flatten());
     let key = [parts.next()??, parts.next()??, parts.next()??];
     parts.next().is_none().then_some((key, pre.is_none()))
 }
@@ -73,9 +64,7 @@ mod tests {
         assert!(is_newer("0.5.0", "0.5.0-rc1"));
         assert!(!is_newer("0.4.0", "0.4.0+abc"));
         assert!(!is_newer("0.3.9", "0.4.0"));
-        for bad in [
-            "", "1.2", "1.2.3.4", "1.2.x", "1.2.3/..", "1.2.3- x", "+1.2.3",
-        ] {
+        for bad in ["", "1.2", "1.2.3.4", "1.2.x", "1.2.3/..", "1.2.3- x", "+1.2.3"] {
             assert!(!is_newer(bad, "0.0.1"), "{bad}");
         }
     }

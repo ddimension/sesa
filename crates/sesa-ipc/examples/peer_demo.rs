@@ -29,10 +29,7 @@ fn show(c: &PeerCred, rules: &[AnchorRule]) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     rt.block_on(async {
         match (a.get(1).map(String::as_str), a.get(2)) {
             (Some("serve"), Some(path)) => {
@@ -49,9 +46,7 @@ fn main() {
                 }
             }
             (Some("connect"), Some(path)) => {
-                let _s = LocalStream::connect(Path::new(path))
-                    .await
-                    .expect("connect");
+                let _s = LocalStream::connect(Path::new(path)).await.expect("connect");
                 println!("connected");
                 std::thread::sleep(std::time::Duration::from_secs(2));
             }

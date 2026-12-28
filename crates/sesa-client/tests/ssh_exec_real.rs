@@ -78,10 +78,7 @@ impl H {
         opts.login_timeout = Duration::from_secs(5);
         opts.session_source = None;
         opts.su_client_exe = std::env::current_exe().ok();
-        Self {
-            daemon: Daemon::start(opts).await.unwrap(),
-            _dir: dir,
-        }
+        Self { daemon: Daemon::start(opts).await.unwrap(), _dir: dir }
     }
 
     async fn approver(&self) -> Client {
@@ -117,11 +114,7 @@ impl H {
 }
 
 fn target(host: &str, key: Option<&str>) -> SshTarget {
-    SshTarget {
-        host: host.into(),
-        key: key.map(str::to_owned),
-        ..Default::default()
-    }
+    SshTarget { host: host.into(), key: key.map(str::to_owned), ..Default::default() }
 }
 
 fn spec_secret() -> ExecSpec {
@@ -158,9 +151,7 @@ async fn approve_next(
     d.duration = duration;
     // an unbound grant never serves an ssh/scp string: default to "this host"
     let host_pattern = match &pending.kind {
-        PendingKind::Access {
-            command: Some(c), ..
-        } => sesa_core::model::ssh_host_pattern(c),
+        PendingKind::Access { command: Some(c), .. } => sesa_core::model::ssh_host_pattern(c),
         _ => None,
     };
     d.command_pattern = pattern.map(str::to_owned).or(host_pattern);
@@ -173,22 +164,17 @@ async fn approve_next(
 async fn real_openssh_with_a_vault_key_and_a_secret() {
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(
-        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
+    let key =
+        PrivateKey::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), Algorithm::Ed25519)
+            .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
-    factory
-        .backend(&AccountId::new("alice"))
-        .expect("backend")
-        .add_item(MockItem::ssh_key(
-            "deploy key",
-            &key.to_openssh(LineEnding::LF).unwrap(),
-            &key.public_key().to_openssh().unwrap(),
-        ));
+    factory.backend(&AccountId::new("alice")).expect("backend").add_item(MockItem::ssh_key(
+        "deploy key",
+        &key.to_openssh(LineEnding::LF).unwrap(),
+        &key.public_key().to_openssh().unwrap(),
+    ));
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "real-ssh").await;
@@ -203,52 +189,25 @@ async fn real_openssh_with_a_vault_key_and_a_secret() {
         ssh_exec(&a, spec_secret(), target(&h2, Some("deploy key")), c2).await
     });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let fp = key
-        .public_key()
-        .fingerprint(ssh_key::HashAlg::Sha256)
-        .to_string();
-    let PendingKind::Access {
-        command, context, ..
-    } = &p.kind
-    else {
-        panic!("{:?}", p.kind)
-    };
-    assert_eq!(
-        command.as_deref(),
-        Some(format!("ssh -i {fp} {host} {cmd}").as_str())
-    );
+    let fp = key.public_key().fingerprint(ssh_key::HashAlg::Sha256).to_string();
+    let PendingKind::Access { command, context, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    assert_eq!(command.as_deref(), Some(format!("ssh -i {fp} {host} {cmd}").as_str()));
     // first contact: the daemon names the destination and the scanned host key
     let line = context.as_deref().unwrap_or_default();
-    assert!(
-        line.contains(&format!("new host {host} (")) && line.contains("host keys "),
-        "{line}"
-    );
+    assert!(line.contains(&format!("new host {host} (")) && line.contains("host keys "), "{line}");
     let r = tokio::time::timeout(Duration::from_secs(60), t)
         .await
         .expect("ssh finished")
         .unwrap()
         .unwrap();
-    let ExecResult::Ran(o) = r else {
-        panic!("{r:?}")
-    };
-    assert_eq!(
-        o.exit_code, 0,
-        "stdout {:?} stderr {:?}",
-        o.stdout, o.stderr
-    );
-    assert!(
-        o.stdout.contains("secret-ok"),
-        "{:?} {:?}",
-        o.stdout,
-        o.stderr
-    );
+    let ExecResult::Ran(o) = r else { panic!("{r:?}") };
+    assert_eq!(o.exit_code, 0, "stdout {:?} stderr {:?}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("secret-ok"), "{:?} {:?}", o.stdout, o.stderr);
     assert!(o.stdout.contains("remote="), "{:?}", o.stdout);
     assert!(!o.stdout.contains(secrets::PASSWORD) && !o.stderr.contains(secrets::PASSWORD));
     // the daemon signed with the vault key for exactly this run
     let signed = h.daemon.audit_tail(1000).into_iter().any(|e| {
-        e.detail
-            .as_deref()
-            .is_some_and(|d| d.contains("outcome=signed") && d.contains(&fp))
+        e.detail.as_deref().is_some_and(|d| d.contains("outcome=signed") && d.contains(&fp))
     });
     assert!(signed, "no signature by the one-shot agent");
     // the inventory entry of the approved first contact, with the real server's facts
@@ -259,31 +218,17 @@ async fn real_openssh_with_a_vault_key_and_a_secret() {
     assert!(!x.host_keys.is_empty() && x.host_keys[0].fingerprint.starts_with("SHA256:"));
     assert_eq!(x.key_item.as_deref(), Some("deploy key"));
     assert_eq!(x.key_fingerprint.as_deref(), Some(fp.as_str()));
-    let f = x
-        .facts
-        .as_ref()
-        .unwrap_or_else(|| panic!("no facts: {x:?}"));
-    assert!(
-        f.uname.as_deref().is_some_and(|u| u.starts_with("Linux")),
-        "{f:?}"
-    );
+    let f = x.facts.as_ref().unwrap_or_else(|| panic!("no facts: {x:?}"));
+    assert!(f.uname.as_deref().is_some_and(|u| u.starts_with("Linux")), "{f:?}");
     assert!(f.os_id.is_some() && f.hostname.is_some(), "{f:?}");
     // a second run: the host is known (no first-contact line) and the managed known_hosts holds
     let a = agent.clone();
     let h3 = host.clone();
     let t = tokio::spawn(async move {
-        ssh_exec(
-            &a,
-            plain(),
-            target(&h3, Some("deploy key")),
-            "echo second".into(),
-        )
-        .await
+        ssh_exec(&a, plain(), target(&h3, Some("deploy key")), "echo second".into()).await
     });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let PendingKind::CaptureCommand { context, .. } = &p.kind else {
-        panic!("{:?}", p.kind)
-    };
+    let PendingKind::CaptureCommand { context, .. } = &p.kind else { panic!("{:?}", p.kind) };
     assert!(!context.as_deref().unwrap_or_default().contains("new host"));
     let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
         .await
@@ -311,9 +256,7 @@ async fn copy_once(
     let t =
         tokio::spawn(async move { sesa_client::ssh_copy::ssh_copy(&a, plain(), &sc, req).await });
     let p = approve_next(approver, events, GrantDuration::Once, None).await;
-    let PendingKind::CaptureCommand { command, .. } = &p.kind else {
-        panic!("{:?}", p.kind)
-    };
+    let PendingKind::CaptureCommand { command, .. } = &p.kind else { panic!("{:?}", p.kind) };
     let command = command.clone();
     let out = tokio::time::timeout(Duration::from_secs(60), t)
         .await
@@ -356,26 +299,18 @@ async fn real_openssh_transfers_and_files() {
     use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope};
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(
-        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
+    let key =
+        PrivateKey::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), Algorithm::Ed25519)
+            .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
-    let fp = key
-        .public_key()
-        .fingerprint(ssh_key::HashAlg::Sha256)
-        .to_string();
+    let fp = key.public_key().fingerprint(ssh_key::HashAlg::Sha256).to_string();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
-    factory
-        .backend(&AccountId::new("alice"))
-        .expect("backend")
-        .add_item(MockItem::ssh_key(
-            "deploy key",
-            &key.to_openssh(LineEnding::LF).unwrap(),
-            &key.public_key().to_openssh().unwrap(),
-        ));
+    factory.backend(&AccountId::new("alice")).expect("backend").add_item(MockItem::ssh_key(
+        "deploy key",
+        &key.to_openssh(LineEnding::LF).unwrap(),
+        &key.public_key().to_openssh().unwrap(),
+    ));
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "real-scp").await;
@@ -387,10 +322,7 @@ async fn real_openssh_transfers_and_files() {
     std::fs::write(root.join("tree/one"), "1").unwrap();
     std::fs::write(root.join("tree/sub/two"), "22").unwrap();
     std::fs::create_dir_all(root.join("dl")).unwrap();
-    let scope = LocalScope {
-        workdir: root.clone(),
-        root: root.clone(),
-    };
+    let scope = LocalScope { workdir: root.clone(), root: root.clone() };
     let req = |dir, local: &str, remote: &str, recursive| CopyRequest {
         target: target(&host, Some("deploy key")),
         direction: dir,
@@ -401,14 +333,7 @@ async fn real_openssh_transfers_and_files() {
     let rdir = format!("/tmp/sesa-real-{}", std::process::id());
 
     // the first contact of the host is part of the first approval (an ssh_exec)
-    let o = exec_once(
-        &agent,
-        &approver,
-        &mut events,
-        &host,
-        &format!("mkdir -p {rdir}"),
-    )
-    .await;
+    let o = exec_once(&agent, &approver, &mut events, &host, &format!("mkdir -p {rdir}")).await;
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
 
     // upload: the remote name contains `$HOME`, which must stay literal
@@ -422,19 +347,11 @@ async fn real_openssh_transfers_and_files() {
     )
     .await;
     assert_eq!(command, format!("scp-up -i {fp} {host}:{remote} ./up.txt"));
-    let ExecResult::Ran(o) = &out.result else {
-        panic!("{:?}", out.result)
-    };
+    let ExecResult::Ran(o) = &out.result else { panic!("{:?}", out.result) };
     assert_eq!(o.exit_code, 0, "stderr {:?}", o.stderr);
     assert_eq!(out.bytes, Some(10));
-    let o = exec_once(
-        &agent,
-        &approver,
-        &mut events,
-        &host,
-        &format!("ls {rdir}; cat '{remote}'"),
-    )
-    .await;
+    let o = exec_once(&agent, &approver, &mut events, &host, &format!("ls {rdir}; cat '{remote}'"))
+        .await;
     assert_eq!(o.stdout, "lit$HOME.txt\npayload-1\n", "{:?}", o.stderr);
 
     // download the same file under another name
@@ -446,19 +363,11 @@ async fn real_openssh_transfers_and_files() {
         req(Direction::Download, "dl/back.txt", &remote, false),
     )
     .await;
-    assert_eq!(
-        command,
-        format!("scp-down -i {fp} {host}:{remote} ./dl/back.txt")
-    );
-    let ExecResult::Ran(o) = &out.result else {
-        panic!()
-    };
+    assert_eq!(command, format!("scp-down -i {fp} {host}:{remote} ./dl/back.txt"));
+    let ExecResult::Ran(o) = &out.result else { panic!() };
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
     assert_eq!(out.bytes, Some(10));
-    assert_eq!(
-        std::fs::read_to_string(root.join("dl/back.txt")).unwrap(),
-        "payload-1\n"
-    );
+    assert_eq!(std::fs::read_to_string(root.join("dl/back.txt")).unwrap(), "payload-1\n");
 
     // a directory round trip (recursive), into an existing directory
     let (_, out) = copy_once(
@@ -469,9 +378,7 @@ async fn real_openssh_transfers_and_files() {
         req(Direction::Upload, "tree", &format!("{rdir}/tree"), true),
     )
     .await;
-    let ExecResult::Ran(o) = &out.result else {
-        panic!()
-    };
+    let ExecResult::Ran(o) = &out.result else { panic!() };
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
     assert_eq!(out.bytes, Some(3));
     let (_, out) = copy_once(
@@ -482,14 +389,9 @@ async fn real_openssh_transfers_and_files() {
         req(Direction::Download, "dl", &format!("{rdir}/tree"), true),
     )
     .await;
-    let ExecResult::Ran(o) = &out.result else {
-        panic!()
-    };
+    let ExecResult::Ran(o) = &out.result else { panic!() };
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
-    assert_eq!(
-        std::fs::read_to_string(root.join("dl/tree/sub/two")).unwrap(),
-        "22"
-    );
+    assert_eq!(std::fs::read_to_string(root.join("dl/tree/sub/two")).unwrap(), "22");
     assert_eq!(out.bytes, Some(3));
 
     // ssh_exec with `files`: the template is rendered locally and arrives in a private remote
@@ -497,10 +399,7 @@ async fn real_openssh_transfers_and_files() {
     let tpl = root.join("app.conf");
     std::fs::write(&tpl, "db_password={{ DB_PASS }}\n").unwrap();
     let mut spec = spec_secret();
-    spec.render = vec![sesa_render::RenderSpec {
-        template: tpl,
-        target: None,
-    }];
+    spec.render = vec![sesa_render::RenderSpec { template: tpl, target: None }];
     // the remote side compares the file with its own copy of the value (never in the command)
     let cmd = format!(
         "test \"$(cat {{{{file:app.conf}}}})\" = \"db_password=$DB_PASS\" && echo content-ok; stat -c '%a' {{{{file:app.conf}}}} \"$SESA_FILES\"; echo \"$SESA_FILES\" > {rdir}/where"
@@ -509,13 +408,8 @@ async fn real_openssh_transfers_and_files() {
     let t =
         tokio::spawn(async move { ssh_exec(&a, spec, target(&h2, Some("deploy key")), c2).await });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let PendingKind::Access { command, .. } = &p.kind else {
-        panic!("{:?}", p.kind)
-    };
-    assert_eq!(
-        command.as_deref(),
-        Some(format!("ssh -i {fp} {host} {cmd}").as_str())
-    );
+    let PendingKind::Access { command, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    assert_eq!(command.as_deref(), Some(format!("ssh -i {fp} {host} {cmd}").as_str()));
     let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
         .await
         .expect("ssh finished")
@@ -525,10 +419,7 @@ async fn real_openssh_transfers_and_files() {
         panic!()
     };
     assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
-    assert_eq!(
-        o.stdout.lines().collect::<Vec<_>>(),
-        ["content-ok", "600", "700"]
-    );
+    assert_eq!(o.stdout.lines().collect::<Vec<_>>(), ["content-ok", "600", "700"]);
     assert!(!o.stdout.contains(secrets::PASSWORD) && !o.stderr.contains(secrets::PASSWORD));
     let o = exec_once(
         &agent,
@@ -562,13 +453,9 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
-    factory
-        .backend(&AccountId::new("alice"))
-        .expect("backend")
-        .add_item(
-            MockItem::login("pw host login", &user, &password)
-                .with_uri("ssh://127.0.0.1:2222", None),
-        );
+    factory.backend(&AccountId::new("alice")).expect("backend").add_item(
+        MockItem::login("pw host login", &user, &password).with_uri("ssh://127.0.0.1:2222", None),
+    );
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "real-ssh-pw").await;
@@ -579,14 +466,8 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     let a = agent.clone();
     let h2 = host.clone();
     let t = tokio::spawn(async move {
-        ssh_exec_with(
-            &a,
-            plain(),
-            target(&h2, None),
-            "echo \"remote=$(id -un)\"".into(),
-            opts,
-        )
-        .await
+        ssh_exec_with(&a, plain(), target(&h2, None), "echo \"remote=$(id -un)\"".into(), opts)
+            .await
     });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     let context = match &p.kind {
@@ -595,10 +476,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         }
         other => panic!("{other:?}"),
     };
-    assert!(
-        context.contains("password: pw host login from the vault"),
-        "{context}"
-    );
+    assert!(context.contains("password: pw host login from the vault"), "{context}");
     let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
         .await
         .expect("ssh finished")
@@ -607,11 +485,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     else {
         panic!()
     };
-    assert_eq!(
-        o.exit_code, 0,
-        "stdout {:?} stderr {:?}",
-        o.stdout, o.stderr
-    );
+    assert_eq!(o.exit_code, 0, "stdout {:?} stderr {:?}", o.stdout, o.stderr);
     assert_eq!(o.stdout.trim(), format!("remote={user}"), "{:?}", o.stderr);
     assert!(!o.stdout.contains(&password) && !o.stderr.contains(&password));
     let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
@@ -621,10 +495,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     let proj = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(proj.path()).unwrap();
     std::fs::write(root.join("pw.txt"), "via-password").unwrap();
-    let scope = sesa_client::ssh_copy::LocalScope {
-        workdir: root.clone(),
-        root,
-    };
+    let scope = sesa_client::ssh_copy::LocalScope { workdir: root.clone(), root };
     let opts = SshOptions {
         askpass_program: Some(std::env::var("SESA_REAL_ASKPASS").unwrap().into()),
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
@@ -641,9 +512,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         sesa_client::ssh_copy::ssh_copy_with(&a, plain(), &sc, req, opts).await
     });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let PendingKind::CaptureCommand { command, .. } = &p.kind else {
-        panic!("{:?}", p.kind)
-    };
+    let PendingKind::CaptureCommand { command, .. } = &p.kind else { panic!("{:?}", p.kind) };
     assert!(
         command.starts_with("scp-up --password ")
             && command.ends_with(&format!("{host}:sesa-pw-up.txt ./pw.txt")),
@@ -654,18 +523,12 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         .expect("scp finished")
         .unwrap()
         .unwrap();
-    let ExecResult::Ran(o) = &out.result else {
-        panic!("{:?}", out.result)
-    };
+    let ExecResult::Ran(o) = &out.result else { panic!("{:?}", out.result) };
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
     assert_eq!(out.bytes, Some(12));
     // the login is remembered for the host
     let hosts = approver.hosts_list(None).await.unwrap();
-    assert_eq!(
-        hosts[0].password_item.as_deref(),
-        Some("pw host login"),
-        "{hosts:?}"
-    );
+    assert_eq!(hosts[0].password_item.as_deref(), Some("pw host login"), "{hosts:?}");
 }
 
 /// ssh + su against the real sshd (ADR 0038, S1): the ssh login is a password login of one
@@ -723,49 +586,24 @@ async fn real_openssh_su_as_another_user_with_the_password_from_the_vault() {
     backend.add_item(
         MockItem::login("su login", &su_user, &su_pw).with_uri("ssh://127.0.0.1:2222", None),
     );
-    let t = run(
-        "echo \"remote=$(id -un) home=$HOME\"; echo to-stderr >&2",
-        su_user.clone(),
-    );
+    let t = run("echo \"remote=$(id -un) home=$HOME\"; echo to-stderr >&2", su_user.clone());
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let PendingKind::CaptureCommand {
-        command, context, ..
-    } = &p.kind
-    else {
+    let PendingKind::CaptureCommand { command, context, .. } = &p.kind else {
         panic!("{:?}", p.kind)
     };
     assert!(command.starts_with("ssh-su --password "), "{command}");
-    assert!(
-        command.contains(&format!(" --su {su_user} --su-password ")),
-        "{command}"
-    );
+    assert!(command.contains(&format!(" --su {su_user} --su-password ")), "{command}");
     let c = context.as_deref().unwrap_or_default();
     assert!(c.contains(&format!("runs as {su_user} via su")), "{c}");
     assert!(c.contains("su password: su login from the vault"), "{c}");
-    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
-        .await
-        .expect("finished")
-        .unwrap()
-        .unwrap()
+    let ExecResult::Ran(o) =
+        tokio::time::timeout(Duration::from_secs(60), t).await.expect("finished").unwrap().unwrap()
     else {
         panic!()
     };
-    assert_eq!(
-        o.exit_code, 0,
-        "stdout {:?} stderr {:?}",
-        o.stdout, o.stderr
-    );
-    assert!(
-        o.stdout
-            .contains(&format!("remote={su_user} home=/home/{su_user}")),
-        "{:?}",
-        o.stdout
-    );
-    assert!(
-        o.stdout.contains("to-stderr"),
-        "merged stderr: {:?}",
-        o.stdout
-    );
+    assert_eq!(o.exit_code, 0, "stdout {:?} stderr {:?}", o.stdout, o.stderr);
+    assert!(o.stdout.contains(&format!("remote={su_user} home=/home/{su_user}")), "{:?}", o.stdout);
+    assert!(o.stdout.contains("to-stderr"), "merged stderr: {:?}", o.stdout);
     for text in [&o.stdout, &o.stderr] {
         assert!(
             !text.contains(&su_pw) && !text.contains(&password) && !text.contains("SESA-SU"),
@@ -776,11 +614,8 @@ async fn real_openssh_su_as_another_user_with_the_password_from_the_vault() {
     // 3. the exit code of the command comes back
     let t = run("exit 7", su_user.clone());
     approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(60), t)
-        .await
-        .expect("finished")
-        .unwrap()
-        .unwrap()
+    let ExecResult::Ran(o) =
+        tokio::time::timeout(Duration::from_secs(60), t).await.expect("finished").unwrap().unwrap()
     else {
         panic!()
     };
@@ -820,10 +655,7 @@ async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
     let tpl = tmp.path().join("app.conf");
     std::fs::write(&tpl, "db_password={{ DB_PASS }}\nmode=prod\n").unwrap();
     let mut spec = spec_secret();
-    spec.render = vec![sesa_render::RenderSpec {
-        template: tpl,
-        target: None,
-    }];
+    spec.render = vec![sesa_render::RenderSpec { template: tpl, target: None }];
     let _ = std::fs::remove_file("/tmp/su-real-dir");
     let _ = std::fs::remove_file("/tmp/su-real-ready");
     let cmd = "echo \"me=$(id -un)\"; echo \"$SESA_FILES\" > /tmp/su-real-dir; \
@@ -848,18 +680,8 @@ async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
         .await
     });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
-    let PendingKind::Access {
-        command, context, ..
-    } = &p.kind
-    else {
-        panic!("{:?}", p.kind)
-    };
-    assert!(
-        command
-            .as_deref()
-            .unwrap()
-            .contains(&format!(" --su {su_user} "))
-    );
+    let PendingKind::Access { command, context, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    assert!(command.as_deref().unwrap().contains(&format!(" --su {su_user} ")));
     let c = context.as_deref().unwrap_or_default();
     assert!(
         c.contains(&format!(
@@ -878,63 +700,31 @@ async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
     let dir = dir.trim().to_owned();
     assert!(dir.starts_with('/'), "{dir}");
     let as_user = |u: &str, script: &str| {
-        std::process::Command::new("su")
-            .args(["-s", "/bin/sh", u, "-c", script])
-            .output()
-            .unwrap()
+        std::process::Command::new("su").args(["-s", "/bin/sh", u, "-c", script]).output().unwrap()
     };
     let other = as_user("sesaother", &format!("cat '{dir}/app.conf'"));
     assert!(!other.status.success(), "a third user read the file");
     let other = as_user("sesaother", &format!("ls '{dir}'"));
     assert!(!other.status.success(), "a third user listed the directory");
     let owner = as_user(&su_user, &format!("cat '{dir}/app.conf' '{dir}/.sesa-env'"));
-    assert!(
-        owner.status.success(),
-        "{}",
-        String::from_utf8_lossy(&owner.stderr)
-    );
+    assert!(owner.status.success(), "{}", String::from_utf8_lossy(&owner.stderr));
     let text = String::from_utf8_lossy(&owner.stdout);
-    assert!(
-        text.contains(secrets::PASSWORD),
-        "the su user sees the value"
-    );
+    assert!(text.contains(secrets::PASSWORD), "the su user sees the value");
     // the su user cannot change or remove anything in the directory
-    let rm = as_user(
-        &su_user,
-        &format!("rm -f '{dir}/app.conf'; test -e '{dir}/app.conf'"),
-    );
+    let rm = as_user(&su_user, &format!("rm -f '{dir}/app.conf'; test -e '{dir}/app.conf'"));
     assert!(rm.status.success(), "the su user removed a file");
-    let ExecResult::Ran(o) = tokio::time::timeout(Duration::from_secs(90), t)
-        .await
-        .expect("finished")
-        .unwrap()
-        .unwrap()
+    let ExecResult::Ran(o) =
+        tokio::time::timeout(Duration::from_secs(90), t).await.expect("finished").unwrap().unwrap()
     else {
         panic!()
     };
-    assert_eq!(
-        o.exit_code, 0,
-        "stdout {:?} stderr {:?}",
-        o.stdout, o.stderr
-    );
-    assert!(
-        o.stdout.contains(&format!("me={su_user}")),
-        "{:?}",
-        o.stdout
-    );
+    assert_eq!(o.exit_code, 0, "stdout {:?} stderr {:?}", o.stdout, o.stderr);
+    assert!(o.stdout.contains(&format!("me={su_user}")), "{:?}", o.stdout);
     assert!(o.stdout.contains("conf-bytes="), "{:?}", o.stdout);
-    assert!(
-        o.stdout.contains("pw=<concealed by sesa>"),
-        "{:?}",
-        o.stdout
-    );
+    assert!(o.stdout.contains("pw=<concealed by sesa>"), "{:?}", o.stdout);
     assert!(o.stdout.contains("done"));
     // owner is the ssh user, nothing readable for others
-    for l in o
-        .stdout
-        .lines()
-        .filter(|l| l.starts_with(['d', '-']) && l.contains('/'))
-    {
+    for l in o.stdout.lines().filter(|l| l.starts_with(['d', '-']) && l.contains('/')) {
         assert!(l.contains(&user), "{l}");
         assert_eq!(&l[7..10], "---", "{l}");
     }
@@ -946,20 +736,11 @@ async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
             "{text:?}"
         );
     }
-    assert!(
-        o.warnings
-            .iter()
-            .all(|w| !w.contains("could not be removed")),
-        "{:?}",
-        o.warnings
-    );
+    assert!(o.warnings.iter().all(|w| !w.contains("could not be removed")), "{:?}", o.warnings);
     // the directory is gone
     assert!(!std::path::Path::new(&dir).exists(), "{dir} is still there");
     let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
-    assert!(
-        audit.contains("note=su_secrets=staged cleanup=ok"),
-        "{audit}"
-    );
+    assert!(audit.contains("note=su_secrets=staged cleanup=ok"), "{audit}");
     assert!(!audit.contains(secrets::PASSWORD) && !audit.contains(&su_pw));
 }
 
@@ -973,19 +754,13 @@ async fn real_openssh_stage_connection_removes_the_directory_when_the_client_die
     use std::io::{BufRead, Write};
     let host = std::env::var("SESA_REAL_SSH_HOST").expect("SESA_REAL_SSH_HOST");
     let auth = std::env::var("SESA_REAL_SSH_AUTH").expect("SESA_REAL_SSH_AUTH");
-    let key = PrivateKey::random(
-        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
+    let key =
+        PrivateKey::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), Algorithm::Ed25519)
+            .unwrap();
     std::fs::write(&auth, key.public_key().to_openssh().unwrap() + "\n").unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let key_path = tmp.path().join("id");
-    std::fs::write(
-        &key_path,
-        key.to_openssh(LineEnding::LF).unwrap().as_bytes(),
-    )
-    .unwrap();
+    std::fs::write(&key_path, key.to_openssh(LineEnding::LF).unwrap().as_bytes()).unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -995,12 +770,7 @@ async fn real_openssh_stage_connection_removes_the_directory_when_the_client_die
     for how in ["done", "kill"] {
         let mut child = std::process::Command::new("ssh")
             .args(["-T", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
-            .args([
-                "-o",
-                "StrictHostKeyChecking=no",
-                "-o",
-                "UserKnownHostsFile=/dev/null",
-            ])
+            .args(["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"])
             .arg("-i")
             .arg(&key_path)
             .arg(&host)
@@ -1015,16 +785,10 @@ async fn real_openssh_stage_connection_removes_the_directory_when_the_client_die
         let mut line = String::new();
         out.read_line(&mut line).unwrap();
         let dir = sesa_client::su_secrets::parse_stage_output(&line).expect("a directory");
-        assert!(
-            std::path::Path::new(&dir).join(".sesa-env").exists(),
-            "{how}"
-        );
+        assert!(std::path::Path::new(&dir).join(".sesa-env").exists(), "{how}");
         // the connection is idle but open: the directory stays
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert!(
-            std::path::Path::new(&dir).exists(),
-            "{how}: removed too early"
-        );
+        assert!(std::path::Path::new(&dir).exists(), "{how}: removed too early");
         if how == "done" {
             child.stdin.as_mut().unwrap().write_all(b"done\n").unwrap();
             drop(child.stdin.take());
@@ -1057,10 +821,7 @@ async fn run_jump(
     cmd: &str,
     opts: SshOptions,
     n: usize,
-) -> (
-    Vec<sesa_client::proto::PendingApproval>,
-    sesa_client::exec::ExecOutcome,
-) {
+) -> (Vec<sesa_client::proto::PendingApproval>, sesa_client::exec::ExecOutcome) {
     let (a, c) = (agent.clone(), cmd.to_owned());
     let mut t = tokio::spawn(async move { ssh_exec_with(&a, plain(), target, c, opts).await });
     let mut ps = Vec::new();
@@ -1083,15 +844,12 @@ async fn run_jump(
 
 fn context_text(p: &sesa_client::proto::PendingApproval) -> (String, String) {
     match &p.kind {
-        PendingKind::Access {
-            command, context, ..
-        } => (
-            command.clone().unwrap_or_default(),
-            context.clone().unwrap_or_default(),
-        ),
-        PendingKind::CaptureCommand {
-            command, context, ..
-        } => (command.clone(), context.clone().unwrap_or_default()),
+        PendingKind::Access { command, context, .. } => {
+            (command.clone().unwrap_or_default(), context.clone().unwrap_or_default())
+        }
+        PendingKind::CaptureCommand { command, context, .. } => {
+            (command.clone(), context.clone().unwrap_or_default())
+        }
         k => panic!("{k:?}"),
     }
 }
@@ -1111,18 +869,13 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     let user = std::env::var("SESA_REAL_PW_USER").expect("SESA_REAL_PW_USER");
     let password = std::env::var("SESA_REAL_PW").expect("SESA_REAL_PW");
     let helper = std::env::var("SESA_REAL_ASKPASS").expect("SESA_REAL_ASKPASS");
-    let key = PrivateKey::random(
-        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
+    let key =
+        PrivateKey::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), Algorithm::Ed25519)
+            .unwrap();
     let pubkey = key.public_key().to_openssh().unwrap() + "\n";
     std::fs::write(&auth_b, &pubkey).unwrap();
     std::fs::write(&auth_t, &pubkey).unwrap();
-    let fp = key
-        .public_key()
-        .fingerprint(ssh_key::HashAlg::Sha256)
-        .to_string();
+    let fp = key.public_key().fingerprint(ssh_key::HashAlg::Sha256).to_string();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
     let backend = factory.backend(&AccountId::new("alice")).expect("backend");
@@ -1162,20 +915,13 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     .await;
     let (c1, x1) = context_text(&ps[0]);
     assert!(
-        c1.starts_with(&format!(
-            "ssh -i {fp} -J {bastion}~i={fp} {target_host} # sesa"
-        )) || c1.starts_with(&format!("ssh -J {bastion}~i={fp} {target_host} # sesa")),
+        c1.starts_with(&format!("ssh -i {fp} -J {bastion}~i={fp} {target_host} # sesa"))
+            || c1.starts_with(&format!("ssh -J {bastion}~i={fp} {target_host} # sesa")),
         "{c1}"
     );
     assert!(x1.contains("host key discovery"), "{x1}");
-    assert!(
-        x1.contains(&format!("jump host 1 ({bastion}): key: jump key ({fp})")),
-        "{x1}"
-    );
-    assert!(
-        x1.contains(&format!("jump host 1 host key: new host {bastion}")),
-        "{x1}"
-    );
+    assert!(x1.contains(&format!("jump host 1 ({bastion}): key: jump key ({fp})")), "{x1}");
+    assert!(x1.contains(&format!("jump host 1 host key: new host {bastion}")), "{x1}");
     let (c2, x2) = context_text(&ps[1]);
     assert_eq!(
         c2,
@@ -1190,31 +936,20 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
         "{x2}"
     );
     assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
-    assert_eq!(
-        o.stdout.trim(),
-        format!("remote={target_host} user=root"),
-        "{:?}",
-        o.stderr
-    );
+    assert_eq!(o.stdout.trim(), format!("remote={target_host} user=root"), "{:?}", o.stderr);
     // both hosts are pinned; the target remembers its route
     let hosts = approver.hosts_list(None).await.unwrap();
     let by = |n: &str| hosts.iter().find(|x| x.name == n).unwrap().clone();
     assert!(by(&bastion).via.is_none());
     assert_eq!(by(&target_host).via.as_deref(), Some(bastion.as_str()));
-    assert!(
-        by(&target_host).host_keys[0]
-            .fingerprint
-            .starts_with("SHA256:")
-    );
+    assert!(by(&target_host).host_keys[0].fingerprint.starts_with("SHA256:"));
     // the key signed for the bastion and for the target (and in the discovery for the bastion)
     let signed = h
         .daemon
         .audit_tail(1000)
         .into_iter()
         .filter(|e| {
-            e.detail
-                .as_deref()
-                .is_some_and(|d| d.contains("outcome=signed") && d.contains(&fp))
+            e.detail.as_deref().is_some_and(|d| d.contains("outcome=signed") && d.contains(&fp))
         })
         .count();
     assert!(signed >= 3, "signatures: {signed}");
@@ -1230,18 +965,11 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     )
     .await;
     assert!(
-        context_text(&ps[0])
-            .0
-            .contains(&format!(" -J {bastion}~i={fp} ")),
+        context_text(&ps[0]).0.contains(&format!(" -J {bastion}~i={fp} ")),
         "{:?}",
         context_text(&ps[0])
     );
-    assert_eq!(
-        o.stdout.trim(),
-        format!("again-{target_host}"),
-        "{:?}",
-        o.stderr
-    );
+    assert_eq!(o.stdout.trim(), format!("again-{target_host}"), "{:?}", o.stderr);
     // 3. a password login behind the jump (the bastion by key, the target by askpass)
     backend.add_item(
         MockItem::login("target pw login", &user, &password)
@@ -1260,12 +988,7 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     let (c, x) = context_text(&ps[0]);
     assert!(c.contains("--password "), "{c}");
     assert!(x.contains("password: target pw login"), "{x}");
-    assert_eq!(
-        o.stdout.trim(),
-        format!("pw-remote={user}"),
-        "{:?}",
-        o.stderr
-    );
+    assert_eq!(o.stdout.trim(), format!("pw-remote={user}"), "{:?}", o.stderr);
     assert!(!o.stdout.contains(&password) && !o.stderr.contains(&password));
     // 4. a hop with a password of its own: its inner ssh asks ITS askpass socket
     backend.add_item(
@@ -1285,16 +1008,8 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     .await;
     let (c, x) = context_text(&ps[0]);
     assert!(c.contains(&format!("-J {user}@{bastion}~")), "{c}");
-    assert!(
-        x.contains(&format!("jump host 1 ({hop}): password: bastion pw login")),
-        "{x}"
-    );
-    assert_eq!(
-        o.stdout.trim(),
-        format!("hop-pw-remote=root@{target_host}"),
-        "{:?}",
-        o.stderr
-    );
+    assert!(x.contains(&format!("jump host 1 ({hop}): password: bastion pw login")), "{x}");
+    assert_eq!(o.stdout.trim(), format!("hop-pw-remote=root@{target_host}"), "{:?}", o.stderr);
     let audit = serde_json::to_string(&h.daemon.audit_tail(1000)).unwrap();
     assert!(!audit.contains(&password));
     // 5. a ProxyJump of the ssh configuration becomes the same hardened, approved route
@@ -1313,12 +1028,7 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     assert!(c.contains(&format!(" -J {bastion}~i={fp} ")), "{c}");
     assert!(c.contains("jviacfg echo"), "{c}");
     assert!(x.contains("resolves to"), "{x}");
-    assert_eq!(
-        o.stdout.trim(),
-        format!("cfg={target_host}"),
-        "{:?}",
-        o.stderr
-    );
+    assert_eq!(o.stdout.trim(), format!("cfg={target_host}"), "{:?}", o.stderr);
 }
 
 /// Waits for the next signature request (an approval with `ssh` info) and decides it.
@@ -1338,12 +1048,7 @@ async fn decide_next_signature(
     })
     .await
     .expect("a signature request");
-    let PendingKind::Access {
-        ssh: Some(info), ..
-    } = &pending.kind
-    else {
-        unreachable!()
-    };
+    let PendingKind::Access { ssh: Some(info), .. } = &pending.kind else { unreachable!() };
     let info = info.clone();
     let mut d = DecideParams::deny(pending.id);
     d.approve = approve;
@@ -1365,25 +1070,20 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     let target_host = std::env::var("SESA_REAL_JUMP_TARGET").expect("SESA_REAL_JUMP_TARGET");
     let auth_b = std::env::var("SESA_REAL_JUMP_AUTH_BASTION").expect("auth bastion");
     let auth_t = std::env::var("SESA_REAL_JUMP_AUTH_TARGET").expect("auth target");
-    let key = PrivateKey::random(
-        &mut rand::rand_core::UnwrapErr(rand::rngs::SysRng),
-        Algorithm::Ed25519,
-    )
-    .unwrap();
+    let key =
+        PrivateKey::random(&mut rand::rand_core::UnwrapErr(rand::rngs::SysRng), Algorithm::Ed25519)
+            .unwrap();
     let pubkey = key.public_key().to_openssh().unwrap();
     std::fs::write(&auth_b, format!("{pubkey}\n")).unwrap();
     std::fs::write(&auth_t, format!("{pubkey}\n")).unwrap();
     let blob_b64 = pubkey.split(' ').nth(1).unwrap().to_owned();
     let factory = Arc::new(MockFactory::new().unlocked());
     let h = H::start(factory.clone()).await;
-    factory
-        .backend(&AccountId::new("alice"))
-        .expect("backend")
-        .add_item(
-            MockItem::ssh_key("fwd key", &key.to_openssh(LineEnding::LF).unwrap(), &pubkey)
-                .with_custom("ssh_hosts", &bastion, false)
-                .with_custom("ssh_user", "root", false),
-        );
+    factory.backend(&AccountId::new("alice")).expect("backend").add_item(
+        MockItem::ssh_key("fwd key", &key.to_openssh(LineEnding::LF).unwrap(), &pubkey)
+            .with_custom("ssh_hosts", &bastion, false)
+            .with_custom("ssh_user", "root", false),
+    );
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "real-fwd").await;
@@ -1392,11 +1092,9 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     approver
         .set_agent_scope(
             agents[0].id,
-            Some(vec![sesa_core::scope::ScopeEntry::new(
-                sesa_core::scope::ScopeTarget::Account {
-                    account: AccountId::new("alice"),
-                },
-            )]),
+            Some(vec![sesa_core::scope::ScopeEntry::new(sesa_core::scope::ScopeTarget::Account {
+                account: AccountId::new("alice"),
+            })]),
             None,
             None,
         )
@@ -1421,17 +1119,9 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     .await;
     let (c, x) = context_text(&ps[0]);
     assert!(c.starts_with("ssh -A -i "), "{c}");
-    assert!(
-        x.contains("agent forwarding: sesa agent (each signature needs approval)"),
-        "{x}"
-    );
+    assert!(x.contains("agent forwarding: sesa agent (each signature needs approval)"), "{x}");
     assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
-    assert!(
-        o.stdout.contains(&blob_b64),
-        "{:?} {:?}",
-        o.stdout,
-        o.stderr
-    );
+    assert!(o.stdout.contains(&blob_b64), "{:?} {:?}", o.stdout, o.stderr);
     assert_eq!(o.stdout.lines().count(), 1, "{:?}", o.stdout);
     // 2. an onward login from the bastion to the target signs through the forwarded agent: the
     // signature is a second approval, marked as forwarded, with the target's host key
@@ -1451,31 +1141,17 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     assert_eq!(info.forwarded, Some(true));
     assert_eq!(info.key_name, "fwd key");
     assert!(info.host_key.is_some(), "{info:?}");
-    assert!(
-        info.command
-            .starts_with(&format!("ssh-sign-fwd {bastion} ")),
-        "{}",
-        info.command
-    );
-    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
-        panic!("not run")
-    };
+    assert!(info.command.starts_with(&format!("ssh-sign-fwd {bastion} ")), "{}", info.command);
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!("not run") };
     assert_eq!(o.exit_code, 0, "{:?} {:?}", o.stdout, o.stderr);
-    assert_eq!(
-        o.stdout.trim(),
-        format!("onward-{target_host}"),
-        "{:?}",
-        o.stderr
-    );
+    assert_eq!(o.stdout.trim(), format!("onward-{target_host}"), "{:?}", o.stderr);
     // 3. a denied signature fails the onward login
     let (a, c3, f) = (agent.clone(), onward.clone(), fwd(&bastion));
     let t =
         tokio::spawn(async move { ssh_exec_with(&a, plain(), f, c3, SshOptions::default()).await });
     approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     decide_next_signature(&approver, &mut events, false).await;
-    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else {
-        panic!("not run")
-    };
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!("not run") };
     assert_ne!(o.exit_code, 0, "{:?}", o.stdout);
     assert!(!o.stdout.contains("onward-"), "{:?}", o.stdout);
     // 4. without forward_agent the remote has no agent at all
@@ -1483,11 +1159,7 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
         &agent,
         &approver,
         &mut events,
-        SshTarget {
-            host: bastion.clone(),
-            user: Some("root".into()),
-            ..Default::default()
-        },
+        SshTarget { host: bastion.clone(), user: Some("root".into()), ..Default::default() },
         "ssh-add -L",
         SshOptions::default(),
         1,
@@ -1500,24 +1172,17 @@ async fn real_forwarded_agent_lists_the_in_scope_key_and_each_signature_is_appro
     assert!(audit.iter().any(|e| e.detail.as_deref().is_some_and(|d| {
         d.contains("outcome=signed") && d.contains(&format!("forwarded=true via={bastion}"))
     })));
-    assert!(audit.iter().any(|e| {
-        e.detail
-            .as_deref()
-            .is_some_and(|d| d.starts_with("event=forward_open"))
-    }));
-    assert!(audit.iter().any(|e| {
-        e.detail
-            .as_deref()
-            .is_some_and(|d| d.starts_with("event=forward_close"))
-    }));
+    assert!(
+        audit
+            .iter()
+            .any(|e| { e.detail.as_deref().is_some_and(|d| d.starts_with("event=forward_open")) })
+    );
+    assert!(
+        audit
+            .iter()
+            .any(|e| { e.detail.as_deref().is_some_and(|d| d.starts_with("event=forward_close")) })
+    );
     // the inventory remembers the forwarding
     let hosts = approver.hosts_list(None).await.unwrap();
-    assert!(
-        hosts
-            .iter()
-            .find(|x| x.name == bastion)
-            .unwrap()
-            .forward_agent_used
-            .is_some()
-    );
+    assert!(hosts.iter().find(|x| x.name == bastion).unwrap().forward_agent_used.is_some());
 }

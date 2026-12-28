@@ -29,10 +29,8 @@ impl Inner {
                     Ok(BackendEvent::ItemDeleted(id)) => {
                         me.hosts.invalidate();
                         me.refresh_secrets(&acc).await;
-                        let grants = me
-                            .store
-                            .active_grants_for_item(acc.as_str(), id)
-                            .unwrap_or_default();
+                        let grants =
+                            me.store.active_grants_for_item(acc.as_str(), id).unwrap_or_default();
                         for g in grants {
                             me.revoke_grant(g.id, "vault");
                         }

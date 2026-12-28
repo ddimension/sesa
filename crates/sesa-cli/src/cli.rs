@@ -1181,11 +1181,7 @@ pub struct GrantEditArgs {
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     pub confirm_each_use: Option<bool>,
     /// CI workloads: replace the claim constraints, `claim=pattern` (repeatable)
-    #[arg(
-        long = "claim",
-        value_name = "CLAIM=PATTERN",
-        conflicts_with = "clear_claims"
-    )]
+    #[arg(long = "claim", value_name = "CLAIM=PATTERN", conflicts_with = "clear_claims")]
     pub claims: Vec<String>,
     /// CI workloads: remove all claim constraints (any token of the identity matches)
     #[arg(long)]
@@ -2288,11 +2284,7 @@ pub struct ComposeArgs {
 #[derive(Args, Debug)]
 pub struct GitlabRunnerArgs {
     /// Runner configuration
-    #[arg(
-        long,
-        value_name = "FILE",
-        default_value = "/etc/gitlab-runner/config.toml"
-    )]
+    #[arg(long, value_name = "FILE", default_value = "/etc/gitlab-runner/config.toml")]
     pub config: PathBuf,
     /// Only this runner (`name` in `[[runners]]`); default: every docker-executor runner
     #[arg(long, value_name = "NAME")]
@@ -2413,16 +2405,8 @@ mod tests {
     fn always_confirm_and_new_container_flags_parse() {
         let ok = |a: &[&str]| Cli::try_parse_from(std::iter::once("sesa").chain(a.iter().copied()));
         assert!(
-            ok(&[
-                "inbox",
-                "place",
-                "x",
-                "--new-folder",
-                "Infra/Switches",
-                "--confirm",
-                "always"
-            ])
-            .is_ok()
+            ok(&["inbox", "place", "x", "--new-folder", "Infra/Switches", "--confirm", "always"])
+                .is_ok()
         );
         assert!(
             ok(&[
@@ -2554,13 +2538,7 @@ mod tests {
             "/x",
         ])
         .unwrap();
-        let Command::Grants {
-            cmd: Some(GrantsCmd::Edit(e)),
-            ..
-        } = c.command
-        else {
-            panic!()
-        };
+        let Command::Grants { cmd: Some(GrantsCmd::Edit(e)), .. } = c.command else { panic!() };
         assert_eq!(e.grant_id, "g1");
         assert_eq!(e.expires.as_deref(), Some("unlimited"));
         assert_eq!(e.map.as_deref(), Some("A=password"));
@@ -2615,9 +2593,7 @@ mod tests {
             "--no-wait",
         ])
         .unwrap();
-        let Command::Share(a) = c.command else {
-            panic!()
-        };
+        let Command::Share(a) = c.command else { panic!() };
         assert_eq!(a.field, ["password", "username", "field:token"]);
         assert_eq!(a.max_access, Some(2));
         assert_eq!(a.expires.as_deref(), Some("48h"));
@@ -2635,19 +2611,9 @@ mod tests {
         let c = Cli::try_parse_from(["sesa", "sends"]).unwrap();
         assert!(matches!(c.command, Command::Sends { cmd: None }));
         let c = Cli::try_parse_from(["sesa", "--json", "sends", "list"]).unwrap();
-        assert!(matches!(
-            c.command,
-            Command::Sends {
-                cmd: Some(SendsCmd::List)
-            }
-        ));
+        assert!(matches!(c.command, Command::Sends { cmd: Some(SendsCmd::List) }));
         let c = Cli::try_parse_from(["sesa", "sends", "revoke", "abc"]).unwrap();
-        let Command::Sends {
-            cmd: Some(SendsCmd::Revoke { id }),
-        } = c.command
-        else {
-            panic!()
-        };
+        let Command::Sends { cmd: Some(SendsCmd::Revoke { id }) } = c.command else { panic!() };
         assert_eq!(id, "abc");
         assert!(Cli::try_parse_from(["sesa", "sends", "revoke"]).is_err());
     }
@@ -2667,17 +2633,13 @@ mod tests {
             "approver",
         ])
         .unwrap();
-        let Command::Approve(a) = c.command else {
-            panic!()
-        };
+        let Command::Approve(a) = c.command else { panic!() };
         assert_eq!(a.send.max_access, Some(3));
         assert_eq!(a.send.expires.as_deref(), Some("12h"));
         assert!(a.send.no_password && !a.send.password);
         assert_eq!(a.send.deliver, Some(DeliverArg::Approver));
         let c = Cli::try_parse_from(["sesa", "decide", "r", "--approve", "--password"]).unwrap();
-        let Command::Decide(d) = c.command else {
-            panic!()
-        };
+        let Command::Decide(d) = c.command else { panic!() };
         assert!(d.send.password);
         // the interactive approver has no send flags
         assert!(Cli::try_parse_from(["sesa", "approve", "--max-access", "2"]).is_err());

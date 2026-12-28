@@ -176,10 +176,7 @@ pub enum ClientAuth {
     /// answers with a [`HelloReply::Challenge`] and expects a [`ClientProof`] over
     /// [`relay_message`]. After `Accepted` the connection carries the agent's own
     /// [`ClientHello`] (never `Approver`: refused over a relay).
-    Relay {
-        relay_id: AgentId,
-        hello: RelayHello,
-    },
+    Relay { relay_id: AgentId, hello: RelayHello },
     /// Only valid as the hello that follows an accepted relay hello (ADR 0022): the relay
     /// forwards one ssh-agent client. After `Accepted` with [`Role::SshAgent`] the connection
     /// carries raw OpenSSH agent protocol frames (4-byte length + payload) in both directions;
@@ -253,10 +250,7 @@ impl ClientHints {
                 .ok()
                 .filter(|v| !v.is_empty() && v.len() <= 1024 && !v.chars().any(char::is_control))
         };
-        let h = Self {
-            upstream: get("SESA_UPSTREAM"),
-            ssh_connection: get("SSH_CONNECTION"),
-        };
+        let h = Self { upstream: get("SESA_UPSTREAM"), ssh_connection: get("SSH_CONNECTION") };
         (h != Self::default()).then_some(h)
     }
 }
@@ -395,10 +389,7 @@ pub struct SshExecSettings {
 
 impl Default for SshExecSettings {
     fn default() -> Self {
-        Self {
-            local_agent: true,
-            refuse_in_run: true,
-        }
+        Self { local_agent: true, refuse_in_run: true }
     }
 }
 
@@ -1215,12 +1206,7 @@ pub struct ApproverReport {
 
 impl Default for ApproverReport {
     fn default() -> Self {
-        Self {
-            cli_enabled: true,
-            presence_off: false,
-            sessions: Vec::new(),
-            hello_warning: None,
-        }
+        Self { cli_enabled: true, presence_off: false, sessions: Vec::new(), hello_warning: None }
     }
 }
 
@@ -3255,33 +3241,17 @@ pub struct GrantChanges {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_mode: Option<OutputMode>,
     /// `Some(None)` removes the command restriction.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub command_pattern: Option<Option<String>>,
     /// Bindings: caller's cwd must be below this directory; `Some(None)` removes it.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub cwd_prefix: Option<Option<PathBuf>>,
     /// Container binding (ADR 0031); `Some(None)` removes it.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub container: Option<Option<sesa_core::container::ContainerBinding>>,
     /// Host binding: the relay host a remote grant is bound to; `Some(Some("*"))` widens it to
     /// every caller, `Some(None)` limits the grant to local callers.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
+    #[serde(default, deserialize_with = "double_option", skip_serializing_if = "Option::is_none")]
     pub host: Option<Option<String>>,
     /// Every use needs a fresh confirmation (I1).
     #[serde(default, skip_serializing_if = "Option::is_none")]

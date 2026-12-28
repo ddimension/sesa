@@ -62,9 +62,7 @@ impl Env {
             .env("SESA_STATE_DIR", self.daemon.state_dir())
             .args(args)
             .stdin(Stdio::null());
-        tokio::task::spawn_blocking(move || c.output().unwrap())
-            .await
-            .unwrap()
+        tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
     }
 
     async fn wait(&self, ok: impl Fn(&Daemon) -> bool) {
@@ -101,10 +99,7 @@ async fn export_and_import_merge_with_preview_backup_and_guard() {
         out.contains("export from laptop") && out.contains("home") && out.contains("alice"),
         "{out}"
     );
-    assert!(
-        out.contains("policy.allow_reveal") && out.contains("false -> true"),
-        "{out}"
-    );
+    assert!(out.contains("policy.allow_reveal") && out.contains("false -> true"), "{out}");
     assert!(out.contains("dry run: nothing was written"), "{out}");
     assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), CONFIG);
 
@@ -127,10 +122,7 @@ async fn export_and_import_merge_with_preview_backup_and_guard() {
     let o = env.out(&["import", f, "--yes"]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
     let out = text(&o.stdout);
-    assert!(
-        out.contains("backup of the old file") && out.contains("sesa login alice"),
-        "{out}"
-    );
+    assert!(out.contains("backup of the old file") && out.contains("sesa login alice"), "{out}");
     let merged = std::fs::read_to_string(&cfg_path).unwrap();
     assert!(
         merged.contains("allow_reveal = true") && merged.contains("idle_lock_secs = 600"),
@@ -143,23 +135,13 @@ async fn export_and_import_merge_with_preview_backup_and_guard() {
         .collect();
     assert_eq!(backups.len(), 1);
     assert_eq!(std::fs::read_to_string(&backups[0]).unwrap(), CONFIG);
-    assert_eq!(
-        std::fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
+    assert_eq!(std::fs::metadata(&backups[0]).unwrap().permissions().mode() & 0o777, 0o600);
     env.wait(|d| d.config_pending().is_some()).await;
-    assert!(
-        !env.daemon.config().policy.allow_reveal,
-        "held until confirmed"
-    );
+    assert!(!env.daemon.config().policy.allow_reveal, "held until confirmed");
 
     // importing the same file again changes nothing
     let o = env.out(&["import", f, "--yes"]).await;
-    assert!(
-        text(&o.stdout).contains("nothing to change"),
-        "{}",
-        text(&o.stdout)
-    );
+    assert!(text(&o.stdout).contains("nothing to change"), "{}", text(&o.stdout));
 
     // export: TOML with header on stdout, 0600 file, JSON
     let o = env.out(&["export"]).await;
@@ -175,16 +157,9 @@ async fn export_and_import_merge_with_preview_backup_and_guard() {
     let outfile = env.dir.path().join("out.toml");
     let o = env.out(&["export", "-o", outfile.to_str().unwrap()]).await;
     assert!(o.status.success(), "{}", text(&o.stderr));
+    assert_eq!(std::fs::metadata(&outfile).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(
-        std::fs::metadata(&outfile).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert_eq!(
-        std::fs::read_to_string(&outfile)
-            .unwrap()
-            .split_once("\n\n")
-            .unwrap()
-            .1,
+        std::fs::read_to_string(&outfile).unwrap().split_once("\n\n").unwrap().1,
         out.split_once("\n\n").unwrap().1
     );
     let o = env.out(&["--json", "export"]).await;

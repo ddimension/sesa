@@ -10,10 +10,7 @@
 pub use sesa_platform::user::logon_task_name as task_name;
 
 fn xml_escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
 /// The task definition for `exe` and the user `user_sid` (Task Scheduler XML, version 1.3).
@@ -92,11 +89,7 @@ mod imp {
             return Ok(());
         }
         let text = String::from_utf8_lossy(&out.stderr);
-        Err(io::Error::other(format!(
-            "schtasks failed ({}): {}",
-            out.status,
-            text.trim()
-        )))
+        Err(io::Error::other(format!("schtasks failed ({}): {}", out.status, text.trim())))
     }
 
     /// Registers (or replaces) the logon task of the current user for `exe`.
@@ -109,15 +102,9 @@ mod imp {
         let dirs = sesa_platform::dirs::standard_dirs()
             .ok_or_else(|| io::Error::other("no home directory"))?;
         sesa_platform::fs::create_private_dir_all(&dirs.temp_dir)?;
-        let file = dirs
-            .temp_dir
-            .join(format!("sesad-task-{}.xml", std::process::id()));
+        let file = dirs.temp_dir.join(format!("sesad-task-{}.xml", std::process::id()));
         let mut bytes = vec![0xff, 0xfe];
-        bytes.extend(
-            task_xml(exe, &sid)
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes),
-        );
+        bytes.extend(task_xml(exe, &sid).encode_utf16().flat_map(u16::to_le_bytes));
         let _ = std::fs::remove_file(&file);
         std::io::Write::write_all(
             &mut sesa_platform::fs::create_private_temp_file(&file)?,
@@ -143,12 +130,7 @@ mod imp {
         if schtasks(&query).is_err() {
             return Ok(());
         }
-        schtasks(&[
-            "/Delete".as_ref(),
-            "/TN".as_ref(),
-            name.as_ref(),
-            "/F".as_ref(),
-        ])
+        schtasks(&["/Delete".as_ref(), "/TN".as_ref(), name.as_ref(), "/F".as_ref()])
     }
 }
 

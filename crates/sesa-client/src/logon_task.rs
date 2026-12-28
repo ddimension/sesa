@@ -52,9 +52,7 @@ mod imp {
         let state_dir = sesa_platform::dirs::standard_dirs()
             .ok_or_else(|| io::Error::other("no home directory"))?
             .state_dir;
-        let marker = state_dir
-            .join(sesa_platform::user::LOGON_TASK_MARKER)
-            .try_exists()?;
+        let marker = state_dir.join(sesa_platform::user::LOGON_TASK_MARKER).try_exists()?;
         // no need to ask the task scheduler
         if decide(autostart_daemon, false, marker) == Step::Nothing {
             return Ok(false);

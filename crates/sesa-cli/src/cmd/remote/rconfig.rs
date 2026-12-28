@@ -14,11 +14,7 @@ fn is_relay_header(line: &str) -> bool {
 
 /// Sets `[relay] forward_dir` to `forward_dir`, creating the section if needed.
 pub fn merge_relay(existing: &str, forward_dir: &str) -> Result<String, String> {
-    merge_key(
-        existing,
-        "forward_dir",
-        toml::Value::String(forward_dir.to_owned()),
-    )
+    merge_key(existing, "forward_dir", toml::Value::String(forward_dir.to_owned()))
 }
 
 /// Sets `[relay] ssh_agent = true` (the relay serves an ssh-agent socket, ADR 0022).
@@ -28,9 +24,8 @@ pub fn merge_relay_ssh_agent(existing: &str) -> Result<String, String> {
 
 /// Sets `[relay] <key>` to `value`, creating the section if needed.
 fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<String, String> {
-    let parsed: toml::Table = existing
-        .parse()
-        .map_err(|e| format!("the remote config.toml is not valid TOML: {e}"))?;
+    let parsed: toml::Table =
+        existing.parse().map_err(|e| format!("the remote config.toml is not valid TOML: {e}"))?;
     let inline_relay = parsed.contains_key("relay") && !existing.lines().any(is_relay_header);
     if inline_relay {
         return Err(
@@ -72,17 +67,10 @@ fn merge_key(existing: &str, key_name: &str, value: toml::Value) -> Result<Strin
         ));
         s
     };
-    let check: toml::Table = out
-        .parse()
-        .map_err(|e| format!("merge produced invalid TOML: {e}"))?;
+    let check: toml::Table =
+        out.parse().map_err(|e| format!("merge produced invalid TOML: {e}"))?;
     let ok = check.get("relay").and_then(|r| r.get(key_name)) == Some(&value);
-    if ok {
-        Ok(out)
-    } else {
-        Err(format!(
-            "merge did not produce the expected [relay] {key_name}"
-        ))
-    }
+    if ok { Ok(out) } else { Err(format!("merge did not produce the expected [relay] {key_name}")) }
 }
 
 /// Removes the whole `[relay]` section (used by `sesa remote remove --uninstall`).
@@ -91,16 +79,11 @@ pub fn remove_relay(existing: &str) -> String {
     let Some(h) = lines.iter().position(|l| is_relay_header(l)) else {
         return existing.to_owned();
     };
-    let end = lines[h + 1..]
-        .iter()
-        .position(|l| is_header(l.trim()))
-        .map_or(lines.len(), |p| h + 1 + p);
+    let end =
+        lines[h + 1..].iter().position(|l| is_header(l.trim())).map_or(lines.len(), |p| h + 1 + p);
     // Also drop our marker comment directly above the header.
-    let start = if h > 0 && lines[h - 1].starts_with("# Added by `sesa remote add`") {
-        h - 1
-    } else {
-        h
-    };
+    let start =
+        if h > 0 && lines[h - 1].starts_with("# Added by `sesa remote add`") { h - 1 } else { h };
     let mut out: String = lines[..start].concat();
     out.push_str(&lines[end..].concat());
     out.trim_end().to_owned() + if out.trim().is_empty() { "" } else { "\n" }

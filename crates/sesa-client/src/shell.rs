@@ -216,11 +216,7 @@ impl WindowsProbe<'_> {
             ),
             "powershell" => (
                 ShellKind::WindowsPowerShell,
-                Ok(self
-                    .system32
-                    .join("WindowsPowerShell")
-                    .join("v1.0")
-                    .join("powershell.exe")),
+                Ok(self.system32.join("WindowsPowerShell").join("v1.0").join("powershell.exe")),
             ),
             _ => (ShellKind::Cmd, Ok(self.system32.join("cmd.exe"))),
         };
@@ -253,19 +249,13 @@ pub fn resolve_windows(setting: &str, probe: &WindowsProbe<'_>) -> Result<Shell,
         "cmd" => ShellKind::Cmd,
         _ => ShellKind::Bash,
     };
-    Ok(Shell {
-        kind,
-        program: PathBuf::from(setting),
-    })
+    Ok(Shell { kind, program: PathBuf::from(setting) })
 }
 
 /// Resolves `setting` on this machine. Unix ignores it.
 #[cfg(unix)]
 fn resolve(_setting: &str) -> Result<Shell, String> {
-    Ok(Shell {
-        kind: ShellKind::Sh,
-        program: PathBuf::from("sh"),
-    })
+    Ok(Shell { kind: ShellKind::Sh, program: PathBuf::from("sh") })
 }
 
 /// Resolves `setting` on this machine.
@@ -331,10 +321,7 @@ mod tests {
 
     fn having(list: &'static [&str]) -> impl Fn(&Path) -> Result<(), String> {
         move |p: &Path| {
-            list.iter()
-                .any(|x| p == Path::new(x))
-                .then_some(())
-                .ok_or_else(|| "missing".to_owned())
+            list.iter().any(|x| p == Path::new(x)).then_some(()).ok_or_else(|| "missing".to_owned())
         }
     }
 
@@ -345,10 +332,7 @@ mod tests {
         assert_eq!(s.kind, ShellKind::Bash);
         assert_eq!(s.program, Path::new("/pf/Git/bin/bash.exe"));
         let ps = having(&["/pf/PowerShell/7/pwsh.exe"]);
-        assert_eq!(
-            resolve_windows("auto", &probe(&ps)).unwrap().kind,
-            ShellKind::Pwsh
-        );
+        assert_eq!(resolve_windows("auto", &probe(&ps)).unwrap().kind, ShellKind::Pwsh);
         let none = having(&[]);
         let s = resolve_windows("auto", &probe(&none)).unwrap();
         assert_eq!(s.program, Path::new("/sys32/cmd.exe"));
@@ -371,25 +355,16 @@ mod tests {
         assert_eq!(s.kind, ShellKind::Bash);
         assert_eq!(s.program, Path::new(p));
         let p = r"D:\ps\PWSH.EXE";
-        assert_eq!(
-            resolve_windows(p, &probe(&none)).unwrap().kind,
-            ShellKind::Pwsh
-        );
+        assert_eq!(resolve_windows(p, &probe(&none)).unwrap().kind, ShellKind::Pwsh);
     }
 
     #[test]
     fn quoting_and_argv() {
-        let sh = |kind| Shell {
-            kind,
-            program: PathBuf::from("x"),
-        };
+        let sh = |kind| Shell { kind, program: PathBuf::from("x") };
         assert_eq!(sh(ShellKind::Bash).quote_path(r"C:\a b\f"), "'C:/a b/f'");
         assert_eq!(sh(ShellKind::Pwsh).quote_path(r"C:\it's"), r"'C:\it''s'");
         assert_eq!(sh(ShellKind::Cmd).quote_path(r"C:\a b"), "\"C:\\a b\"");
-        assert_eq!(
-            sh(ShellKind::Bash).argv("echo \"a\"").unwrap(),
-            ["x", "-c", "echo \"a\""]
-        );
+        assert_eq!(sh(ShellKind::Bash).argv("echo \"a\"").unwrap(), ["x", "-c", "echo \"a\""]);
         assert!(sh(ShellKind::Cmd).argv("echo \"a\"").is_err());
         assert!(sh(ShellKind::Pwsh).argv("git x").unwrap()[5].contains("$LASTEXITCODE"));
         assert_eq!(quote_argument(r#"a "b\" c\"#), r#""a \"b\\\" c\\""#);
@@ -399,9 +374,7 @@ mod tests {
     fn msys_exclusion_keeps_the_users_value() {
         assert_eq!(msys_env_exclusion(None, std::iter::empty()), None);
         assert_eq!(
-            msys_env_exclusion(Some("X".into()), ["A", "B"].into_iter())
-                .unwrap()
-                .1,
+            msys_env_exclusion(Some("X".into()), ["A", "B"].into_iter()).unwrap().1,
             "A;B;X"
         );
     }

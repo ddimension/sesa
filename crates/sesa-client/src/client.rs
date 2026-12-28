@@ -548,10 +548,7 @@ impl Client {
     ) -> Result<Self> {
         let stream = LocalStream::connect(socket)
             .await
-            .map_err(|source| Error::Connect {
-                path: socket.display().to_string(),
-                source,
-            })?;
+            .map_err(|source| Error::Connect { path: socket.display().to_string(), source })?;
         // Credentials of the daemon (the peer of our socket): its pid is needed for reloads.
         let daemon_pid = stream.peer_cred().ok().map(|c| c.pid);
         let (mut rd, mut wr) = split(stream);
@@ -565,13 +562,9 @@ impl Client {
             reply = read_frame(&mut rd).await?;
         }
         let (role, daemon_version, mcp_exec, ssh_exec, exec_shell) = match reply {
-            HelloReply::Accepted(h) => (
-                h.role,
-                h.daemon_version,
-                h.mcp_exec,
-                h.ssh_exec.unwrap_or_default(),
-                h.exec_shell,
-            ),
+            HelloReply::Accepted(h) => {
+                (h.role, h.daemon_version, h.mcp_exec, h.ssh_exec.unwrap_or_default(), h.exec_shell)
+            }
             HelloReply::Rejected { code, message } => {
                 return Err(Error::Rejected { code, message });
             }
@@ -612,15 +605,7 @@ impl Client {
             s.closed.store(true, Ordering::SeqCst);
             p.clear();
         });
-        Ok(Self {
-            shared,
-            role,
-            daemon_pid,
-            daemon_version,
-            mcp_exec,
-            ssh_exec,
-            exec_shell,
-        })
+        Ok(Self { shared, role, daemon_pid, daemon_version, mcp_exec, ssh_exec, exec_shell })
     }
 
     fn hello(kind: ClientKind, auth: ClientAuth) -> ClientHello {
@@ -645,9 +630,7 @@ impl Client {
             socket,
             Self::hello(
                 kind,
-                ClientAuth::Approver {
-                    secret: SecretValue::new(secret.expose_secret()),
-                },
+                ClientAuth::Approver { secret: SecretValue::new(secret.expose_secret()) },
             ),
         )
         .await
@@ -663,9 +646,7 @@ impl Client {
             socket,
             Self::hello(
                 kind,
-                ClientAuth::AgentToken {
-                    token: SecretValue::new(token.expose_secret()),
-                },
+                ClientAuth::AgentToken { token: SecretValue::new(token.expose_secret()) },
             ),
         )
         .await
@@ -680,12 +661,8 @@ impl Client {
         let agent_id = key.agent_id().ok_or_else(|| {
             Error::Config("the key file has no agent id; run `sesa pair` first".into())
         })?;
-        Self::connect_signed(
-            socket,
-            Self::hello(kind, ClientAuth::Ed25519 { agent_id }),
-            Some(key),
-        )
-        .await
+        Self::connect_signed(socket, Self::hello(kind, ClientAuth::Ed25519 { agent_id }), Some(key))
+            .await
     }
 
     /// Connects as a CI workload with an OIDC token (ADR 0029). The daemon validates the token
@@ -694,12 +671,7 @@ impl Client {
     pub async fn connect_oidc(socket: &Path, jwt: &SecretString, kind: ClientKind) -> Result<Self> {
         Self::connect(
             socket,
-            Self::hello(
-                kind,
-                ClientAuth::Oidc {
-                    jwt: SecretValue::new(jwt.expose_secret()),
-                },
-            ),
+            Self::hello(kind, ClientAuth::Oidc { jwt: SecretValue::new(jwt.expose_secret()) }),
         )
         .await
     }
@@ -731,12 +703,7 @@ impl Client {
     pub async fn connect_pairing(socket: &Path, name: &str, kind: ClientKind) -> Result<Self> {
         Self::connect(
             socket,
-            Self::hello(
-                kind,
-                ClientAuth::Pairing {
-                    display_name: name.to_owned(),
-                },
-            ),
+            Self::hello(kind, ClientAuth::Pairing { display_name: name.to_owned() }),
         )
         .await
     }
@@ -806,9 +773,7 @@ impl Client {
         let answer = std::thread::scope(|scope| {
             scope
                 .spawn(|| {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()?;
+                    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
                     rt.block_on(async {
                         tokio::time::timeout(CONTROL_TIMEOUT, async {
                             let c =
@@ -832,9 +797,9 @@ impl Client {
                 Ok(())
             }
             #[cfg(windows)]
-            Ok(false) => Err(Error::Other(
-                "sesad does not take the stop request from this process".into(),
-            )),
+            Ok(false) => {
+                Err(Error::Other("sesad does not take the stop request from this process".into()))
+            }
             #[cfg(windows)]
             Err(e) => Err(e),
         }
@@ -864,18 +829,16 @@ impl Client {
         match self.call(request).await {
             Ok(Response::Ok) => Ok(true),
             Ok(r) => Err(Error::Unexpected(r.type_name())),
-            Err(Error::Server {
-                code: ErrorCode::Unsupported | ErrorCode::Forbidden,
-                ..
-            }) => Ok(false),
+            Err(Error::Server { code: ErrorCode::Unsupported | ErrorCode::Forbidden, .. }) => {
+                Ok(false)
+            }
             Err(e) => Err(e),
         }
     }
 
     #[cfg(unix)]
     fn required_pid(&self) -> Result<u32> {
-        self.daemon_pid
-            .ok_or_else(|| Error::Other("daemon pid unknown".into()))
+        self.daemon_pid.ok_or_else(|| Error::Other("daemon pid unknown".into()))
     }
 
     /// Makes this client (and all its clones) talk to the attached hub `hub` instead of the
@@ -926,10 +889,7 @@ impl Client {
                         | Request::RemoteLinks
                 ) =>
             {
-                Request::Hub {
-                    hub: hub.clone(),
-                    request: Box::new(body),
-                }
+                Request::Hub { hub: hub.clone(), request: Box::new(body) }
             }
             _ => body,
         };
@@ -942,11 +902,7 @@ impl Client {
             }
             p.insert(id, tx);
         }
-        let stream = ResponseStream {
-            id,
-            rx,
-            shared: self.shared.clone(),
-        };
+        let stream = ResponseStream { id, rx, shared: self.shared.clone() };
         let mut wr = self.shared.wr.lock().await;
         write_frame(&mut *wr, &RequestEnvelope { id, body }).await?;
         drop(wr);
@@ -1019,17 +975,9 @@ impl Client {
 
     fn verify_outcome(r: Response) -> Result<VerifyOutcome> {
         match check(r)? {
-            Response::Verified {
-                result,
-                grant_id,
-                item_name,
-                secret_id,
-            } => Ok(VerifyOutcome::Verified {
-                result,
-                grant_id,
-                item_name,
-                secret_id,
-            }),
+            Response::Verified { result, grant_id, item_name, secret_id } => {
+                Ok(VerifyOutcome::Verified { result, grant_id, item_name, secret_id })
+            }
             Response::AccessPending { request_id } => Ok(VerifyOutcome::Pending { request_id }),
             Response::AccessDenied { reason } => Ok(VerifyOutcome::Denied { reason }),
             r => Err(Error::Unexpected(r.type_name())),
@@ -1098,14 +1046,7 @@ impl Client {
         wait: bool,
     ) -> Result<CaptureApproval> {
         Self::capture_outcome(
-            self.call(Request::CaptureCommand {
-                command,
-                cwd,
-                captures,
-                reason,
-                wait,
-            })
-            .await?,
+            self.call(Request::CaptureCommand { command, cwd, captures, reason, wait }).await?,
         )
     }
 
@@ -1117,9 +1058,7 @@ impl Client {
         captures: Vec<String>,
         reason: String,
     ) -> Result<CaptureApproval> {
-        let mut out = self
-            .capture_command(command, cwd, captures, reason, true)
-            .await?;
+        let mut out = self.capture_command(command, cwd, captures, reason, true).await?;
         while let CaptureApproval::Pending { request_id } = out {
             out = Self::capture_outcome(self.call(Request::WaitDecision { request_id }).await?)?;
         }
@@ -1158,10 +1097,7 @@ impl Client {
 
     /// The vault password of an approved `ssh_exec` execution, once (for `sshpass -e`).
     pub async fn ssh_exec_password(&self, id: String) -> Result<SecretValue> {
-        match check(
-            self.call(Request::SshExecPassword { id, su: false })
-                .await?,
-        )? {
+        match check(self.call(Request::SshExecPassword { id, su: false }).await?)? {
             Response::SshExecPassword { password } => Ok(password),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1272,13 +1208,7 @@ impl Client {
 
     /// Scans the host again and returns the stored and the current keys; nothing changes.
     pub async fn host_rekey_preview(&self, host: String) -> Result<sesa_ipc::proto::RekeyPreview> {
-        match check(
-            self.call(Request::HostRekey {
-                host,
-                confirm: None,
-            })
-            .await?,
-        )? {
+        match check(self.call(Request::HostRekey { host, confirm: None }).await?)? {
             Response::HostRekey { preview } => Ok(preview),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1286,11 +1216,7 @@ impl Client {
 
     /// Replaces the stored keys when a fresh scan returns exactly the `confirmed` fingerprints.
     pub async fn host_rekey(&self, host: String, confirmed: Vec<String>) -> Result<()> {
-        self.call_ok(Request::HostRekey {
-            host,
-            confirm: Some(confirmed),
-        })
-        .await
+        self.call_ok(Request::HostRekey { host, confirm: Some(confirmed) }).await
     }
 
     /// Opens the pre-approved agent of a facts probe (approvers).
@@ -1304,8 +1230,7 @@ impl Client {
         output: Option<String>,
         error: Option<String>,
     ) -> Result<()> {
-        self.call_ok(Request::HostProbeFacts { id, output, error })
-            .await
+        self.call_ok(Request::HostProbeFacts { id, output, error }).await
     }
 
     pub async fn host_probe_close(&self, id: String) -> Result<()> {
@@ -1454,8 +1379,7 @@ impl Client {
         display_name: &str,
         public_key: Option<String>,
     ) -> Result<(RequestId, String)> {
-        self.pair_start_project(display_name, public_key, None, None)
-            .await
+        self.pair_start_project(display_name, public_key, None, None).await
     }
 
     /// Like [`Client::pair_start_with_key`], additionally naming the project root and agent
@@ -1467,8 +1391,7 @@ impl Client {
         project: Option<std::path::PathBuf>,
         agent_type: Option<String>,
     ) -> Result<(RequestId, String)> {
-        self.pair_start_scoped(display_name, public_key, project, agent_type, Vec::new())
-            .await
+        self.pair_start_scoped(display_name, public_key, project, agent_type, Vec::new()).await
     }
 
     /// Like [`Client::pair_start_project`], additionally proposing a search scope (entry
@@ -1551,10 +1474,7 @@ impl Client {
     /// Starts a login; prompts arrive on the returned stream (all with the request id).
     pub async fn login_start(&self, account: AccountId) -> Result<LoginStream> {
         let stream = self.call_stream(Request::LoginStart { account }).await?;
-        Ok(LoginStream {
-            client: self.clone(),
-            stream,
-        })
+        Ok(LoginStream { client: self.clone(), stream })
     }
 
     pub async fn login_input(&self, session: Uuid, value: SecretValue) -> Result<()> {
@@ -1577,14 +1497,7 @@ impl Client {
         secret: Option<SecretValue>,
         account: Option<AccountId>,
     ) -> Result<sesa_ipc::proto::ApproverPresenceInfo> {
-        match self
-            .call(Request::ApproverUnlock {
-                method,
-                secret,
-                account,
-            })
-            .await?
-        {
+        match self.call(Request::ApproverUnlock { method, secret, account }).await? {
             Response::ApproverPresence { info } => Ok(info),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1621,13 +1534,7 @@ impl Client {
         hash: &str,
         accept: bool,
     ) -> Result<Option<sesa_ipc::proto::PendingConfigInfo>> {
-        match self
-            .call(Request::ConfigDecide {
-                hash: hash.to_owned(),
-                accept,
-            })
-            .await?
-        {
+        match self.call(Request::ConfigDecide { hash: hash.to_owned(), accept }).await? {
             Response::ConfigPending { pending } => Ok(pending),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1640,13 +1547,7 @@ impl Client {
         account: Option<sesa_core::ids::AccountId>,
         drop_previous: bool,
     ) -> Result<sesa_ipc::proto::GrantsRekeyed> {
-        match self
-            .call(Request::GrantsRekey {
-                account,
-                drop_previous,
-            })
-            .await?
-        {
+        match self.call(Request::GrantsRekey { account, drop_previous }).await? {
             Response::GrantsRekeyed { result } => Ok(result),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -1658,10 +1559,7 @@ impl Client {
         &self,
     ) -> Result<(Option<String>, Vec<sesa_ipc::proto::HubTargetInfo>)> {
         match self.call(Request::HubTargets).await? {
-            Response::HubTargets {
-                public_key,
-                targets,
-            } => Ok((public_key, targets)),
+            Response::HubTargets { public_key, targets } => Ok((public_key, targets)),
             r => Err(Error::Unexpected(r.type_name())),
         }
     }
@@ -1698,10 +1596,7 @@ impl Client {
     }
 
     pub async fn hub_detach(&self, name: &str) -> Result<()> {
-        self.call_ok(Request::HubDetach {
-            name: name.to_owned(),
-        })
-        .await
+        self.call_ok(Request::HubDetach { name: name.to_owned() }).await
     }
 
     /// The stdio links of the daemon to `sesa remote` hosts (ADR 0040 point 9).
@@ -1737,17 +1632,11 @@ impl Client {
     }
 
     pub async fn remote_link_remove(&self, name: &str) -> Result<()> {
-        self.call_ok(Request::RemoteLinkRemove {
-            name: name.to_owned(),
-        })
-        .await
+        self.call_ok(Request::RemoteLinkRemove { name: name.to_owned() }).await
     }
 
     pub async fn hub_tunnel_restart(&self, name: &str) -> Result<()> {
-        self.call_ok(Request::HubTunnelRestart {
-            name: name.to_owned(),
-        })
-        .await
+        self.call_ok(Request::HubTunnelRestart { name: name.to_owned() }).await
     }
 
     pub async fn lock(&self, account: Option<AccountId>) -> Result<()> {
@@ -1776,14 +1665,7 @@ impl Client {
         pin: Option<SecretValue>,
         lifetime_secs: Option<u64>,
     ) -> Result<()> {
-        self.call_ok(Request::SetQuickUnlock {
-            account,
-            enable,
-            method,
-            pin,
-            lifetime_secs,
-        })
-        .await
+        self.call_ok(Request::SetQuickUnlock { account, enable, method, pin, lifetime_secs }).await
     }
 
     /// Unlocks a locked account from the key held in memory (PIN, or polkit / fingerprint).
@@ -1840,18 +1722,8 @@ impl Client {
         request_id: RequestId,
         decision: SendDecision,
     ) -> Result<SendApproved> {
-        match self
-            .call(Request::DecideSend {
-                request_id,
-                decision,
-            })
-            .await?
-        {
-            Response::SendCreated {
-                send,
-                url,
-                password,
-            } => Ok(SendApproved {
+        match self.call(Request::DecideSend { request_id, decision }).await? {
+            Response::SendCreated { send, url, password } => Ok(SendApproved {
                 send,
                 url: url.into_inner(),
                 password: password.map(|p| p.into_inner()),
@@ -1870,8 +1742,7 @@ impl Client {
 
     /// Deletes a Send on the server.
     pub async fn revoke_send(&self, id: &str) -> Result<()> {
-        self.call_ok(Request::RevokeSend { id: id.to_owned() })
-            .await
+        self.call_ok(Request::RevokeSend { id: id.to_owned() }).await
     }
 
     pub async fn list_agents(&self) -> Result<Vec<AgentInfo>> {
@@ -1887,8 +1758,7 @@ impl Client {
         agent_id: AgentId,
         trust: sesa_core::model::RelayTrust,
     ) -> Result<()> {
-        self.call_ok(Request::SetRelayTrust { agent_id, trust })
-            .await
+        self.call_ok(Request::SetRelayTrust { agent_id, trust }).await
     }
 
     /// Sets or clears (`None` = inherit) the trust override of an agent for requests through a
@@ -1898,16 +1768,13 @@ impl Client {
         agent_id: AgentId,
         trust: Option<sesa_core::model::RelayTrust>,
     ) -> Result<()> {
-        self.call_ok(Request::SetRemoteTrust { agent_id, trust })
-            .await
+        self.call_ok(Request::SetRemoteTrust { agent_id, trust }).await
     }
 
     /// `(desktop id, name)` of the daemon behind this connection (pairing role, ADR 0018).
     pub async fn desktop_info(&self) -> Result<(String, String)> {
         match self.call(Request::DesktopInfo).await? {
-            Response::Desktop {
-                desktop_id, name, ..
-            } => Ok((desktop_id, name)),
+            Response::Desktop { desktop_id, name, .. } => Ok((desktop_id, name)),
             r => check(r).and_then(|r| Err(Error::Unexpected(r.type_name()))),
         }
     }
@@ -1917,11 +1784,7 @@ impl Client {
     }
 
     pub async fn set_renew_interval(&self, agent_id: AgentId, renew_secs: u64) -> Result<()> {
-        self.call_ok(Request::SetRenewInterval {
-            agent_id,
-            renew_secs,
-        })
-        .await
+        self.call_ok(Request::SetRenewInterval { agent_id, renew_secs }).await
     }
 
     pub async fn list_all_grants(&self) -> Result<Vec<Grant>> {
@@ -1974,10 +1837,7 @@ impl Client {
 
     /// Edits an active grant; returns the updated grant.
     pub async fn update_grant(&self, grant_id: GrantId, changes: GrantChanges) -> Result<Grant> {
-        match self
-            .call(Request::UpdateGrant { grant_id, changes })
-            .await?
-        {
+        match self.call(Request::UpdateGrant { grant_id, changes }).await? {
             Response::GrantUpdated { grant } => Ok(*grant),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -2037,15 +1897,9 @@ impl Client {
             })
             .await?
         {
-            Response::SearchResults {
-                items,
-                total,
-                next_cursor,
-            } => Ok(SearchPage {
-                items,
-                total,
-                next_cursor,
-            }),
+            Response::SearchResults { items, total, next_cursor } => {
+                Ok(SearchPage { items, total, next_cursor })
+            }
             r => Err(Error::Unexpected(r.type_name())),
         }
     }
@@ -2053,19 +1907,9 @@ impl Client {
     /// State of the ssh-agent and its identities (approver).
     pub async fn ssh_agent_info(&self) -> Result<SshAgentStatus> {
         match self.call(Request::SshAgentInfo).await? {
-            Response::SshAgentInfo {
-                enabled,
-                running,
-                socket,
-                expose,
-                identities,
-            } => Ok(SshAgentStatus {
-                enabled,
-                running,
-                socket,
-                expose,
-                identities,
-            }),
+            Response::SshAgentInfo { enabled, running, socket, expose, identities } => {
+                Ok(SshAgentStatus { enabled, running, socket, expose, identities })
+            }
             r => Err(Error::Unexpected(r.type_name())),
         }
     }
@@ -2094,13 +1938,7 @@ impl Client {
         spec: &str,
         this_level_only: bool,
     ) -> Result<sesa_ipc::proto::ScopeEntryInfo> {
-        match self
-            .call(Request::ScopeResolve {
-                spec: spec.to_owned(),
-                this_level_only,
-            })
-            .await?
-        {
+        match self.call(Request::ScopeResolve { spec: spec.to_owned(), this_level_only }).await? {
             Response::ScopeResolved { entry } => Ok(entry),
             r => Err(Error::Unexpected(r.type_name())),
         }
@@ -2155,15 +1993,9 @@ impl Client {
                 status,
                 origin,
                 hint,
-            } => Ok(CreatedSecret {
-                secret_id,
-                grant_id,
-                selector,
-                item_name,
-                status,
-                origin,
-                hint,
-            }),
+            } => {
+                Ok(CreatedSecret { secret_id, grant_id, selector, item_name, status, origin, hint })
+            }
             r => Err(Error::Unexpected(r.type_name())),
         }
     }
@@ -2199,19 +2031,10 @@ impl Client {
         secret_id: SecretId,
         placement: Placement,
     ) -> Result<(AccountId, Uuid, String, Vec<String>)> {
-        match self
-            .call(Request::InboxPlace {
-                secret_id,
-                placement,
-            })
-            .await?
-        {
-            Response::Placed {
-                account,
-                item_id,
-                item_name,
-                notes,
-            } => Ok((account, item_id, item_name, notes)),
+        match self.call(Request::InboxPlace { secret_id, placement }).await? {
+            Response::Placed { account, item_id, item_name, notes } => {
+                Ok((account, item_id, item_name, notes))
+            }
             r => Err(Error::Unexpected(r.type_name())),
         }
     }
@@ -2223,12 +2046,9 @@ impl Client {
         confirm: sesa_core::item_policy::ConfirmMode,
     ) -> Result<(AccountId, Uuid, String)> {
         match self.call(Request::SetItemPolicy { item, confirm }).await? {
-            Response::ItemPolicy {
-                account,
-                item_id,
-                item_name,
-                ..
-            } => Ok((account, item_id, item_name)),
+            Response::ItemPolicy { account, item_id, item_name, .. } => {
+                Ok((account, item_id, item_name))
+            }
             r => Err(Error::Unexpected(r.type_name())),
         }
     }

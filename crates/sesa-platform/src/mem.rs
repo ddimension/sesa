@@ -21,11 +21,7 @@ pub fn lock(buf: &[u8]) -> io::Result<()> {
     let ok =
         unsafe { windows_sys::Win32::System::Memory::VirtualLock(buf.as_ptr().cast(), buf.len()) }
             != 0;
-    if ok {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    if ok { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
 /// Undoes [`lock`] for the same slice.

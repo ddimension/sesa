@@ -109,17 +109,11 @@ mod tests {
     async fn started_waits_for_ready_and_stops() {
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("args");
-        let p = script(
-            d.path(),
-            &format!("echo \"$@\" > {}; printf x; sleep 30", out.display()),
-        );
+        let p = script(d.path(), &format!("echo \"$@\" > {}; printf x; sleep 30", out.display()));
         let a = TtyAgent::start_with(&p, true, Duration::from_secs(5)).await;
         assert!(a.is_running());
         let args = std::fs::read_to_string(&out).unwrap();
-        assert!(
-            args.contains(&format!("--process {}", std::process::id())),
-            "{args}"
-        );
+        assert!(args.contains(&format!("--process {}", std::process::id())), "{args}");
         assert!(args.contains("--fallback") && args.contains("--notify-fd 1"));
         a.stop().await;
     }

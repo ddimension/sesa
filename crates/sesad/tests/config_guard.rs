@@ -116,10 +116,7 @@ async fn stricter_applies_and_weaker_is_held_then_accepted() {
     };
     let p = pending.expect("pending");
     assert_eq!(
-        p.weakenings
-            .iter()
-            .map(|w| w.key.as_str())
-            .collect::<Vec<_>>(),
+        p.weakenings.iter().map(|w| w.key.as_str()).collect::<Vec<_>>(),
         ["policy.max_grant", "policy.allow_reveal"]
     );
     assert_eq!(p.weakenings[1].accepted, "false");
@@ -135,50 +132,28 @@ async fn stricter_applies_and_weaker_is_held_then_accepted() {
     assert_eq!(report.config.pending_keys.len(), 2);
 
     // wrong hash: conflict, nothing changes
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: "00".into(),
-            accept: true,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: "00".into(), accept: true }).await;
     assert_eq!(code(&r), Some(ErrorCode::Conflict), "{r:?}");
     assert!(reveal_disabled(&reveal(&mut agent).await));
 
     // the file changed after it was recorded (no reload yet): conflict
     std::fs::write(&h.config_path, format!("{weak}\n# edited\n")).unwrap();
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: p.hash.clone(), accept: true }).await;
     assert_eq!(code(&r), Some(ErrorCode::Conflict), "{r:?}");
     std::fs::write(&h.config_path, &weak).unwrap();
 
     // right hash: accepted, applied, snapshot updated, event pushed
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: p.hash.clone(), accept: true }).await;
     assert_eq!(r, Response::ConfigPending { pending: None });
     assert!(h.daemon.config().policy.allow_reveal);
     assert_eq!(h.daemon.config().policy.max_grant_secs, Some(7200));
     assert!(!reveal_disabled(&reveal(&mut agent).await));
     assert!(snapshot(&h).contains("allow_reveal = true"));
     assert!(kinds(&h).contains(&AuditKind::ConfigChangeAccepted));
-    let ev = ap
-        .event_where(|e| matches!(e, Event::ConfigPendingChanged { pending: None }))
-        .await;
+    let ev = ap.event_where(|e| matches!(e, Event::ConfigPendingChanged { pending: None })).await;
     assert!(matches!(ev, Event::ConfigPendingChanged { .. }));
     // deciding twice: conflict
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash,
-            accept: true,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: p.hash, accept: true }).await;
     assert_eq!(code(&r), Some(ErrorCode::Conflict));
 }
 
@@ -190,30 +165,16 @@ async fn reject_keeps_the_strict_values_until_the_file_changes() {
     std::fs::write(&h.config_path, &weak).unwrap();
     h.daemon.reload_config().await.unwrap();
     let p = h.daemon.config_pending().unwrap();
-    let r = ap
-        .call(Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: false,
-        })
-        .await;
+    let r = ap.call(Request::ConfigDecide { hash: p.hash.clone(), accept: false }).await;
     assert_eq!(r, Response::ConfigPending { pending: None });
     assert!(!h.daemon.config().policy.allow_reveal);
     assert!(kinds(&h).contains(&AuditKind::ConfigChangeRejected));
     // a reload of the same file does not announce it again
-    let held = kinds(&h)
-        .iter()
-        .filter(|k| **k == AuditKind::ConfigChangeHeld)
-        .count();
+    let held = kinds(&h).iter().filter(|k| **k == AuditKind::ConfigChangeHeld).count();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.held, vec!["policy.allow_reveal"]);
     assert!(h.daemon.config_pending().is_none());
-    assert_eq!(
-        kinds(&h)
-            .iter()
-            .filter(|k| **k == AuditKind::ConfigChangeHeld)
-            .count(),
-        held
-    );
+    assert_eq!(kinds(&h).iter().filter(|k| **k == AuditKind::ConfigChangeHeld).count(), held);
     assert!(!h.daemon.config().policy.allow_reveal);
     // another edit asks again
     std::fs::write(&h.config_path, format!("{weak}\n# again\n")).unwrap();
@@ -231,11 +192,8 @@ async fn a_second_change_replaces_the_pending_one() {
     std::fs::write(&h.config_path, cfg_with("allow_reveal = true")).unwrap();
     h.daemon.reload_config().await.unwrap();
     let first = h.daemon.config_pending().unwrap();
-    std::fs::write(
-        &h.config_path,
-        cfg_with("allow_reveal = true\nverify_max_per_hour = 50"),
-    )
-    .unwrap();
+    std::fs::write(&h.config_path, cfg_with("allow_reveal = true\nverify_max_per_hour = 50"))
+        .unwrap();
     h.daemon.reload_config().await.unwrap();
     let second = h.daemon.config_pending().unwrap();
     assert_ne!(first.hash, second.hash);
@@ -256,22 +214,14 @@ async fn cli_approver_needs_a_session_to_decide() {
     assert_eq!(p.weakenings[0].key, "send.allowed");
     let (mut ap, reply) = Client::connect(
         h.daemon.socket_path(),
-        ClientAuth::Approver {
-            secret: SecretValue::new(h.secret()),
-        },
+        ClientAuth::Approver { secret: SecretValue::new(h.secret()) },
     )
     .await;
     assert!(matches!(reply, HelloReply::Accepted(_)));
     for req in [
         Request::ConfigPending,
-        Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: true,
-        },
-        Request::ConfigDecide {
-            hash: p.hash.clone(),
-            accept: false,
-        },
+        Request::ConfigDecide { hash: p.hash.clone(), accept: true },
+        Request::ConfigDecide { hash: p.hash.clone(), accept: false },
     ] {
         let r = ap.call(req).await;
         assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
@@ -288,16 +238,8 @@ async fn agents_cannot_see_or_decide() {
     std::fs::write(&h.config_path, cfg_with("allow_reveal = true")).unwrap();
     h.daemon.reload_config().await.unwrap();
     let p = h.daemon.config_pending().unwrap();
-    assert_eq!(
-        code(&agent.call(Request::ConfigPending).await),
-        Some(ErrorCode::Forbidden)
-    );
-    let r = agent
-        .call(Request::ConfigDecide {
-            hash: p.hash,
-            accept: true,
-        })
-        .await;
+    assert_eq!(code(&agent.call(Request::ConfigPending).await), Some(ErrorCode::Forbidden));
+    let r = agent.call(Request::ConfigDecide { hash: p.hash, accept: true }).await;
     assert_eq!(code(&r), Some(ErrorCode::Forbidden));
     assert!(h.daemon.config_pending().is_some());
 }
@@ -307,11 +249,8 @@ async fn instance_url_change_is_held() {
     let h = H::unlocked().await;
     let mut ap = h.approver().await;
     let n = h.factory.created_count();
-    std::fs::write(
-        &h.config_path,
-        BASE_CONFIG.replace("vault.home.example", "evil.example"),
-    )
-    .unwrap();
+    std::fs::write(&h.config_path, BASE_CONFIG.replace("vault.home.example", "evil.example"))
+        .unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.held, vec!["instance.home.url"]);
     assert_eq!(h.factory.created_count(), n);
@@ -319,10 +258,7 @@ async fn instance_url_change_is_held() {
     else {
         panic!()
     };
-    assert_eq!(
-        report.accounts[0].instance_url,
-        "https://vault.home.example"
-    );
+    assert_eq!(report.accounts[0].instance_url, "https://vault.home.example");
     // adding a new instance and account is not a weakening
     let more = format!(
         "{BASE_CONFIG}\n[[instance]]\nid = \"other\"\nurl = \"https://o.example\"\n[[account]]\nid = \"bob\"\ninstance = \"other\"\nemail = \"b@x\"\n"
@@ -375,20 +311,11 @@ async fn restart_guards_against_the_snapshot_and_the_start_flag_accepts() {
     let d = start_on(&state, &sock, &h.config_path, true).await;
     assert!(d.config().policy.allow_reveal);
     assert!(d.config_pending().is_none());
-    let ev = d
-        .audit_tail(100)
-        .into_iter()
-        .rfind(|e| e.kind == AuditKind::ConfigAccepted)
-        .unwrap();
+    let ev = d.audit_tail(100).into_iter().rfind(|e| e.kind == AuditKind::ConfigAccepted).unwrap();
     assert_eq!(ev.detail.as_deref(), Some("reason=start_flag"));
     let secret = sesad::approver::read(&state).unwrap();
-    let (mut ap, _) = Client::connect(
-        &sock,
-        ClientAuth::Approver {
-            secret: SecretValue::new(secret),
-        },
-    )
-    .await;
+    let (mut ap, _) =
+        Client::connect(&sock, ClientAuth::Approver { secret: SecretValue::new(secret) }).await;
     // (the default presence setting of BASE_CONFIG is off)
     let Response::StatusReport { report } = ap.call(Request::StatusReport { window: None }).await
     else {
@@ -417,18 +344,9 @@ async fn missing_or_corrupt_snapshot_falls_back_to_the_defaults() {
     let d = start_on(&state, &sock, &h.config_path, false).await;
     assert!(!d.config().policy.allow_reveal);
     // the BASE_CONFIG presence switch is weaker than the default (required) as well
-    let keys: Vec<_> = d
-        .config_pending()
-        .unwrap()
-        .weakenings
-        .into_iter()
-        .map(|w| w.key)
-        .collect();
+    let keys: Vec<_> = d.config_pending().unwrap().weakenings.into_iter().map(|w| w.key).collect();
     assert!(keys.contains(&"policy.allow_reveal".to_owned()), "{keys:?}");
-    assert!(
-        keys.contains(&"approver.cli_presence".to_owned()),
-        "{keys:?}"
-    );
+    assert!(keys.contains(&"approver.cli_presence".to_owned()), "{keys:?}");
     d.shutdown().await;
 
     // corrupt: same
@@ -457,23 +375,16 @@ async fn mcp_exec_limits_come_with_the_hello_and_follow_the_guard() {
             let (_, reply) = Client::connect_kind(
                 &sock,
                 kind,
-                ClientAuth::AgentToken {
-                    token: SecretValue::new(token),
-                },
+                ClientAuth::AgentToken { token: SecretValue::new(token) },
             )
             .await;
-            let HelloReply::Accepted(h) = reply else {
-                panic!("{reply:?}")
-            };
+            let HelloReply::Accepted(h) = reply else { panic!("{reply:?}") };
             h.mcp_exec
         }
     };
     assert_eq!(
         hello(ClientKind::Mcp).await,
-        Some(McpExecLimits {
-            default_secs: 300,
-            max_secs: 3600
-        })
+        Some(McpExecLimits { default_secs: 300, max_secs: 3600 })
     );
     assert_eq!(hello(ClientKind::Cli).await, None);
 
@@ -487,10 +398,7 @@ async fn mcp_exec_limits_come_with_the_hello_and_follow_the_guard() {
     assert!(rep.held.is_empty(), "{:?}", rep.held);
     assert_eq!(
         hello(ClientKind::Mcp).await,
-        Some(McpExecLimits {
-            default_secs: 60,
-            max_secs: 600
-        })
+        Some(McpExecLimits { default_secs: 60, max_secs: 600 })
     );
 
     // raising is held: the accepted maximum stays, the default is capped by it
@@ -503,10 +411,7 @@ async fn mcp_exec_limits_come_with_the_hello_and_follow_the_guard() {
     assert_eq!(rep.held, vec!["mcp.max_exec_timeout"]);
     assert_eq!(
         hello(ClientKind::Mcp).await,
-        Some(McpExecLimits {
-            default_secs: 600,
-            max_secs: 600
-        })
+        Some(McpExecLimits { default_secs: 600, max_secs: 600 })
     );
 }
 
@@ -522,13 +427,9 @@ async fn exec_shell_comes_from_the_daemon_and_follows_the_guard() {
         let sock = h.daemon.socket_path().to_path_buf();
         let token = token.clone();
         async move {
-            let auth = ClientAuth::AgentToken {
-                token: SecretValue::new(token),
-            };
+            let auth = ClientAuth::AgentToken { token: SecretValue::new(token) };
             let (_, reply) = Client::connect_kind(&sock, kind, auth).await;
-            let HelloReply::Accepted(h) = reply else {
-                panic!("{reply:?}")
-            };
+            let HelloReply::Accepted(h) = reply else { panic!("{reply:?}") };
             h.exec_shell
         }
     };
@@ -536,29 +437,15 @@ async fn exec_shell_comes_from_the_daemon_and_follows_the_guard() {
     assert_eq!(hello(ClientKind::Cli).await.as_deref(), Some("auto"));
     assert_eq!(hello(ClientKind::Gui).await, None);
 
-    let custom = if cfg!(windows) {
-        r"C:\tools\bash.exe"
-    } else {
-        "/opt/tools/bash"
-    };
+    let custom = if cfg!(windows) { r"C:\tools\bash.exe" } else { "/opt/tools/bash" };
     std::fs::write(&h.config_path, base(custom)).unwrap();
     let rep = h.daemon.reload_config().await.unwrap();
     assert_eq!(rep.held, vec!["exec.shell"]);
     assert_eq!(hello(ClientKind::Mcp).await.as_deref(), Some("auto"));
-    assert_eq!(
-        agent.call(Request::ExecShell).await,
-        Response::ExecShell {
-            shell: "auto".into()
-        }
-    );
+    assert_eq!(agent.call(Request::ExecShell).await, Response::ExecShell { shell: "auto".into() });
 
     // confirmed: a connection made before sees it by request
     h.reload_accepting().await;
     assert_eq!(hello(ClientKind::Cli).await.as_deref(), Some(custom));
-    assert_eq!(
-        agent.call(Request::ExecShell).await,
-        Response::ExecShell {
-            shell: custom.into()
-        }
-    );
+    assert_eq!(agent.call(Request::ExecShell).await, Response::ExecShell { shell: custom.into() });
 }

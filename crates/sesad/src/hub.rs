@@ -160,11 +160,7 @@ fn clean_line(text: &str) -> Option<String> {
 fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
-    let mut f = crate::os::private_options()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&tmp)?;
+    let mut f = crate::os::private_options().create(true).write(true).truncate(true).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -325,22 +321,10 @@ impl Inner {
             }
             let status = Arc::new(Mutex::new(Status::new()));
             let restart = Arc::new(Notify::new());
-            let task = tokio::spawn(supervise(
-                g.clone(),
-                env.clone(),
-                status.clone(),
-                restart.clone(),
-            ));
+            let task =
+                tokio::spawn(supervise(g.clone(), env.clone(), status.clone(), restart.clone()));
             tracing::info!(gateway = %g.name, ssh = %g.ssh, "hub tunnel started");
-            tunnels.insert(
-                g.name.clone(),
-                Tunnel {
-                    cfg: g.clone(),
-                    status,
-                    restart,
-                    task,
-                },
-            );
+            tunnels.insert(g.name.clone(), Tunnel { cfg: g.clone(), status, restart, task });
         }
     }
 
@@ -357,17 +341,13 @@ impl Inner {
             .iter()
             .map(|g| {
                 let st = tunnels.get(&g.name).map(|t| lock(&t.status).clone());
-                let relay = pairings
-                    .get(&g.name)
-                    .and_then(|id| self.relay_record(*id).map(|a| (*id, a)));
+                let relay =
+                    pairings.get(&g.name).and_then(|id| self.relay_record(*id).map(|a| (*id, a)));
                 HubGatewayReport {
                     name: g.name.clone(),
                     ssh: g.ssh.clone(),
                     trust: g.trust.as_str().to_owned(),
-                    state: st
-                        .as_ref()
-                        .map_or("stopped", |s| s.state.as_str())
-                        .to_owned(),
+                    state: st.as_ref().map_or("stopped", |s| s.state.as_str()).to_owned(),
                     since: st.as_ref().map(|s| s.since),
                     last_connect: st.as_ref().and_then(|s| s.last_connect),
                     last_error: st.as_ref().and_then(|s| s.last_error.clone()),
@@ -476,10 +456,8 @@ async fn supervise(
                     .spawn();
                 match spawned {
                     Err(e) => {
-                        error = Some(format!(
-                            "cannot start {}: {e}",
-                            t.ssh_program.to_string_lossy()
-                        ))
+                        error =
+                            Some(format!("cannot start {}: {e}", t.ssh_program.to_string_lossy()))
                     }
                     Ok(mut child) => {
                         lock(&status).pid = child.id();
@@ -580,9 +558,7 @@ async fn supervise(
             s.last_error = error;
             s.failures = failures;
             s.set(TunnelState::Backoff);
-            s.next_retry = chrono::Duration::from_std(delay)
-                .ok()
-                .map(|d| Utc::now() + d);
+            s.next_retry = chrono::Duration::from_std(delay).ok().map(|d| Utc::now() + d);
         }
         tracing::warn!(gateway = %gw.name, retry_in_secs = delay.as_secs(), "hub tunnel down: {msg}");
         tokio::select! {

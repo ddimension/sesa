@@ -87,10 +87,8 @@ impl Fixture {
         for (name, body) in [("sesa", fake_sesa(version)), ("sesad", fake_sesad(version))] {
             std::fs::write(d.join(name), &body).unwrap();
             std::fs::set_permissions(d.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
-            let h: String = Sha256::digest(body.as_bytes())
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let h: String =
+                Sha256::digest(body.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
             sums.push_str(&format!("{h}  {name}\n"));
         }
         std::fs::write(d.join("SHA256SUMS"), sums).unwrap();
@@ -191,29 +189,13 @@ fn dry_run_changes_nothing() {
     assert_eq!(v["dry_run"], true);
     assert_eq!(step(&v, "install").unwrap()["state"], "planned");
     let inc = step(&v, "ssh_include").unwrap();
+    assert!(inc["detail"].as_str().unwrap().contains("+ Include config.d/sesa"));
     assert!(
-        inc["detail"]
-            .as_str()
-            .unwrap()
-            .contains("+ Include config.d/sesa")
+        step(&v, "ssh_managed").unwrap()["detail"].as_str().unwrap().contains("RemoteForward ")
     );
-    assert!(
-        step(&v, "ssh_managed").unwrap()["detail"]
-            .as_str()
-            .unwrap()
-            .contains("RemoteForward ")
-    );
-    assert!(
-        step(&v, "remote_config").unwrap()["detail"]
-            .as_str()
-            .unwrap()
-            .contains("+ [relay]")
-    );
+    assert!(step(&v, "remote_config").unwrap()["detail"].as_str().unwrap().contains("+ [relay]"));
     // Nothing was written, locally or remotely.
-    assert_eq!(
-        read(&f.p("home/.ssh/config")),
-        "Host *\n    ForwardAgent no\n"
-    );
+    assert_eq!(read(&f.p("home/.ssh/config")), "Host *\n    ForwardAgent no\n");
     assert!(!f.p("home/.ssh/config.d/sesa").exists());
     assert!(!f.p("state/remotes.json").exists());
     assert!(!f.p("remote/.local/bin/sesa").exists());
@@ -240,19 +222,13 @@ fn add_list_status_upgrade_remove() {
     // Binaries installed atomically with mode 0755, no temp files left.
     let bin = f.p("remote/.local/bin");
     for n in ["sesa", "sesad"] {
-        assert_eq!(
-            std::fs::metadata(bin.join(n)).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
+        assert_eq!(std::fs::metadata(bin.join(n)).unwrap().permissions().mode() & 0o777, 0o755);
         assert_eq!(read(&bin.join(n)), read(&f.p("src").join(n)));
     }
     assert_eq!(std::fs::read_dir(&bin).unwrap().count(), 2);
     // Remote forward dir (0700) and relay config.
     let fwd = f.fwd_dir();
-    assert_eq!(
-        std::fs::metadata(&fwd).unwrap().permissions().mode() & 0o777,
-        0o700
-    );
+    assert_eq!(std::fs::metadata(&fwd).unwrap().permissions().mode() & 0o777, 0o700);
     assert!(
         read(&f.p("remote/.config/sesa/config.toml"))
             .contains(&format!("[relay]\nforward_dir = \"{}\"", fwd.display()))
@@ -274,22 +250,14 @@ fn add_list_status_upgrade_remove() {
         f.p("home/.ssh/sesa-cm").display()
     )));
     assert_eq!(
-        std::fs::metadata(f.p("home/.ssh/sesa-cm"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
+        std::fs::metadata(f.p("home/.ssh/sesa-cm")).unwrap().permissions().mode() & 0o777,
         0o700
     );
     assert_eq!(baks(&f.p("home/.ssh")), 1);
     let bak = std::fs::read_dir(f.p("home/.ssh"))
         .unwrap()
         .filter_map(Result::ok)
-        .find(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("config.sesa-bak-")
-        })
+        .find(|e| e.file_name().to_string_lossy().starts_with("config.sesa-bak-"))
         .unwrap();
     assert_eq!(read(&bak.path()), original);
     // Record.
@@ -301,18 +269,9 @@ fn add_list_status_upgrade_remove() {
     let before = (read(&f.p("home/.ssh/config")), managed.clone());
     let v = f.add_ok(&["--yes"]);
     assert_eq!(v["already_paired"], true);
-    assert_eq!(
-        (
-            read(&f.p("home/.ssh/config")),
-            read(&f.p("home/.ssh/config.d/sesa"))
-        ),
-        before
-    );
+    assert_eq!((read(&f.p("home/.ssh/config")), read(&f.p("home/.ssh/config.d/sesa"))), before);
     assert_eq!(baks(&f.p("home/.ssh")), 1);
-    assert!(
-        !f.p("remote/pkill.log").exists(),
-        "no relay restart without an upgrade"
-    );
+    assert!(!f.p("remote/pkill.log").exists(), "no relay restart without an upgrade");
 
     // list / status.
     let l = f.ok(&["list"]);
@@ -341,10 +300,7 @@ fn add_list_status_upgrade_remove() {
     let u = f.ok(&["upgrade", "fakehost", "--yes", "--source", &src]);
     assert_eq!(u["remotes"][0]["upgraded"], true);
     assert!(read(&bin.join("sesad")).contains("0.0.2+fake2"));
-    assert!(
-        read(&f.p("remote/pkill.log")).contains("-x sesad"),
-        "relay restarted"
-    );
+    assert!(read(&f.p("remote/pkill.log")).contains("-x sesad"), "relay restarted");
     let rec: serde_json::Value = serde_json::from_str(&read(&f.p("state/remotes.json"))).unwrap();
     assert_eq!(rec["remotes"][0]["version"], "0.0.2+fake2");
 
@@ -364,13 +320,7 @@ fn add_list_status_upgrade_remove() {
 fn custom_ssh_config_uses_an_absolute_include() {
     let f = Fixture::new();
     let cfg = f.p("custom/ssh_config");
-    let v = f.add_ok(&[
-        "--yes",
-        "--ssh-config",
-        cfg.to_str().unwrap(),
-        "--name",
-        "custom",
-    ]);
+    let v = f.add_ok(&["--yes", "--ssh-config", cfg.to_str().unwrap(), "--name", "custom"]);
     assert_eq!(v["name"], "custom");
     let text = read(&cfg);
     assert_eq!(
@@ -398,18 +348,13 @@ fn an_existing_forward_in_the_user_config_is_not_duplicated() {
 fn unreachable_host_and_bad_input_fail_cleanly() {
     let f = Fixture::new();
     let mut c = f.command();
-    c.env("FAKE_SSH_FAIL", "1")
-        .args(["add", "down", "--yes", "--source", &f.src_arg()]);
+    c.env("FAKE_SSH_FAIL", "1").args(["add", "down", "--yes", "--source", &f.src_arg()]);
     let o = c.output().unwrap();
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("ssh could not connect"));
     assert!(!f.p("home/.ssh").exists());
     assert!(!f.remote(&["add", "bad@host", "--yes"]).status.success());
-    assert!(
-        !f.remote(&["add", "-oProxyCommand=x", "--yes"])
-            .status
-            .success()
-    );
+    assert!(!f.remote(&["add", "-oProxyCommand=x", "--yes"]).status.success());
     let o = f.remote(&["remove", "nope", "--yes"]);
     assert!(String::from_utf8_lossy(&o.stderr).contains("no remote named nope"));
 }

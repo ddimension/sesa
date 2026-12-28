@@ -80,11 +80,7 @@ pub struct ItemPolicy {
 }
 
 fn one_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 impl ItemPolicy {
@@ -136,9 +132,7 @@ pub fn validate_container_name(name: &str) -> Result<String, String> {
         return Err("the name must not be empty".into());
     }
     if n.chars().count() > MAX_CONTAINER_NAME {
-        return Err(format!(
-            "the name is too long (at most {MAX_CONTAINER_NAME} characters)"
-        ));
+        return Err(format!("the name is too long (at most {MAX_CONTAINER_NAME} characters)"));
     }
     if n.chars().any(char::is_control) {
         return Err("the name must not contain control characters".into());
@@ -176,23 +170,14 @@ mod tests {
         assert_eq!(off.render(), "format: sesa/1");
         assert!(ItemPolicy::parse("format: sesa/2\nconfirm: always").is_none());
         // fail closed on a garbled value
-        assert_eq!(
-            ItemPolicy::parse("confirm: sometimes").unwrap().confirm,
-            ConfirmMode::Always
-        );
-        assert_eq!(
-            "always".parse::<ConfirmMode>().unwrap(),
-            ConfirmMode::Always
-        );
+        assert_eq!(ItemPolicy::parse("confirm: sometimes").unwrap().confirm, ConfirmMode::Always);
+        assert_eq!("always".parse::<ConfirmMode>().unwrap(), ConfirmMode::Always);
         assert!("x".parse::<ConfirmMode>().is_err());
     }
 
     #[test]
     fn container_names() {
-        assert_eq!(
-            validate_container_name(" Infra/Switches ").unwrap(),
-            "Infra/Switches"
-        );
+        assert_eq!(validate_container_name(" Infra/Switches ").unwrap(), "Infra/Switches");
         for bad in ["", "  ", "/a", "a/", "a//b", "a/ /b", "a\nb"] {
             assert!(validate_container_name(bad).is_err(), "{bad:?}");
         }

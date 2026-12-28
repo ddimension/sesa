@@ -66,8 +66,7 @@ impl HelperState {
         let now = Instant::now();
         let h = cred_hash(username, secret);
         m.get(&(kind, server.to_owned())).is_some_and(|v| {
-            v.iter()
-                .any(|(t, x)| now.saturating_duration_since(*t) < SERVED_TTL && *x == h)
+            v.iter().any(|(t, x)| now.saturating_duration_since(*t) < SERVED_TTL && *x == h)
         })
     }
 }
@@ -86,10 +85,7 @@ pub struct HelperRequest {
 
 /// Removes control characters and whitespace and limits the length (command strings).
 fn clean_token(s: &str, max: usize) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() && !c.is_whitespace())
-        .take(max)
-        .collect()
+    s.chars().filter(|c| !c.is_control() && !c.is_whitespace()).take(max).collect()
 }
 
 /// `docker-credential get <registry>` / `git-credential get <protocol>://<host>[/<path>]`.
@@ -111,12 +107,7 @@ pub fn helper_command(
             t
         }
     };
-    format!(
-        "{}-credential {} {}",
-        kind.as_str(),
-        op,
-        clean_token(&target, 300)
-    )
+    format!("{}-credential {} {}", kind.as_str(), op, clean_token(&target, 300))
 }
 
 /// How the item of a request is found and which fields are used.
@@ -167,12 +158,7 @@ fn make_plan(
     };
     if let Some((item, u, s)) = entry {
         let (mapping, literal_username) = plan_fields(u.as_deref(), s.as_deref())?;
-        return Ok(Plan {
-            item,
-            mapping,
-            literal_username,
-            explicit: true,
-        });
+        return Ok(Plan { item, mapping, literal_username, explicit: true });
     }
     let (mapping, _) = plan_fields(None, None)?;
     let url = match kind {
@@ -186,12 +172,7 @@ fn make_plan(
             u
         }
     };
-    Ok(Plan {
-        item: format!("uri:{url}"),
-        mapping,
-        literal_username: None,
-        explicit: false,
-    })
+    Ok(Plan { item: format!("uri:{url}"), mapping, literal_username: None, explicit: false })
 }
 
 impl Inner {
@@ -218,10 +199,7 @@ impl Inner {
             Role::Agent { agent_id } => self.store.agent(*agent_id).ok().flatten()?,
             _ => match self.registered_agent_for(caller) {
                 Some(a) => a,
-                None => {
-                    self.pseudo_agent(kind.pseudo_type(), kind.pseudo_name(), None)
-                        .await?
-                }
+                None => self.pseudo_agent(kind.pseudo_type(), kind.pseudo_name(), None).await?,
             },
         };
         if crate::attribution::is_pseudo(&agent) {
@@ -268,10 +246,7 @@ impl Inner {
         for a in &locked {
             self.ssh_unlock_notice(a, "a credential helper asked for a credential");
         }
-        Some(err(
-            ErrorCode::Locked,
-            "account locked \u{2013} run \"sesa unlock\"",
-        ))
+        Some(err(ErrorCode::Locked, "account locked \u{2013} run \"sesa unlock\""))
     }
 
     async fn helper_dispatch(
@@ -363,8 +338,7 @@ impl Inner {
                     );
                     return mk(HelperOutcome::Unchanged);
                 }
-                self.helper_store(&agent, caller, r, &server, &protocol)
-                    .await
+                self.helper_store(&agent, caller, r, &server, &protocol).await
             }
         }
     }
@@ -428,9 +402,7 @@ impl Inner {
         };
         let resp = self.access(agent.id, caller, args).await;
         match resp {
-            Response::AccessGranted {
-                values, item_name, ..
-            } => {
+            Response::AccessGranted { values, item_name, .. } => {
                 let mut user = plan.literal_username.clone();
                 let mut secret = None;
                 for (t, v) in &values {
@@ -452,10 +424,7 @@ impl Inner {
                     return err(ErrorCode::Internal, "the item did not yield a credential");
                 };
                 // A user name given by git must match (the approval was already given).
-                if r.username
-                    .as_deref()
-                    .is_some_and(|w| !w.is_empty() && w != user)
-                {
+                if r.username.as_deref().is_some_and(|w| !w.is_empty() && w != user) {
                     self.helper_audit(
                         r,
                         server,
@@ -474,14 +443,7 @@ impl Inner {
                     };
                 }
                 self.helper.remember(kind, server, &user, &secret);
-                self.helper_audit(
-                    r,
-                    server,
-                    Some(agent),
-                    caller,
-                    item_name.as_deref(),
-                    "found",
-                );
+                self.helper_audit(r, server, Some(agent), caller, item_name.as_deref(), "found");
                 Response::Helper {
                     outcome: HelperOutcome::Found,
                     server: server.to_owned(),
@@ -505,10 +467,9 @@ impl Inner {
         resp: Response,
     ) -> Response {
         match resp {
-            Response::Error {
-                code: ErrorCode::NotFound,
-                ..
-            } if self.helper_not_found_is_quiet(r, server) => {
+            Response::Error { code: ErrorCode::NotFound, .. }
+                if self.helper_not_found_is_quiet(r, server) =>
+            {
                 self.helper_audit(r, server, Some(agent), caller, None, "not_found");
                 Response::Helper {
                     outcome: HelperOutcome::NotFound,
@@ -534,10 +495,7 @@ impl Inner {
             }
             other => {
                 self.helper_audit(r, server, Some(agent), caller, None, "error");
-                err(
-                    ErrorCode::Internal,
-                    format!("unexpected answer ({})", other.type_name()),
-                )
+                err(ErrorCode::Internal, format!("unexpected answer ({})", other.type_name()))
             }
         }
     }
@@ -547,10 +505,9 @@ impl Inner {
         let cfg = self.cfg();
         match r.helper {
             HelperKind::Docker => cfg.credential_helpers.docker_entry(server).is_none(),
-            HelperKind::Git | HelperKind::Vault => cfg
-                .credential_helpers
-                .git_entry(server, r.path.as_deref())
-                .is_none(),
+            HelperKind::Git | HelperKind::Vault => {
+                cfg.credential_helpers.git_entry(server, r.path.as_deref()).is_none()
+            }
         }
     }
 
@@ -575,24 +532,15 @@ impl Inner {
             let Some(entry) = self.accounts.get(account) else {
                 continue;
             };
-            let Ok(v) = entry
-                .backend
-                .read_fields(*id, &[FieldSelector::Username])
-                .await
-            else {
+            let Ok(v) = entry.backend.read_fields(*id, &[FieldSelector::Username]).await else {
                 continue;
             };
-            if v.first()
-                .is_some_and(|(_, u)| secrecy::ExposeSecret::expose_secret(u) == want)
-            {
+            if v.first().is_some_and(|(_, u)| secrecy::ExposeSecret::expose_secret(u) == want) {
                 keep.push((account.clone(), *id, entry.instance.id.clone()));
             }
         }
         match keep.len() {
-            0 => Err(err(
-                ErrorCode::NotFound,
-                "no item with this user name matches the URI",
-            )),
+            0 => Err(err(ErrorCode::NotFound, "no item with this user name matches the URI")),
             1 => {
                 let (a, id, inst) = keep.remove(0);
                 Ok(Some(
@@ -648,11 +596,7 @@ impl Inner {
         }
         // Credentials sesa itself served a moment ago (docker/git store them after a
         // successful authentication) need no inbox entry. Imports always store.
-        if !r.import
-            && self
-                .helper
-                .was_served(kind, server, username, secret.expose())
-        {
+        if !r.import && self.helper.was_served(kind, server, username, secret.expose()) {
             self.helper_audit(r, server, Some(agent), caller, None, "unchanged_served");
             return done(HelperOutcome::Unchanged);
         }
@@ -663,28 +607,12 @@ impl Inner {
         let name = format!(
             "{}: {server} ({})",
             kind,
-            username
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(100)
-                .collect::<String>()
+            username.chars().filter(|c| !c.is_control()).take(100).collect::<String>()
         );
         // One inbox entry per registry/host and user.
         self.refresh_all_secrets().await;
-        if self
-            .secrets
-            .all()
-            .iter()
-            .any(|e| e.inbox.is_some() && e.item_name == name)
-        {
-            self.helper_audit(
-                r,
-                server,
-                Some(agent),
-                caller,
-                Some(&name),
-                "unchanged_in_inbox",
-            );
+        if self.secrets.all().iter().any(|e| e.inbox.is_some() && e.item_name == name) {
+            self.helper_audit(r, server, Some(agent), caller, Some(&name), "unchanged_in_inbox");
             return done(HelperOutcome::Unchanged);
         }
         let uri = match kind {
@@ -708,10 +636,7 @@ impl Inner {
                 name: name.clone(),
                 kind: NewItemKind::Login,
                 username: Some(username.to_owned()),
-                uris: vec![UriSpec {
-                    uri,
-                    match_type: Some(UriMatch::Host),
-                }],
+                uris: vec![UriSpec { uri, match_type: Some(UriMatch::Host) }],
                 notes: None,
                 fields: Vec::new(),
                 hints: Default::default(),
@@ -738,8 +663,7 @@ impl Inner {
             .await;
         match resp {
             Response::SecretCreated { item_name, .. } => {
-                self.helper
-                    .remember(kind, server, username, secret.expose());
+                self.helper.remember(kind, server, username, secret.expose());
                 self.helper_audit(r, server, Some(agent), caller, Some(&item_name), "stored");
                 Response::Helper {
                     outcome: HelperOutcome::Stored,
@@ -756,10 +680,7 @@ impl Inner {
             }
             other => {
                 self.helper_audit(r, server, Some(agent), caller, Some(&name), "store_failed");
-                err(
-                    ErrorCode::Internal,
-                    format!("unexpected answer ({})", other.type_name()),
-                )
+                err(ErrorCode::Internal, format!("unexpected answer ({})", other.type_name()))
             }
         }
     }
@@ -805,27 +726,17 @@ impl Inner {
                     _ => None,
                 });
             if username.is_none()
-                && let Some(e) = g
-                    .mapping
-                    .entries()
-                    .iter()
-                    .find(|e| e.target.as_str() == "USERNAME")
+                && let Some(e) =
+                    g.mapping.entries().iter().find(|e| e.target.as_str() == "USERNAME")
                 && let ItemKey::Id(id) = &g.item.item_ref.item
                 && let Some(acc) = self.accounts.get(&g.item.item_ref.account)
-                && let Ok(v) = acc
-                    .backend
-                    .read_fields(*id, std::slice::from_ref(&e.selector))
-                    .await
+                && let Ok(v) = acc.backend.read_fields(*id, std::slice::from_ref(&e.selector)).await
             {
-                username = v
-                    .first()
-                    .map(|(_, u)| secrecy::ExposeSecret::expose_secret(u).to_owned());
+                username =
+                    v.first().map(|(_, u)| secrecy::ExposeSecret::expose_secret(u).to_owned());
             }
             if !out.iter().any(|x| x.server == server) {
-                out.push(HelperListEntry {
-                    server,
-                    username: username.unwrap_or_default(),
-                });
+                out.push(HelperListEntry { server, username: username.unwrap_or_default() });
             }
         }
         out.sort_by(|a, b| a.server.cmp(&b.server));
@@ -843,9 +754,7 @@ async fn process_chain_of(caller: &CallerContext) -> Vec<String> {
         .iter()
         .take(6)
         .map(|p| {
-            p.exe
-                .as_ref()
-                .map_or_else(|| format!("pid {}", p.pid), |e| e.display().to_string())
+            p.exe.as_ref().map_or_else(|| format!("pid {}", p.pid), |e| e.display().to_string())
         })
         .collect()
 }
@@ -877,13 +786,7 @@ mod tests {
             "git-credential get https://gitlab.example/group/repo.git"
         );
         assert_eq!(
-            helper_command(
-                HelperKind::Git,
-                HelperOp::Get,
-                "github.com",
-                Some("https"),
-                None
-            ),
+            helper_command(HelperKind::Git, HelperOp::Get, "github.com", Some("https"), None),
             "git-credential get https://github.com"
         );
     }

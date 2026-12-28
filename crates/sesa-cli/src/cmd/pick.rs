@@ -78,13 +78,8 @@ pub async fn items(
     if ctx.json {
         return print_json(&hits);
     }
-    let mut rows = vec![vec![
-        "ITEM".into(),
-        "TYPE".into(),
-        "PATH".into(),
-        "FIELDS".into(),
-        "REF".into(),
-    ]];
+    let mut rows =
+        vec![vec!["ITEM".into(), "TYPE".into(), "PATH".into(), "FIELDS".into(), "REF".into()]];
     for h in &hits {
         rows.push(vec![
             h.name.clone(),
@@ -113,15 +108,10 @@ fn find_hit<'a>(hits: &'a [SearchHit], reference: &str) -> Res<&'a SearchHit> {
         .collect();
     match found.as_slice() {
         [one] => Ok(one),
-        [] => Err(CliError::err(format!(
-            "no item inside the search scope matches `{reference}`"
-        ))),
+        [] => Err(CliError::err(format!("no item inside the search scope matches `{reference}`"))),
         many => Err(CliError::err(format!(
             "`{reference}` is ambiguous: {}",
-            many.iter()
-                .map(|h| h.item_ref.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            many.iter().map(|h| h.item_ref.as_str()).collect::<Vec<_>>().join(", ")
         ))
         .hint("pass the full item reference")),
     }
@@ -131,10 +121,8 @@ fn choose_hit(hits: &[SearchHit]) -> Res<&SearchHit> {
     if hits.is_empty() {
         return Err(CliError::err("no items inside the search scope"));
     }
-    let labels: Vec<String> = hits
-        .iter()
-        .map(|h| format!("{} ({}) [{}]", h.name, kind_label(h.kind), h.path))
-        .collect();
+    let labels: Vec<String> =
+        hits.iter().map(|h| format!("{} ({}) [{}]", h.name, kind_label(h.kind), h.path)).collect();
     let i = FuzzySelect::new()
         .with_prompt("Item (type to search)")
         .items(&labels)
@@ -146,10 +134,7 @@ fn choose_hit(hits: &[SearchHit]) -> Res<&SearchHit> {
 fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
     let sels = selectors_of(h);
     if sels.is_empty() {
-        return Err(CliError::err(format!(
-            "item `{}` has no selectable fields",
-            h.name
-        )));
+        return Err(CliError::err(format!("item `{}` has no selectable fields", h.name)));
     }
     let labels: Vec<String> = sels.iter().map(ToString::to_string).collect();
     let defaults: Vec<bool> = sels
@@ -167,9 +152,7 @@ fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
     let mut entries: Vec<MappingEntry> = Vec::new();
     for i in chosen {
         let sel = sels[i].clone();
-        let initial = auto_target(prefix, &sel)
-            .map(|t| t.to_string())
-            .unwrap_or_default();
+        let initial = auto_target(prefix, &sel).map(|t| t.to_string()).unwrap_or_default();
         loop {
             let name: String = Input::new()
                 .with_prompt(format!("Target for {sel}"))
@@ -177,10 +160,7 @@ fn choose_mapping(h: &SearchHit, prefix: &str) -> Res<Mapping> {
                 .interact_text()?;
             match EnvName::new(name.trim()) {
                 Ok(t) if entries.iter().all(|e| e.target != t) => {
-                    entries.push(MappingEntry {
-                        target: t,
-                        selector: sel.clone(),
-                    });
+                    entries.push(MappingEntry { target: t, selector: sel.clone() });
                     break;
                 }
                 _ => eprintln!("not a valid or already used target name"),
@@ -208,17 +188,11 @@ pub async fn run(ctx: &Ctx, a: PickArgs) -> Res<u8> {
     } else if ctx.interactive() {
         choose_mapping(h, &prefix)?
     } else {
-        return Err(CliError::err(
-            "not on a terminal: use --auto for the conventional mapping",
-        ));
+        return Err(CliError::err("not on a terminal: use --auto for the conventional mapping"));
     };
     let item_ref = h.item_ref.clone();
     let map = mapping.to_string();
-    let prof = Profile {
-        item: item_ref.clone(),
-        map: map.clone(),
-        reason: None,
-    };
+    let prof = Profile { item: item_ref.clone(), map: map.clone(), reason: None };
     if let Some(name) = &a.save {
         let path = profile::save(&ctx.config_dir(), name, &prof)?;
         eprintln!("saved profile `{name}` ({})", path.display());

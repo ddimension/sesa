@@ -64,8 +64,7 @@ pub fn add_args<'a>(
     let ok = |s: &str| {
         !s.is_empty()
             && !s.starts_with('-')
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ':'))
     };
     if !ok(host) {
         return Err(format!("invalid host {host:?}"));
@@ -104,10 +103,7 @@ pub fn link_request(plan: &Value) -> Result<Option<LinkRequest>, String> {
 
 /// The relay id of the remote `name` in `sesa remote list --json` output.
 pub fn relay_id_of(list: &Value, name: &str) -> Option<String> {
-    list["remotes"]
-        .as_array()?
-        .iter()
-        .find(|r| r["name"] == name)?["relay_id"]
+    list["remotes"].as_array()?.iter().find(|r| r["name"] == name)?["relay_id"]
         .as_str()
         .map(str::to_owned)
 }
@@ -137,11 +133,7 @@ pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto:
     obj.insert("daemon".into(), Value::Bool(reports.is_some()));
     obj.insert(
         "daemon_state".into(),
-        Value::from(if reports.is_some() {
-            "running"
-        } else {
-            "not_running"
-        }),
+        Value::from(if reports.is_some() { "running" } else { "not_running" }),
     );
     let Some(rows) = obj.get_mut("remotes").and_then(Value::as_array_mut) else {
         return;
@@ -154,18 +146,9 @@ pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto:
             let id = r.get("relay_id")?.as_str()?;
             v.iter().find(|x| x.id.to_string() == id)
         });
-        r.insert(
-            "paired".into(),
-            reports.map_or(Value::Null, |_| Value::Bool(rep.is_some())),
-        );
-        r.insert(
-            "trust".into(),
-            rep.map_or(Value::Null, |x| Value::from(x.trust.clone())),
-        );
-        r.insert(
-            "connected".into(),
-            rep.map_or(Value::Null, |x| Value::Bool(x.connected)),
-        );
+        r.insert("paired".into(), reports.map_or(Value::Null, |_| Value::Bool(rep.is_some())));
+        r.insert("trust".into(), rep.map_or(Value::Null, |x| Value::from(x.trust.clone())));
+        r.insert("connected".into(), rep.map_or(Value::Null, |x| Value::Bool(x.connected)));
         r.insert(
             "open_connections".into(),
             rep.map_or(Value::Null, |x| Value::from(x.open_connections)),
@@ -182,11 +165,7 @@ pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto:
 /// The error of the child: with `--json` the CLI prints `{"error": ..}` on stderr; otherwise the
 /// last non-empty line is the best hint.
 fn error_text(stderr: &str) -> String {
-    let lines: Vec<&str> = stderr
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect();
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
     lines
         .iter()
         .rev()
@@ -238,10 +217,7 @@ mod tests {
         let home = d.path().join("home");
         std::fs::create_dir_all(home.join("bin")).unwrap();
         std::fs::write(home.join("bin/sesa"), "").unwrap();
-        assert_eq!(
-            find_sesa(None, home.to_str(), None),
-            Some(home.join("bin/sesa"))
-        );
+        assert_eq!(find_sesa(None, home.to_str(), None), Some(home.join("bin/sesa")));
         let p = format!("/nonexistent:{}", bin.display());
         assert_eq!(find_sesa(None, None, Some(&p)), Some(bin.join("sesa")));
         assert_eq!(find_sesa(None, None, Some("/nonexistent")), None);
@@ -250,16 +226,8 @@ mod tests {
     #[test]
     fn builds_arguments() {
         let a = build_args(Path::new("/s.sock"), Path::new("/c.toml"), &["list"]);
-        assert_eq!(
-            a,
-            [
-                "--socket", "/s.sock", "--config", "/c.toml", "--json", "remote", "list"
-            ]
-        );
-        assert_eq!(
-            add_args("build", None, &["--dry-run"]).unwrap(),
-            ["add", "build", "--dry-run"]
-        );
+        assert_eq!(a, ["--socket", "/s.sock", "--config", "/c.toml", "--json", "remote", "list"]);
+        assert_eq!(add_args("build", None, &["--dry-run"]).unwrap(), ["add", "build", "--dry-run"]);
         assert_eq!(
             add_args("build", Some("b"), &["--yes"]).unwrap(),
             ["add", "build", "--name", "b", "--yes"]
@@ -279,10 +247,7 @@ mod tests {
         let l = link_request(&plan).unwrap().unwrap();
         assert_eq!((l.name.as_str(), l.host.as_str()), ("b", "build"));
         assert_eq!(l.ssh_config, None);
-        assert_eq!(
-            link_request(&serde_json::json!({"dry_run": true})).unwrap(),
-            None
-        );
+        assert_eq!(link_request(&serde_json::json!({"dry_run": true})).unwrap(), None);
         assert!(link_request(&serde_json::json!({"link_request": {}})).is_err());
     }
 
@@ -356,13 +321,7 @@ mod tests {
         merge_relay_state(&mut v, None);
         assert_eq!(v["daemon"], false);
         assert_eq!(v["daemon_state"], "not_running");
-        for k in [
-            "paired",
-            "trust",
-            "connected",
-            "open_connections",
-            "last_seen",
-        ] {
+        for k in ["paired", "trust", "connected", "open_connections", "last_seen"] {
             assert!(v["remotes"][0][k].is_null(), "{k}");
         }
     }

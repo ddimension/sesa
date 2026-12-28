@@ -84,13 +84,7 @@ impl PeerCred {
         let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
         // SAFETY: a valid process handle.
         let user = UserId::from_raw(unsafe { process_user_sid(process.as_raw_handle()) }?);
-        Ok(PeerCred {
-            pid,
-            uid: user.numeric(),
-            gid: 0,
-            user,
-            process: Some(process),
-        })
+        Ok(PeerCred { pid, uid: user.numeric(), gid: 0, user, process: Some(process) })
     }
 
     /// The peer runs as the same user (SID) as this process.
@@ -124,10 +118,7 @@ pub fn server_pid<S: AsRawHandle>(pipe: &S) -> io::Result<u32> {
 
 /// The system time as a `FILETIME` value, comparable with process creation times.
 pub fn now_filetime() -> u64 {
-    let mut t = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
+    let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     // SAFETY: valid out pointer.
     unsafe { GetSystemTimeAsFileTime(&mut t) };
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
@@ -158,10 +149,7 @@ fn parents() -> io::Result<HashMap<u32, u32>> {
 
 /// Creation time as a FILETIME value (100 ns units).
 fn creation_time(h: HANDLE) -> io::Result<u64> {
-    let zero = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: valid handle and out pointers.
     if unsafe { GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
@@ -276,14 +264,7 @@ impl Parameters {
         if !bytes.is_empty() {
             self.read_at(at, &mut bytes)?;
         }
-        Some(
-            bytes
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| u16::from_ne_bytes(*c))
-                .collect(),
-        )
+        Some(bytes.as_chunks::<2>().0.iter().map(|c| u16::from_ne_bytes(*c)).collect())
     }
 }
 
@@ -315,21 +296,15 @@ fn peb_strings(pid: u32) -> Option<(Vec<String>, Option<PathBuf>)> {
     const COMMAND_LINE: usize = 0x70;
 
     let params = Parameters::open(pid)?;
-    let cmdline = params
-        .string(COMMAND_LINE)
-        .map(|c| split_command_line(&c))
-        .unwrap_or_default();
-    let cwd = params
-        .string(CURRENT_DIRECTORY)
-        .filter(|c| !c.is_empty())
-        .map(|c| {
-            let mut s = OsString::from_wide(&c).to_string_lossy().into_owned();
-            // `C:\x\` -> `C:\x`, but `C:\` stays.
-            if s.len() > 3 && s.ends_with('\\') {
-                s.pop();
-            }
-            PathBuf::from(s)
-        });
+    let cmdline = params.string(COMMAND_LINE).map(|c| split_command_line(&c)).unwrap_or_default();
+    let cwd = params.string(CURRENT_DIRECTORY).filter(|c| !c.is_empty()).map(|c| {
+        let mut s = OsString::from_wide(&c).to_string_lossy().into_owned();
+        // `C:\x\` -> `C:\x`, but `C:\` stays.
+        if s.len() > 3 && s.ends_with('\\') {
+            s.pop();
+        }
+        PathBuf::from(s)
+    });
     Some((cmdline, cwd))
 }
 
@@ -344,11 +319,8 @@ fn read_with(pid: u32, ppid: u32) -> Result<ProcessInfo, PeerError> {
     // SAFETY: a valid process handle.
     let sid = unsafe { process_user_sid(h.as_raw_handle()) }.ok();
     let same_user = sid.is_some() && sid == current_user_sid().ok();
-    let (cmdline, cwd) = if same_user {
-        peb_strings(pid).unwrap_or_default()
-    } else {
-        (Vec::new(), None)
-    };
+    let (cmdline, cwd) =
+        if same_user { peb_strings(pid).unwrap_or_default() } else { (Vec::new(), None) };
     Ok(ProcessInfo {
         pid,
         ppid,
@@ -375,9 +347,7 @@ pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
     let Ok(parents) = parents() else {
         return Vec::new();
     };
-    walk(pid, |p| {
-        read_with(p, parents.get(&p).copied().unwrap_or(0)).ok()
-    })
+    walk(pid, |p| read_with(p, parents.get(&p).copied().unwrap_or(0)).ok())
 }
 
 fn walk(pid: u32, read: impl Fn(u32) -> Option<ProcessInfo>) -> Vec<ProcessInfo> {
@@ -385,10 +355,7 @@ fn walk(pid: u32, read: impl Fn(u32) -> Option<ProcessInfo>) -> Vec<ProcessInfo>
     let mut cur = pid;
     while chain.len() < MAX_CHAIN_DEPTH && cur != 0 && chain.iter().all(|p| p.pid != cur) {
         let Some(info) = read(cur) else { break };
-        if chain
-            .last()
-            .is_some_and(|child| info.start_time_ticks > child.start_time_ticks)
-        {
+        if chain.last().is_some_and(|child| info.start_time_ticks > child.start_time_ticks) {
             break;
         }
         cur = info.ppid;
@@ -450,10 +417,7 @@ mod tests {
         assert!(verify_same_process(&me));
         assert_eq!(me.uid, sesa_platform::user::current_uid());
         let exe = me.exe.unwrap();
-        assert_eq!(
-            exe.file_name(),
-            std::env::current_exe().unwrap().file_name()
-        );
+        assert_eq!(exe.file_name(), std::env::current_exe().unwrap().file_name());
         assert!(!process_chain(std::process::id()).is_empty());
     }
 
@@ -478,9 +442,8 @@ mod tests {
 
     #[test]
     fn splitting_like_the_c_runtime() {
-        let w: Vec<u16> = r#""C:\Program Files\nodejs\node.exe" cli.js --x "a b""#
-            .encode_utf16()
-            .collect();
+        let w: Vec<u16> =
+            r#""C:\Program Files\nodejs\node.exe" cli.js --x "a b""#.encode_utf16().collect();
         assert_eq!(
             split_command_line(&w),
             [r"C:\Program Files\nodejs\node.exe", "cli.js", "--x", "a b"]

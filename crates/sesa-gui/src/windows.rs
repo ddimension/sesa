@@ -225,9 +225,6 @@ mod tests {
 
     #[test]
     fn view_script_sets_view() {
-        assert_eq!(
-            super::view_script("approval"),
-            "window.__SESA_VIEW__ = 'approval';"
-        );
+        assert_eq!(super::view_script("approval"), "window.__SESA_VIEW__ = 'approval';");
     }
 }

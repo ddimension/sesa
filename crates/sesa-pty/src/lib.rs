@@ -102,11 +102,9 @@ impl PtyError {
     /// Shell-style exit code for spawn failures (127 not found, 126 otherwise).
     pub fn spawn_exit_code(&self) -> Option<u8> {
         match self {
-            Self::Spawn { source, .. } => Some(if source.kind() == io::ErrorKind::NotFound {
-                127
-            } else {
-                126
-            }),
+            Self::Spawn { source, .. } => {
+                Some(if source.kind() == io::ErrorKind::NotFound { 127 } else { 126 })
+            }
             _ => None,
         }
     }

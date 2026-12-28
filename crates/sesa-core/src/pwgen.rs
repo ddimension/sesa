@@ -21,9 +21,7 @@ fn below(n: usize) -> Result<usize, SecretError> {
     // Largest multiple of n that fits in u64: values at or above it are rejected.
     let limit = u64::MAX - (u64::MAX % n);
     loop {
-        let x = SysRng
-            .try_next_u64()
-            .map_err(|_| err("no secure random source available"))?;
+        let x = SysRng.try_next_u64().map_err(|_| err("no secure random source available"))?;
         if x < limit {
             return Ok((x % n) as usize);
         }
@@ -38,12 +36,8 @@ fn shuffle(buf: &mut [u8]) -> Result<(), SecretError> {
 }
 
 fn build(length: usize, classes: &[ClassPlan]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
-    let union: Zeroizing<Vec<u8>> = Zeroizing::new(
-        classes
-            .iter()
-            .flat_map(|c| c.alphabet.iter().copied())
-            .collect(),
-    );
+    let union: Zeroizing<Vec<u8>> =
+        Zeroizing::new(classes.iter().flat_map(|c| c.alphabet.iter().copied()).collect());
     let mut buf = Zeroizing::new(Vec::with_capacity(length));
     for c in classes {
         for _ in 0..c.min {
@@ -59,9 +53,7 @@ fn build(length: usize, classes: &[ClassPlan]) -> Result<Zeroizing<Vec<u8>>, Sec
 
 /// Generates the password of a `GenSpec::Password` (validated here).
 pub fn generate_password(spec: &GenSpec) -> Result<SecretString, SecretError> {
-    let (length, classes) = spec
-        .password_plan()
-        .ok_or_else(|| err("not a password spec"))??;
+    let (length, classes) = spec.password_plan().ok_or_else(|| err("not a password spec"))??;
     // Regenerating keeps the distribution uniform over all results that do not start with '-'.
     for _ in 0..256 {
         let buf = build(length, &classes)?;
@@ -71,9 +63,7 @@ pub fn generate_password(spec: &GenSpec) -> Result<SecretString, SecretError> {
             return Ok(SecretString::from(s));
         }
     }
-    Err(err(
-        "could not generate a password that does not start with '-'",
-    ))
+    Err(err("could not generate a password that does not start with '-'"))
 }
 
 #[cfg(test)]
@@ -119,10 +109,7 @@ mod tests {
             let p = gen_s(&spec);
             assert_eq!(p.len(), 32);
             assert!(!p.starts_with('-'));
-            assert!(
-                p.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || SHELL.contains(c))
-            );
+            assert!(p.chars().all(|c| c.is_ascii_alphanumeric() || SHELL.contains(c)));
             assert!(p.chars().any(|c| c.is_ascii_lowercase()));
             assert!(p.chars().any(|c| c.is_ascii_uppercase()));
             assert!(p.chars().any(|c| c.is_ascii_digit()));
@@ -159,10 +146,7 @@ mod tests {
         for _ in 0..500 {
             let p = gen_s(&spec);
             assert!(p.chars().any(|c| "#~".contains(c)));
-            assert!(
-                p.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "#~".contains(c))
-            );
+            assert!(p.chars().all(|c| c.is_ascii_alphanumeric() || "#~".contains(c)));
         }
         for bad in ["", "a", "1", "a b", "!!", " "] {
             let s = set(|_, s, _, _, _| *s = SymbolSet::Custom(bad.into()));
@@ -171,11 +155,7 @@ mod tests {
         let alnum = PasswordPreset::Alnum.spec();
         assert!(gen_s(&alnum).chars().all(|c| c.is_ascii_alphanumeric()));
         let cfg = PasswordPreset::ConfigSafe.spec();
-        assert!(
-            gen_s(&cfg)
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
-        );
+        assert!(gen_s(&cfg).chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c)));
         let strong = PasswordPreset::Strong.spec();
         let p = gen_s(&strong);
         assert!(p.chars().any(|c| "!@#$%^&*".contains(c)));
@@ -271,44 +251,21 @@ mod tests {
     fn serde_legacy_and_presets() {
         let legacy: GenSpec =
             serde_json::from_str(r#"{"kind":"password","length":20,"symbols":true}"#).unwrap();
-        let GenSpec::Password {
-            symbols,
-            length,
-            require_each_class,
-            ..
-        } = &legacy
-        else {
+        let GenSpec::Password { symbols, length, require_each_class, .. } = &legacy else {
             panic!()
         };
         assert_eq!(*symbols, SymbolSet::Bitwarden);
         assert_eq!(*length, 20);
         assert!(*require_each_class);
         let off: GenSpec = serde_json::from_str(r#"{"kind":"password","symbols":false}"#).unwrap();
-        assert!(matches!(
-            off,
-            GenSpec::Password {
-                symbols: SymbolSet::None,
-                ..
-            }
-        ));
+        assert!(matches!(off, GenSpec::Password { symbols: SymbolSet::None, .. }));
         // Explicit fields override the preset.
         let o: GenSpec = serde_json::from_str(
             r#"{"kind":"password","preset":"config_safe","length":16,"avoid_ambiguous":true}"#,
         )
         .unwrap();
-        let GenSpec::Password {
-            symbols,
-            length,
-            avoid_ambiguous,
-            ..
-        } = &o
-        else {
-            panic!()
-        };
-        assert_eq!(
-            (symbols, *length, *avoid_ambiguous),
-            (&SymbolSet::ConfigSafe, 16, true)
-        );
+        let GenSpec::Password { symbols, length, avoid_ambiguous, .. } = &o else { panic!() };
+        assert_eq!((symbols, *length, *avoid_ambiguous), (&SymbolSet::ConfigSafe, 16, true));
         // Round trip through the resolved form.
         let back: GenSpec = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
         assert_eq!(back, o);

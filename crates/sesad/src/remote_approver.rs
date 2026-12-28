@@ -87,10 +87,7 @@ impl SocketState {
 }
 
 fn clean(s: &str, max: usize) -> String {
-    s.chars()
-        .filter(|c| !c.is_control())
-        .take(max)
-        .collect::<String>()
+    s.chars().filter(|c| !c.is_control()).take(max).collect::<String>()
 }
 
 impl Inner {
@@ -157,26 +154,18 @@ pub(crate) async fn handshake(
     };
     let key_bytes = core_hub::parse_ssh_ed25519(&enrolled.pubkey).map_err(|_| unauthorized())?;
     let ok = VerifyingKey::from_bytes(&key_bytes).is_ok_and(|k| {
-        B64.decode(&proof.signature)
-            .ok()
-            .and_then(|b| Signature::from_slice(&b).ok())
-            .is_some_and(|sig| {
-                k.verify(
-                    &approver_message(&challenge, &inner.desktop_id, desktop_id, name),
-                    &sig,
-                )
-                .is_ok()
-            })
+        B64.decode(&proof.signature).ok().and_then(|b| Signature::from_slice(&b).ok()).is_some_and(
+            |sig| {
+                k.verify(&approver_message(&challenge, &inner.desktop_id, desktop_id, name), &sig)
+                    .is_ok()
+            },
+        )
     });
     if !ok {
         inner.refuse_remote_approver(name, "bad signature");
         return Err(unauthorized());
     }
-    Ok(RemoteApprover {
-        name: name.to_owned(),
-        desktop_id: desktop_id.to_owned(),
-        key: key_bytes,
-    })
+    Ok(RemoteApprover { name: name.to_owned(), desktop_id: desktop_id.to_owned(), key: key_bytes })
 }
 
 /// Rights check of one request of a remote approver. The configuration is read for every
@@ -187,10 +176,7 @@ pub(crate) fn request_allowed(
     req: &Request,
 ) -> std::result::Result<(), Response> {
     let Some(enrolled) = inner.enrolled_approver(&r.name, Some(&r.key)) else {
-        return Err(err(
-            ErrorCode::Unauthorized,
-            "this approver is no longer enrolled",
-        ));
+        return Err(err(ErrorCode::Unauthorized, "this approver is no longer enrolled"));
     };
     if !req.remote_approver_allowed() {
         return Err(err(
@@ -240,13 +226,8 @@ fn is_read_only(req: &Request) -> bool {
 
 /// Keys of the guarded settings a remote approver must not accept: they decide who may approve
 /// and where metadata goes, so they need the hub's own terminal.
-const LOCAL_ONLY_KEYS: &[&str] = &[
-    "hub.desktop",
-    "hub.approver",
-    "hub.approver_group",
-    "hub.approver_socket",
-    "hub.notify",
-];
+const LOCAL_ONLY_KEYS: &[&str] =
+    &["hub.desktop", "hub.approver", "hub.approver_group", "hub.approver_socket", "hub.notify"];
 
 /// Runs a request of a remote approver: attributed (audit events carry its name), audited when
 /// it changes something, and followed by `ApprovalDecidedBy` for decisions.
@@ -262,9 +243,7 @@ pub(crate) async fn run_as(
         .scope(by.clone(), async move {
             if let Request::ConfigDecide { accept: true, .. } = &req
                 && let Some(p) = inner.guard.pending_info()
-                && p.weakenings
-                    .iter()
-                    .any(|w| LOCAL_ONLY_KEYS.contains(&w.key.as_str()))
+                && p.weakenings.iter().any(|w| LOCAL_ONLY_KEYS.contains(&w.key.as_str()))
             {
                 return err(
                     ErrorCode::Forbidden,
@@ -275,11 +254,9 @@ pub(crate) async fn run_as(
             if !is_read_only(&req) {
                 let mut ev = inner.ev(AuditKind::RemoteApproverAction);
                 ev.detail = Some(match &req {
-                    Request::Decide {
-                        request_id,
-                        approve,
-                        ..
-                    } => format!("request=decide id={request_id} approve={approve}"),
+                    Request::Decide { request_id, approve, .. } => {
+                        format!("request=decide id={request_id} approve={approve}")
+                    }
                     Request::DecideSend { request_id, .. } => {
                         format!("request=decide_send id={request_id}")
                     }
@@ -288,17 +265,9 @@ pub(crate) async fn run_as(
                 inner.audit.record(ev);
             }
             let decided = match &req {
-                Request::Decide {
-                    request_id,
-                    approve,
-                    ..
-                } => Some((
+                Request::Decide { request_id, approve, .. } => Some((
                     *request_id,
-                    if *approve {
-                        ApprovalOutcome::Approved
-                    } else {
-                        ApprovalOutcome::Denied
-                    },
+                    if *approve { ApprovalOutcome::Approved } else { ApprovalOutcome::Denied },
                 )),
                 Request::DecideSend { request_id, .. } => {
                     Some((*request_id, ApprovalOutcome::Approved))
@@ -309,11 +278,7 @@ pub(crate) async fn run_as(
             if let Some((request_id, outcome)) = decided
                 && !matches!(resp, Response::Error { .. })
             {
-                let _ = inner.events.send(Event::ApprovalDecidedBy {
-                    request_id,
-                    by,
-                    outcome,
-                });
+                let _ = inner.events.send(Event::ApprovalDecidedBy { request_id, by, outcome });
             }
             resp
         })
@@ -350,11 +315,7 @@ impl LiveGuard {
                 }
             }
         });
-        Self {
-            inner: inner.clone(),
-            name: r.name.clone(),
-            watchdog,
-        }
+        Self { inner: inner.clone(), name: r.name.clone(), watchdog }
     }
 }
 
@@ -375,13 +336,10 @@ impl Drop for LiveGuard {
 /// Numeric id of a group in `/etc/group`.
 #[cfg(unix)]
 pub(crate) fn gid_of_group(name: &str) -> Option<u32> {
-    std::fs::read_to_string("/etc/group")
-        .ok()?
-        .lines()
-        .find_map(|l| {
-            let mut f = l.split(':');
-            (f.next()? == name).then(|| f.nth(1)?.parse().ok())?
-        })
+    std::fs::read_to_string("/etc/group").ok()?.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next()? == name).then(|| f.nth(1)?.parse().ok())?
+    })
 }
 
 /// Binds the socket (replacing a stale file) with mode 0600; the caller opens it up afterwards.
@@ -447,16 +405,12 @@ fn open_to_group(_path: &Path, _group: Option<String>) {}
 impl Inner {
     /// Where the approver socket lives: `[hub] approver_socket`, else next to the agent socket.
     pub(crate) fn approver_socket_path(&self) -> PathBuf {
-        self.cfg()
-            .hub
-            .as_ref()
-            .and_then(|h| h.approver_socket.clone())
-            .unwrap_or_else(|| {
-                self.daemon_socket
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(core_hub::APPROVER_SOCKET_NAME)
-            })
+        self.cfg().hub.as_ref().and_then(|h| h.approver_socket.clone()).unwrap_or_else(|| {
+            self.daemon_socket
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(core_hub::APPROVER_SOCKET_NAME)
+        })
     }
 
     /// Opens, moves or closes the approver socket and applies the group (hub mode only). Called
@@ -467,11 +421,7 @@ impl Inner {
         let hub_on = self.hub.flag || cfg.is_hub();
         let want = hub_on.then(|| self.approver_socket_path());
         let group = cfg.hub.as_ref().and_then(|h| h.approver_group.clone());
-        let mut st = self
-            .hub
-            .approver_socket
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut st = self.hub.approver_socket.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cur) = st.as_ref()
             && Some(&cur.path) != want.as_ref()
             && let Some(old) = st.take()
@@ -498,10 +448,7 @@ impl Inner {
                         crate::transport::serve_kind(inner, listener, rx, SockKind::Approver).await;
                     });
                     tracing::info!(path = %path.display(), "approver socket open");
-                    *st = Some(SocketState {
-                        path: path.clone(),
-                        task,
-                    });
+                    *st = Some(SocketState { path: path.clone(), task });
                 }
                 Err(e) => {
                     tracing::error!("cannot open the approver socket {}: {e}", path.display());

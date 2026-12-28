@@ -109,25 +109,14 @@ impl MemoryStore {
 
 impl SecretStore for MemoryStore {
     fn get(&self, key: &str) -> std::result::Result<Option<String>, StoreUnavailable> {
-        Ok(self
-            .map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(key)
-            .cloned())
+        Ok(self.map.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned())
     }
     fn set(&self, key: &str, value: &str) -> std::result::Result<(), StoreUnavailable> {
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key.to_owned(), value.to_owned());
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_owned(), value.to_owned());
         Ok(())
     }
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable> {
-        self.map
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(key);
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
         Ok(())
     }
 }
@@ -181,13 +170,7 @@ impl std::fmt::Debug for DeviceState {
 pub fn file_name(account: &str) -> String {
     let mut s: String = account
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') {
-                c
-            } else {
-                '_'
-            }
-        })
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
         .collect();
     if s.is_empty() || s.starts_with('.') {
         s.insert(0, '_');
@@ -342,10 +325,7 @@ impl DeviceState {
     fn save(&self) -> Result<()> {
         let f = DeviceFile {
             device_id: self.device_id,
-            remember_token: self
-                .file_token
-                .as_ref()
-                .map(|t| t.expose_secret().to_owned()),
+            remember_token: self.file_token.as_ref().map(|t| t.expose_secret().to_owned()),
             restart_token: self.restart_pending,
         };
         let mut data =
@@ -466,10 +446,7 @@ mod tests {
         let mut a = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
         a.set_remember_token(Some("tok".to_owned().into())).unwrap();
         assert!(!file_has_token(d.path()));
-        assert_eq!(
-            st.get("remember-token:vw:alice").unwrap().as_deref(),
-            Some("tok")
-        );
+        assert_eq!(st.get("remember-token:vw:alice").unwrap().as_deref(), Some("tok"));
         let mut b = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
         assert_eq!(b.remember_token().unwrap().expose_secret(), "tok");
         // scoped by instance and account
@@ -484,20 +461,13 @@ mod tests {
     fn legacy_file_token_is_migrated() {
         let d = tempfile::tempdir().unwrap();
         let mut a = DeviceState::load_or_create(d.path(), "alice").unwrap();
-        a.set_remember_token(Some("legacy".to_owned().into()))
-            .unwrap();
+        a.set_remember_token(Some("legacy".to_owned().into())).unwrap();
         assert!(file_has_token(d.path()));
         let st = mem();
         let mut b = DeviceState::load_or_create_with(d.path(), "vw", "alice", st.clone()).unwrap();
         assert_eq!(b.remember_token().unwrap().expose_secret(), "legacy");
-        assert_eq!(
-            st.get("remember-token:vw:alice").unwrap().as_deref(),
-            Some("legacy")
-        );
-        assert!(
-            !file_has_token(d.path()),
-            "file copy removed after the keyring write"
-        );
+        assert_eq!(st.get("remember-token:vw:alice").unwrap().as_deref(), Some("legacy"));
+        assert!(!file_has_token(d.path()), "file copy removed after the keyring write");
         assert_eq!(b.device_id(), a.device_id());
     }
 

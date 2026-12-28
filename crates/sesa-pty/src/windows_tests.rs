@@ -11,10 +11,7 @@ use super::*;
 const WAIT: Duration = Duration::from_secs(30);
 
 fn command(argv: &[&str]) -> PtyCommand {
-    PtyCommand {
-        argv: argv.iter().map(|s| (*s).to_owned()).collect(),
-        ..PtyCommand::default()
-    }
+    PtyCommand { argv: argv.iter().map(|s| (*s).to_owned()).collect(), ..PtyCommand::default() }
 }
 
 /// Spawns on a pseudo console, or `None` if this system has none.
@@ -31,13 +28,7 @@ fn spawn(cmd: &PtyCommand) -> Option<Session> {
 
 /// Waits for the end of the session, collecting its output.
 fn finish(s: Session) -> (u32, String) {
-    let Session {
-        job,
-        process,
-        input,
-        output,
-        console,
-    } = s;
+    let Session { job, process, input, output, console } = s;
     let mut rx = read_output(output);
     let mut exited = watch_exit(process);
     let mut all = Vec::new();
@@ -49,11 +40,7 @@ fn finish(s: Session) -> (u32, String) {
         if let Ok(c) = exited.try_recv() {
             break c.unwrap();
         }
-        assert!(
-            t.elapsed() < WAIT,
-            "hangs: {}",
-            String::from_utf8_lossy(&all)
-        );
+        assert!(t.elapsed() < WAIT, "hangs: {}", String::from_utf8_lossy(&all));
         std::thread::sleep(Duration::from_millis(20));
     };
     let closer = std::thread::spawn(move || drop(console));
@@ -100,9 +87,7 @@ fn program_resolution_skips_the_current_directory() {
 
 #[test]
 fn spawn_failure_is_not_found() {
-    let e = Session::spawn(&command(&["sesa-no-such-program"]), (80, 24))
-        .err()
-        .unwrap();
+    let e = Session::spawn(&command(&["sesa-no-such-program"]), (80, 24)).err().unwrap();
     assert_eq!(e.spawn_exit_code(), Some(127), "{e:?}");
 }
 
@@ -147,10 +132,7 @@ fn conpty_end_to_end_masks_output() {
 
 #[test]
 fn conpty_end_to_end_timeout_ends_the_job() {
-    let cmd = runner(
-        "ping -n 60 127.0.0.1 >nul",
-        &[("PTY_RUNNER_TIMEOUT_MS", "500")],
-    );
+    let cmd = runner("ping -n 60 127.0.0.1 >nul", &[("PTY_RUNNER_TIMEOUT_MS", "500")]);
     let Some(s) = spawn(&cmd) else { return };
     let (code, out) = finish(s);
     assert_eq!(code, 0, "{out}");

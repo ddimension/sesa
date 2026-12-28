@@ -46,18 +46,10 @@ impl Snapshot {
             .map_or_else(|| id.to_string(), |o| o.name.clone())
     }
     fn coll_name(&self, id: Uuid) -> Option<&str> {
-        self.cat
-            .collections
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.name.as_str())
+        self.cat.collections.iter().find(|c| c.id == id).map(|c| c.name.as_str())
     }
     fn folder_name(&self, id: Uuid) -> Option<&str> {
-        self.cat
-            .folders
-            .iter()
-            .find(|f| f.id == id)
-            .map(|f| f.name.as_str())
+        self.cat.folders.iter().find(|f| f.id == id).map(|f| f.name.as_str())
     }
 
     /// `instance › account › Personal vault › folder` or `… › org › collection, collection`.
@@ -74,11 +66,8 @@ impl Snapshot {
             Some(o) => {
                 p.push_str(" › ");
                 p.push_str(&self.org_name(o));
-                let mut cols: Vec<&str> = m
-                    .collections
-                    .iter()
-                    .filter_map(|c| self.coll_name(*c))
-                    .collect();
+                let mut cols: Vec<&str> =
+                    m.collections.iter().filter_map(|c| self.coll_name(*c)).collect();
                 cols.sort_unstable();
                 if !cols.is_empty() {
                     p.push_str(" › ");
@@ -92,10 +81,7 @@ impl Snapshot {
     fn item_ref(&self, m: &ItemMeta) -> ItemRef {
         let scope = match m.org {
             None => VaultScope::Personal,
-            Some(o) => VaultScope::Org {
-                org: self.org_name(o),
-                collection: None,
-            },
+            Some(o) => VaultScope::Org { org: self.org_name(o), collection: None },
         };
         ItemRef {
             instance: self.instance.clone(),
@@ -108,27 +94,14 @@ impl Snapshot {
     /// Names of the folder/collections of the item for `path` filters.
     fn tree_names(&self, m: &ItemMeta) -> Vec<&str> {
         match m.org {
-            None => m
-                .folder
-                .and_then(|f| self.folder_name(f))
-                .into_iter()
-                .collect(),
-            Some(_) => m
-                .collections
-                .iter()
-                .filter_map(|c| self.coll_name(*c))
-                .collect(),
+            None => m.folder.and_then(|f| self.folder_name(f)).into_iter().collect(),
+            Some(_) => m.collections.iter().filter_map(|c| self.coll_name(*c)).collect(),
         }
     }
 }
 
 fn placement(m: &ItemMeta) -> ItemPlacement {
-    ItemPlacement {
-        id: m.id,
-        folder: m.folder,
-        org: m.org,
-        collections: m.collections.clone(),
-    }
+    ItemPlacement { id: m.id, folder: m.folder, org: m.org, collections: m.collections.clone() }
 }
 
 /// Host of a URI (`https://user@Host:8443/x` gives `host`), lower case; `None` if there is none.
@@ -164,9 +137,7 @@ fn rank(query: &str, name: &str, hosts: &[String]) -> Option<u8> {
     if q.is_empty() {
         return Some(0);
     }
-    let hay = std::iter::once(name.to_lowercase())
-        .chain(hosts.iter().cloned())
-        .collect::<Vec<_>>();
+    let hay = std::iter::once(name.to_lowercase()).chain(hosts.iter().cloned()).collect::<Vec<_>>();
     let tokens: Vec<&str> = q.split_whitespace().collect();
     if tokens.iter().all(|t| hay.iter().any(|h| h.contains(t))) {
         return Some(0);
@@ -231,12 +202,7 @@ impl Inner {
             if r.is_empty() {
                 continue;
             }
-            out.extend(
-                s.items
-                    .iter()
-                    .filter(|m| r.contains(&placement(m)))
-                    .map(|m| (s, m)),
-            );
+            out.extend(s.items.iter().filter(|m| r.contains(&placement(m))).map(|m| (s, m)));
         }
         out
     }
@@ -248,11 +214,7 @@ impl Inner {
         let (display, stale) = match &e.target {
             ScopeTarget::Instance { instance } => (
                 format!("instance:{instance}"),
-                !self
-                    .accounts
-                    .all()
-                    .iter()
-                    .any(|(_, x)| x.instance.id == *instance),
+                !self.accounts.all().iter().any(|(_, x)| x.instance.id == *instance),
             ),
             ScopeTarget::Account { account } => (format!("account:{account}"), !known(account)),
             ScopeTarget::Vault { account } => {
@@ -265,22 +227,12 @@ impl Inner {
                 },
                 None => (format!("org:{account}/{org}"), !known(account)),
             },
-            ScopeTarget::Collection {
-                account,
-                org,
-                collection,
-            } => match snap(account) {
+            ScopeTarget::Collection { account, org, collection } => match snap(account) {
                 Some(s) => match s.coll_name(*collection) {
-                    Some(n) => (
-                        format!("collection:{account}/{}/{n}", s.org_name(*org)),
-                        false,
-                    ),
+                    Some(n) => (format!("collection:{account}/{}/{n}", s.org_name(*org)), false),
                     None => (format!("collection:{account}/{org}/{collection}"), true),
                 },
-                None => (
-                    format!("collection:{account}/{org}/{collection}"),
-                    !known(account),
-                ),
+                None => (format!("collection:{account}/{org}/{collection}"), !known(account)),
             },
             ScopeTarget::Folder { account, folder } => match snap(account) {
                 Some(s) => match s.folder_name(*folder) {
@@ -297,11 +249,7 @@ impl Inner {
                 None => (format!("item:{account}/{item}"), !known(account)),
             },
         };
-        ScopeEntryInfo {
-            entry: e.clone(),
-            display,
-            stale,
-        }
+        ScopeEntryInfo { entry: e.clone(), display, stale }
     }
 
     pub(crate) async fn entry_infos(&self, entries: &[ScopeEntry]) -> Vec<ScopeEntryInfo> {
@@ -321,10 +269,7 @@ impl Inner {
         let r = ScopeRef::parse(spec).map_err(|e| e.0)?;
         let account_known = |a: &str| -> Result<AccountId, String> {
             let id = AccountId::new(a);
-            self.accounts
-                .get(&id)
-                .map(|_| id)
-                .ok_or_else(|| format!("unknown account `{a}`"))
+            self.accounts.get(&id).map(|_| id).ok_or_else(|| format!("unknown account `{a}`"))
         };
         let snap = |a: AccountId| async move {
             self.snapshots(Some(&a))
@@ -340,19 +285,12 @@ impl Inner {
                 }
                 ScopeTarget::Instance { instance: id }
             }
-            ScopeRef::Account(a) => ScopeTarget::Account {
-                account: account_known(&a)?,
-            },
-            ScopeRef::Vault(a) => ScopeTarget::Vault {
-                account: account_known(&a)?,
-            },
+            ScopeRef::Account(a) => ScopeTarget::Account { account: account_known(&a)? },
+            ScopeRef::Vault(a) => ScopeTarget::Vault { account: account_known(&a)? },
             ScopeRef::Org { account, org } => {
                 let account = account_known(&account)?;
                 let s = snap(account.clone()).await?;
-                ScopeTarget::Org {
-                    org: find_org(&s, &org)?,
-                    account,
-                }
+                ScopeTarget::Org { org: find_org(&s, &org)?, account }
             }
             ScopeRef::Collection { account, org, path } => {
                 let account = account_known(&account)?;
@@ -371,11 +309,7 @@ impl Inner {
                             .find(|c| c.org == org && c.name.eq_ignore_ascii_case(&path))
                     })
                     .ok_or_else(|| format!("no collection `{path}` in that organization"))?;
-                ScopeTarget::Collection {
-                    account,
-                    org,
-                    collection: hit.id,
-                }
+                ScopeTarget::Collection { account, org, collection: hit.id }
             }
             ScopeRef::Folder { account, path } => {
                 let account = account_known(&account)?;
@@ -386,17 +320,9 @@ impl Inner {
                     .folders
                     .iter()
                     .find(|f| Some(f.id) == id || f.name == path)
-                    .or_else(|| {
-                        s.cat
-                            .folders
-                            .iter()
-                            .find(|f| f.name.eq_ignore_ascii_case(&path))
-                    })
+                    .or_else(|| s.cat.folders.iter().find(|f| f.name.eq_ignore_ascii_case(&path)))
                     .ok_or_else(|| format!("no folder `{path}`"))?;
-                ScopeTarget::Folder {
-                    account,
-                    folder: hit.id,
-                }
+                ScopeTarget::Folder { account, folder: hit.id }
             }
             ScopeRef::Item(i) => {
                 let input: ItemRefInput = match i.split_once('/') {
@@ -408,9 +334,7 @@ impl Inner {
                             item: ItemKey::Id(Uuid::parse_str(rest).unwrap_or_default()),
                         }
                     }
-                    _ => i
-                        .parse()
-                        .map_err(|e| format!("invalid item reference: {e}"))?,
+                    _ => i.parse().map_err(|e| format!("invalid item reference: {e}"))?,
                 };
                 let (account, _b, summary, _r) =
                     self.resolve_item(input).await.map_err(|r| match r {
@@ -418,16 +342,10 @@ impl Inner {
                         Response::AccessDenied { reason } => reason,
                         _ => "item not found".to_owned(),
                     })?;
-                ScopeTarget::Item {
-                    account,
-                    item: summary.id,
-                }
+                ScopeTarget::Item { account, item: summary.id }
             }
         };
-        let entry = ScopeEntry {
-            this_level_only: this_level_only && target.is_tree(),
-            target,
-        };
+        let entry = ScopeEntry { this_level_only: this_level_only && target.is_tree(), target };
         Ok(entry)
     }
 
@@ -437,9 +355,7 @@ impl Inner {
         match self.resolve_scope_ref(&spec, level).await {
             Ok(e) => {
                 let snaps = self.snapshots(None).await;
-                Response::ScopeResolved {
-                    entry: self.entry_info(&e, &snaps),
-                }
+                Response::ScopeResolved { entry: self.entry_info(&e, &snaps) }
             }
             Err(m) => bad(m),
         }
@@ -490,16 +406,10 @@ impl Inner {
         limit: Option<usize>,
     ) -> Response {
         let snaps = self.snapshots(None).await;
-        let scope = SearchScope {
-            entries,
-            ..Default::default()
-        };
+        let scope = SearchScope { entries, ..Default::default() };
         let mut hits = Self::covered(&scope, &snaps);
         hits.sort_by(|a, b| {
-            a.1.name
-                .to_lowercase()
-                .cmp(&b.1.name.to_lowercase())
-                .then(a.1.id.cmp(&b.1.id))
+            a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()).then(a.1.id.cmp(&b.1.id))
         });
         let total = hits.len();
         Response::ScopePreview {
@@ -607,11 +517,7 @@ impl Inner {
         if snaps.is_empty() {
             return err(ErrorCode::Locked, self.none_unlocked_text().await);
         }
-        let query = a
-            .query
-            .as_deref()
-            .map(|q| clean(q, 200))
-            .unwrap_or_default();
+        let query = a.query.as_deref().map(|q| clean(q, 200)).unwrap_or_default();
         let path = a
             .path
             .as_deref()
@@ -631,10 +537,7 @@ impl Inner {
                 continue;
             }
             if let Some(p) = &path
-                && !s
-                    .tree_names(m)
-                    .iter()
-                    .any(|n| name_in_tree(p, &n.to_lowercase(), false))
+                && !s.tree_names(m).iter().any(|n| name_in_tree(p, &n.to_lowercase(), false))
             {
                 continue;
             }
@@ -677,11 +580,8 @@ impl Inner {
         ev.detail = Some(format!(
             "query=\"{}\"{}{}{} count={} total={total}",
             clean(&query, 100),
-            a.kind
-                .as_deref()
-                .map_or(String::new(), |k| format!(" type={}", clean(k, 20))),
-            path.as_deref()
-                .map_or(String::new(), |p| format!(" path=\"{}\"", clean(p, 100))),
+            a.kind.as_deref().map_or(String::new(), |k| format!(" type={}", clean(k, 20))),
+            path.as_deref().map_or(String::new(), |p| format!(" path=\"{}\"", clean(p, 100))),
             uri_q.as_ref().map_or(String::new(), |q| format!(
                 " uri_host={}",
                 sesa_core::uri_match::host_only(q.as_str()).unwrap_or_default()
@@ -689,11 +589,7 @@ impl Inner {
             items.len()
         ));
         self.audit.record(ev);
-        Response::SearchResults {
-            items,
-            total,
-            next_cursor: next,
-        }
+        Response::SearchResults { items, total, next_cursor: next }
     }
 
     // ---- restrict_requests_to_scope: "warn when outside scope" (ADR 0011 amendment) ----
@@ -736,11 +632,7 @@ impl Inner {
             return Default::default();
         };
         let r = agent.scope.resolve(&s.cat);
-        s.items
-            .iter()
-            .filter(|m| r.contains(&placement(m)))
-            .map(|m| m.id)
-            .collect()
+        s.items.iter().filter(|m| r.contains(&placement(m))).map(|m| m.id).collect()
     }
 
     /// True if the agent warns about items outside its scope and `item` is outside it.
@@ -750,9 +642,7 @@ impl Inner {
         account: &AccountId,
         item: Uuid,
     ) -> bool {
-        self.scope_denial_for(agent_id, account, item)
-            .await
-            .is_some()
+        self.scope_denial_for(agent_id, account, item).await.is_some()
     }
 
     /// Agent-id variant of [`Self::scope_denial`].
@@ -784,11 +674,7 @@ fn find_org(s: &Snapshot, org: &str) -> Result<Uuid, String> {
     s.org_names
         .iter()
         .find(|o| Some(o.id) == id || o.name == org)
-        .or_else(|| {
-            s.org_names
-                .iter()
-                .find(|o| o.name.eq_ignore_ascii_case(org))
-        })
+        .or_else(|| s.org_names.iter().find(|o| o.name.eq_ignore_ascii_case(org)))
         .map(|o| o.id)
         .ok_or_else(|| format!("no organization `{org}`"))
 }
@@ -809,31 +695,16 @@ async fn snapshot_of(
     let folders_info: Vec<sesa_backend::FolderInfo> = opt(b.list_folders().await)?;
     let orgs_info: Vec<sesa_backend::OrgInfo> = opt(b.list_orgs().await)?;
     let colls_info: Vec<sesa_backend::CollectionInfo> = opt(b.list_collections().await)?;
-    let org_names: Vec<NamedId> = orgs_info
-        .iter()
-        .map(|o| NamedId {
-            id: o.id,
-            name: o.name.clone(),
-        })
-        .collect();
+    let org_names: Vec<NamedId> =
+        orgs_info.iter().map(|o| NamedId { id: o.id, name: o.name.clone() }).collect();
     let cat = VaultCatalog {
         instance: instance.clone(),
         account: account.clone(),
-        folders: folders_info
-            .iter()
-            .map(|f| NamedId {
-                id: f.id,
-                name: f.name.clone(),
-            })
-            .collect(),
+        folders: folders_info.iter().map(|f| NamedId { id: f.id, name: f.name.clone() }).collect(),
         orgs: org_names.clone(),
         collections: colls_info
             .iter()
-            .map(|c| CatalogCollection {
-                id: c.id,
-                org: c.org_id,
-                name: c.name.clone(),
-            })
+            .map(|c| CatalogCollection { id: c.id, org: c.org_id, name: c.name.clone() })
             .collect(),
     };
     Ok(Snapshot {
@@ -854,10 +725,7 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert_eq!(
-            uri_host("https://User@Example.COM:8443/a?b#c").as_deref(),
-            Some("example.com")
-        );
+        assert_eq!(uri_host("https://User@Example.COM:8443/a?b#c").as_deref(), Some("example.com"));
         assert_eq!(uri_host("example.org/x").as_deref(), Some("example.org"));
         assert_eq!(uri_host("http://[::1]:80/").as_deref(), Some("::1"));
         assert_eq!(uri_host("https:///x"), None);

@@ -22,11 +22,7 @@ pub struct StandardDirs {
 /// Resolves from an environment lookup (injectable for tests); `None` without a home directory
 /// or the variables that replace it.
 pub fn standard_dirs_from(get: impl Fn(&str) -> Option<String>) -> Option<StandardDirs> {
-    let abs = |k: &str| {
-        get(k)
-            .filter(|v| Path::new(v).is_absolute())
-            .map(PathBuf::from)
-    };
+    let abs = |k: &str| get(k).filter(|v| Path::new(v).is_absolute()).map(PathBuf::from);
     #[cfg(not(windows))]
     {
         let home = abs("HOME");
@@ -71,12 +67,7 @@ mod tests {
 
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         let pairs = pairs.to_vec();
-        move |k: &str| {
-            pairs
-                .iter()
-                .find(|(n, _)| *n == k)
-                .map(|(_, v)| (*v).to_owned())
-        }
+        move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
     }
 
     #[cfg(unix)]

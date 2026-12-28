@@ -14,20 +14,15 @@ use crate::fmt::{table, ts};
 pub async fn run(ctx: &Ctx, cmd: OidcCmd) -> Res<u8> {
     match cmd {
         OidcCmd::Issuers => issuers(ctx).await,
-        OidcCmd::Test {
-            issuer,
-            token_file,
-            token_env,
-        } => test(ctx, issuer, token_file, token_env).await,
+        OidcCmd::Test { issuer, token_file, token_env } => {
+            test(ctx, issuer, token_file, token_env).await
+        }
     }
 }
 
 async fn issuers(ctx: &Ctx) -> Res<u8> {
     let c = ctx.approver().await?;
-    let Response::OidcIssuers {
-        issuers,
-        max_grant_secs,
-    } = c.call(Request::OidcIssuers).await?
+    let Response::OidcIssuers { issuers, max_grant_secs } = c.call(Request::OidcIssuers).await?
     else {
         return Err(CliError::err("unexpected answer"));
     };
@@ -56,12 +51,8 @@ async fn issuers(ctx: &Ctx) -> Res<u8> {
             clean(&i.issuer),
             clean(&i.audiences.join(",")),
             i.allowed_algs.join(","),
-            i.jwks_url
-                .as_deref()
-                .map_or_else(|| "discovery".to_owned(), clean),
-            i.identity
-                .as_deref()
-                .map_or_else(|| "{project_path} or {sub}".to_owned(), clean),
+            i.jwks_url.as_deref().map_or_else(|| "discovery".to_owned(), clean),
+            i.identity.as_deref().map_or_else(|| "{project_path} or {sub}".to_owned(), clean),
             i.agents.to_string(),
         ]);
     }
@@ -90,9 +81,7 @@ async fn test(
         (None, Some(v)) => std::env::var(&v)
             .map_err(|_| CliError::err(format!("the environment variable {v} is not set")))?,
         (None, None) => {
-            return Err(CliError::err(
-                "give --token-file FILE (`-` = stdin) or --token-env VAR",
-            ));
+            return Err(CliError::err("give --token-file FILE (`-` = stdin) or --token-env VAR"));
         }
     };
     let jwt = jwt.trim();
@@ -100,17 +89,9 @@ async fn test(
         return Err(CliError::err("the token is empty"));
     }
     let c = ctx.approver().await?;
-    let r = c
-        .call(Request::OidcTest {
-            issuer,
-            jwt: SecretValue::new(jwt),
-        })
-        .await?;
+    let r = c.call(Request::OidcTest { issuer, jwt: SecretValue::new(jwt) }).await?;
     let Response::OidcTested { info } = r else {
-        return Err(CliError::err(format!(
-            "unexpected answer: {}",
-            r.type_name()
-        )));
+        return Err(CliError::err(format!("unexpected answer: {}", r.type_name())));
     };
     if ctx.json {
         return print_json(&*info);
@@ -130,10 +111,7 @@ async fn test(
         println!("    {:width$}  {}", clean(k), clean(v));
     }
     if !info.proposed.is_empty() {
-        println!(
-            "  proposed constraints: {}",
-            clean(&info.proposed.join("; "))
-        );
+        println!("  proposed constraints: {}", clean(&info.proposed.join("; ")));
     }
     Ok(EXIT_OK)
 }

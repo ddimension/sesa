@@ -60,13 +60,7 @@ pub struct Check {
 
 impl Check {
     pub fn new(id: impl Into<String>, status: Status, title: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            status,
-            title: title.into(),
-            detail: String::new(),
-            fix: None,
-        }
+        Self { id: id.into(), status, title: title.into(), detail: String::new(), fix: None }
     }
     pub fn ok(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self::new(id, Status::Ok, title)
@@ -109,11 +103,7 @@ pub struct Opts {
 
 impl Opts {
     pub fn new(paths: Resolved) -> Self {
-        Self {
-            paths,
-            hub: None,
-            all_hubs: false,
-        }
+        Self { paths, hub: None, all_hubs: false }
     }
 }
 
@@ -128,13 +118,8 @@ pub(crate) struct CmdOut {
 /// out.
 pub(crate) async fn run_cmd(prog: impl AsRef<OsStr>, args: &[&str]) -> Option<CmdOut> {
     let mut c = tokio::process::Command::new(prog);
-    c.args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    let out = tokio::time::timeout(Duration::from_secs(5), c.output())
-        .await
-        .ok()?
-        .ok()?;
+    c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(5), c.output()).await.ok()?.ok()?;
     Some(CmdOut {
         ok: out.status.success(),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -156,10 +141,8 @@ pub async fn run(opts: Opts) -> Vec<Check> {
     let path_env = std::env::var("PATH").ok();
 
     let bins = local::binaries(path_env.as_deref()).await;
-    let sesad_version = bins
-        .iter()
-        .find(|b| b.name == "sesad")
-        .and_then(|b| b.first_version.clone());
+    let sesad_version =
+        bins.iter().find(|b| b.name == "sesad").and_then(|b| b.first_version.clone());
     v.extend(bins.into_iter().map(|b| b.check));
     v.push(config_parse(&opts.paths));
 
@@ -258,10 +241,7 @@ fn config_parse(p: &Resolved) -> Check {
         .detail("the defaults apply");
     }
     match sesa_core::config::Config::load(&p.config_file) {
-        Ok(_) => Check::ok(
-            "config.parse",
-            format!("{} parses", p.config_file.display()),
-        ),
+        Ok(_) => Check::ok("config.parse", format!("{} parses", p.config_file.display())),
         Err(e) => Check::fail("config.parse", "the configuration file does not parse")
             .detail(e.to_string())
             .fix(format!(
@@ -278,11 +258,7 @@ fn config_checks(p: &Resolved, info: Option<&SelfCheckInfo>) -> Vec<Check> {
         v.push(held_check(&i.held_keys));
     }
     if let Some(c) = &p.config {
-        v.extend(relay_check(
-            c.is_relay(),
-            !c.accounts.is_empty(),
-            c.hub_desktop(),
-        ));
+        v.extend(relay_check(c.is_relay(), !c.accounts.is_empty(), c.hub_desktop()));
     }
     v
 }
@@ -305,10 +281,7 @@ pub(crate) fn held_check(keys: &[String]) -> Check {
     }
     Check::warn(
         "config.pending",
-        format!(
-            "{} configuration change(s) wait for a confirmation",
-            keys.len()
-        ),
+        format!("{} configuration change(s) wait for a confirmation", keys.len()),
     )
     .detail(format!("held: {}", keys.join(", ")))
     .fix("`sesa config pending` shows them, `sesa config accept` (or the GUI) confirms")
@@ -358,11 +331,7 @@ async fn connect(p: &Resolved) -> Result<Daemon, Check> {
         Ok(i) => (Some(i), None),
         Err(e) => (None, Some(e.to_string())),
     };
-    Ok(Daemon {
-        client,
-        info,
-        info_error,
-    })
+    Ok(Daemon { client, info, info_error })
 }
 
 fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
@@ -381,11 +350,8 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
         &sesa_core::version::current(),
         installed_sesad,
     ));
-    let exe = d
-        .info
-        .as_ref()
-        .and_then(|i| i.exe.clone().map(|e| (e, i.exe_deleted)))
-        .or_else(|| {
+    let exe =
+        d.info.as_ref().and_then(|i| i.exe.clone().map(|e| (e, i.exe_deleted))).or_else(|| {
             let link = std::fs::read_link(format!("/proc/{}/exe", pid?)).ok()?;
             Some(local::split_deleted(&link.to_string_lossy()))
         });
@@ -399,12 +365,9 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
     }
     if let Some(w) = d.info.as_ref().and_then(|i| i.hello_warning.clone()) {
         v.push(
-            Check::warn(
-                "approver.hello",
-                "approvals are not confirmed with Windows Hello",
-            )
-            .detail(w)
-            .fix("set up Windows Hello, or `[approver] hello_confirm` as documented"),
+            Check::warn("approver.hello", "approvals are not confirmed with Windows Hello")
+                .detail(w)
+                .fix("set up Windows Hello, or `[approver] hello_confirm` as documented"),
         );
     }
     match (&d.info, &d.info_error) {

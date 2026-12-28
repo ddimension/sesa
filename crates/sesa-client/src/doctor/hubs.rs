@@ -24,11 +24,7 @@ pub(crate) fn hub_side(
                     "hubside.mode",
                     format!(
                         "configured as {} (the daemon is not running)",
-                        if cfg_desktop {
-                            "a desktop hub"
-                        } else {
-                            "a headless hub"
-                        }
+                        if cfg_desktop { "a desktop hub" } else { "a headless hub" }
                     ),
                 )
             })
@@ -183,17 +179,8 @@ pub(crate) async fn desktop_side(
             dest.as_ref().map(|o| o.stdout.as_str()),
             &t.remote_socket,
         ));
-        let reported = i
-            .hub_versions
-            .iter()
-            .find(|(n, _)| *n == t.name)
-            .map(|(_, v)| v.as_str());
-        v.push(hub_version_check(
-            &t.name,
-            &i.version,
-            reported,
-            t.state.as_str(),
-        ));
+        let reported = i.hub_versions.iter().find(|(n, _)| *n == t.name).map(|(_, v)| v.as_str());
+        v.push(hub_version_check(&t.name, &i.version, reported, t.state.as_str()));
     }
     v
 }
@@ -256,10 +243,9 @@ pub(crate) fn hub_link_check(t: &HubTargetInfo) -> Check {
             ),
         ),
         "connecting" => (Status::Info, format!("hub {} is still connecting", t.name)),
-        "vault_locked" => (
-            Status::Warn,
-            format!("hub {}: this computer's vault is locked", t.name),
-        ),
+        "vault_locked" => {
+            (Status::Warn, format!("hub {}: this computer's vault is locked", t.name))
+        }
         s => (Status::Fail, format!("hub {} is {s}", t.name)),
     };
     let mut c = Check::new(id, status, title);
@@ -286,16 +272,10 @@ pub(crate) fn ssh_check(
     let id = format!("hub.{name}.ssh");
     let alias = crate::sshconf::hub_alias(name);
     let Some(dest) = dest else {
-        return Check::info(
-            &id,
-            "the forward is managed by the user (no ssh destination stored)",
-        );
+        return Check::info(&id, "the forward is managed by the user (no ssh destination stored)");
     };
     let Some(block_out) = block_out else {
-        return Check::info(
-            &id,
-            "ssh -G is not available: the ssh block was not checked",
-        );
+        return Check::info(&id, "ssh -G is not available: the ssh block was not checked");
     };
     let block: Option<Resolved> = parse_ssh_g(block_out, None);
     let host = block.as_ref().map(|b| b.hostname.as_str()).unwrap_or("");
@@ -315,19 +295,14 @@ pub(crate) fn ssh_check(
             "the ssh block does not forward the approver socket the daemon expects",
         )
         .detail(format!("expected the hub socket {remote_socket}"))
-        .fix(format!(
-            "`sesa hub attach {name} --ssh {dest}` again (updates the block)"
-        ));
+        .fix(format!("`sesa hub attach {name} --ssh {dest}` again (updates the block)"));
     }
     if let Some(d) = dest_out.and_then(|o| parse_ssh_g(o, None))
         && d.hostname != host
     {
         return Check::warn(
             &id,
-            format!(
-                "the ssh block connects to {host} but `{dest}` resolves to {} now",
-                d.hostname
-            ),
+            format!("the ssh block connects to {host} but `{dest}` resolves to {} now", d.hostname),
         )
         .detail("the ssh config of the destination changed after the attach")
         .fix(format!("`sesa hub attach {name} --ssh {dest}` again"));
@@ -349,11 +324,7 @@ pub(crate) fn compare_versions(a: &str, b: &str) -> VersionRel {
         return VersionRel::Same;
     }
     let core = |v: &str| v.split('+').next().unwrap_or(v).to_owned();
-    if core(a) == core(b) {
-        VersionRel::Build
-    } else {
-        VersionRel::Differs
-    }
+    if core(a) == core(b) { VersionRel::Build } else { VersionRel::Differs }
 }
 
 pub(crate) fn hub_version_check(name: &str, own: &str, hub: Option<&str>, state: &str) -> Check {
@@ -374,11 +345,12 @@ pub(crate) fn hub_version_check(name: &str, own: &str, hub: Option<&str>, state:
             &id,
             format!("hub {name} runs {h}, this desktop {own} (same release, other build)"),
         ),
-        VersionRel::Differs => Check::warn(
-            &id,
-            format!("hub {name} runs {h}, this desktop's daemon {own}"),
-        )
-        .detail("features such as the SSO relay need the same release (0.2.7+) on both sides")
-        .fix("update and restart the older one (`sesa daemon restart`)"),
+        VersionRel::Differs => {
+            Check::warn(&id, format!("hub {name} runs {h}, this desktop's daemon {own}"))
+                .detail(
+                    "features such as the SSO relay need the same release (0.2.7+) on both sides",
+                )
+                .fix("update and restart the older one (`sesa daemon restart`)")
+        }
     }
 }

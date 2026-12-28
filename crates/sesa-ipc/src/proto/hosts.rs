@@ -59,9 +59,7 @@ impl std::str::FromStr for RemoteShell {
             "posix" => Ok(Self::Posix),
             "cmd" => Ok(Self::Cmd),
             "powershell" => Ok(Self::Powershell),
-            _ => Err(format!(
-                "invalid shell `{s}`: use `posix`, `cmd` or `powershell`"
-            )),
+            _ => Err(format!("invalid shell `{s}`: use `posix`, `cmd` or `powershell`")),
         }
     }
 }
@@ -111,11 +109,7 @@ pub fn classify_shell(output: &str) -> Option<RemoteShell> {
     }
     let sep = lines.iter().position(|l| *l == "---")?;
     if first == FACTS_MARKER {
-        return Some(if sep > 1 {
-            RemoteShell::Posix
-        } else {
-            RemoteShell::Powershell
-        });
+        return Some(if sep > 1 { RemoteShell::Posix } else { RemoteShell::Powershell });
     }
     // without the marker (a `uname` line before the first separator)
     (sep > 0).then_some(RemoteShell::Posix)
@@ -241,10 +235,7 @@ mod tests {
     fn classifies_probe_output() {
         use RemoteShell::{Cmd, Posix, Powershell};
         for (out, want) in [
-            (
-                "%OS%\nLinux 6.1.0-18-amd64 x86_64\n---\nID=debian\n---\nweb1\n",
-                Some(Posix),
-            ),
+            ("%OS%\nLinux 6.1.0-18-amd64 x86_64\n---\nID=debian\n---\nweb1\n", Some(Posix)),
             ("Linux 6.1 x86_64\n---\n---\nweb1\n", Some(Posix)),
             (
                 "Windows_NT; uname -srm; echo ---; cat /etc/os-release; echo ---; hostname\r\n",

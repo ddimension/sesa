@@ -19,11 +19,7 @@ fn leak(seal: bool) -> Vec<u8> {
     let (mut reader, writer) = std::io::pipe().unwrap();
     // SAFETY: a valid handle that we own.
     let ok = unsafe {
-        SetHandleInformation(
-            writer.as_raw_handle(),
-            HANDLE_FLAG_INHERIT,
-            HANDLE_FLAG_INHERIT,
-        )
+        SetHandleInformation(writer.as_raw_handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)
     };
     assert_ne!(ok, 0);
     if seal {

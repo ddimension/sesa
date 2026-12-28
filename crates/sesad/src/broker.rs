@@ -36,10 +36,7 @@ pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
 
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    Approved {
-        grant_id: Option<GrantId>,
-        agent_id: Option<AgentId>,
-    },
+    Approved { grant_id: Option<GrantId>, agent_id: Option<AgentId> },
     Denied,
     TimedOut,
 }
@@ -92,11 +89,7 @@ pub(crate) fn suggested_bindings(
     project: Option<&std::path::Path>,
 ) -> Bindings {
     let opts = ApproverGrantOpts {
-        remote_host: if caller.remote {
-            caller.host.clone()
-        } else {
-            None
-        },
+        remote_host: if caller.remote { caller.host.clone() } else { None },
         ..ApproverGrantOpts::default()
     };
     let b = Bindings {
@@ -104,11 +97,7 @@ pub(crate) fn suggested_bindings(
         container: if caller.remote {
             None
         } else {
-            caller
-                .container
-                .as_ref()
-                .filter(|k| !k.reported)
-                .and_then(|k| k.suggested_binding())
+            caller.container.as_ref().filter(|k| !k.reported).and_then(|k| k.suggested_binding())
         },
         ..Bindings::default()
     };
@@ -218,9 +207,13 @@ pub enum EntryKind {
         why: ApprovalReason,
     },
     /// Item-less request waiting for the approver's item and mapping.
-    PickItem { ctx: Box<PickCtx> },
+    PickItem {
+        ctx: Box<PickCtx>,
+    },
     /// Combined request with several parts.
-    Multi { ctx: Box<MultiCtx> },
+    Multi {
+        ctx: Box<MultiCtx>,
+    },
     /// An approved multi-part request: every part with the grant that serves it
     /// (`None`: re-check the handle at serve time).
     MultiApproved {
@@ -228,9 +221,14 @@ pub enum EntryKind {
         parts: Vec<(AccessCtx, Option<GrantId>)>,
     },
     /// Capture-only command waiting for approval (no secret access).
-    CaptureCommand { agent_id: AgentId, command: String },
+    CaptureCommand {
+        agent_id: AgentId,
+        command: String,
+    },
     /// A Send share request waiting for the approver (ADR 0015); never covered by a grant.
-    Send { ctx: Box<crate::send::SendCtx> },
+    Send {
+        ctx: Box<crate::send::SendCtx>,
+    },
     /// An approved Send share request: what the agent may collect (once).
     SendDone {
         agent_id: AgentId,
@@ -461,8 +459,7 @@ impl Broker {
     }
 
     pub fn prune(&self, now: DateTime<Utc>, keep: chrono::Duration) {
-        self.m()
-            .retain(|_, e| e.resolved_at.is_none_or(|t| now - t < keep));
+        self.m().retain(|_, e| e.resolved_at.is_none_or(|t| now - t < keep));
     }
 }
 
@@ -528,11 +525,7 @@ pub(crate) fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryK
 
 /// `; renders=a,b` for the audit detail (template names only), empty without renders.
 fn render_note(renders: &[String]) -> String {
-    if renders.is_empty() {
-        String::new()
-    } else {
-        format!("; renders={}", renders.join(","))
-    }
+    if renders.is_empty() { String::new() } else { format!("; renders={}", renders.join(",")) }
 }
 
 fn merge_mappings(old: &Mapping, new: &Mapping) -> Mapping {
@@ -559,10 +552,7 @@ impl Inner {
         let Some((kind, _)) = self.broker.open_kind(id) else {
             return;
         };
-        if self
-            .broker
-            .resolve(id, Outcome::TimedOut, None, self.clock.now())
-        {
+        if self.broker.resolve(id, Outcome::TimedOut, None, self.clock.now()) {
             let mut ev = self.ev(AuditKind::ApprovalTimedOut);
             audit_subject(&mut ev, &kind);
             self.audit.record(ev);
@@ -615,10 +605,9 @@ impl Inner {
         ev.approver = Some("request-review".into());
         ev.detail = Some(format!("auto-denied by request review: {codes}"));
         self.audit.record(ev);
-        let _ = self.events.send(Event::ApprovalResolved {
-            request_id: id,
-            outcome: ApprovalOutcome::Denied,
-        });
+        let _ = self
+            .events
+            .send(Event::ApprovalResolved { request_id: id, outcome: ApprovalOutcome::Denied });
     }
 
     /// Command patterns of the live `ssh` / `ssh-su` grants of `agent`, for the request
@@ -655,13 +644,8 @@ impl Inner {
         let findings = if ctx.ssh.is_some() || ctx.helper.is_some() {
             Vec::new()
         } else {
-            let env: Vec<String> = ctx
-                .req
-                .mapping
-                .entries()
-                .iter()
-                .map(|e| e.target.as_str().to_owned())
-                .collect();
+            let env: Vec<String> =
+                ctx.req.mapping.entries().iter().map(|e| e.target.as_str().to_owned()).collect();
             let ssh_patterns =
                 self.agent_ssh_patterns(ctx.req.agent_id, ctx.req.command.as_deref());
             self.review(&crate::review::ReviewInput {
@@ -687,13 +671,8 @@ impl Inner {
                     .iter()
                     .map(|e| e.target.as_str().to_owned())
                     .collect();
-                let fields = ctx
-                    .req
-                    .mapping
-                    .entries()
-                    .iter()
-                    .map(|e| e.selector.to_string())
-                    .collect();
+                let fields =
+                    ctx.req.mapping.entries().iter().map(|e| e.selector.to_string()).collect();
                 crate::review::llm::LlmRequest::from_input(
                     agent_name,
                     &crate::review::ReviewInput {
@@ -737,9 +716,7 @@ impl Inner {
                 outside_scope: ctx.outside_scope,
                 verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
                 confirm_use: ctx.confirm.clone(),
-                context: self
-                    .ssh
-                    .exec_context(ctx.req.agent_id, ctx.req.command.as_deref(), true),
+                context: self.ssh.exec_context(ctx.req.agent_id, ctx.req.command.as_deref(), true),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -757,27 +734,14 @@ impl Inner {
             reason_text(why),
             render_note(&ctx.renders),
             crate::review::audit_note(&findings),
-            ctx.verify.as_ref().map_or_else(String::new, |v| format!(
-                "; compare only ({})",
-                v.audit_label()
-            )),
-            if ctx.outside_scope {
-                "; outside the agent's search scope"
-            } else {
-                ""
-            }
+            ctx.verify
+                .as_ref()
+                .map_or_else(String::new, |v| format!("; compare only ({})", v.audit_label())),
+            if ctx.outside_scope { "; outside the agent's search scope" } else { "" }
         ));
         self.audit.record(ev);
-        self.broker.insert(
-            pending.clone(),
-            EntryKind::Access {
-                ctx: Box::new(ctx),
-                why,
-            },
-        );
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        self.broker.insert(pending.clone(), EntryKind::Access { ctx: Box::new(ctx), why });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         self.review_followup(id, &findings, llm_state, llm_req);
         id
@@ -855,16 +819,9 @@ impl Inner {
             crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
-        self.broker.insert(
-            pending.clone(),
-            EntryKind::CaptureCommand {
-                agent_id,
-                command: a.command,
-            },
-        );
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        self.broker
+            .insert(pending.clone(), EntryKind::CaptureCommand { agent_id, command: a.command });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         self.review_followup(id, &findings, llm_state, llm_req);
         id
@@ -892,12 +849,8 @@ impl Inner {
         let id = ctx.id;
         let env: Vec<String> = ctx.targets.iter().map(|t| t.target.to_string()).collect();
         // a `uri:` request names the host the credential is for
-        let hosts: Vec<String> = ctx
-            .uri
-            .as_deref()
-            .and_then(sesa_core::uri_match::host_only)
-            .into_iter()
-            .collect();
+        let hosts: Vec<String> =
+            ctx.uri.as_deref().and_then(sesa_core::uri_match::host_only).into_iter().collect();
         let findings = self.review(&crate::review::ReviewInput {
             reason: &ctx.reason,
             command: ctx.command.as_deref(),
@@ -957,11 +910,7 @@ impl Inner {
                             .get(a)
                             .map(|e| e.instance.id.to_string())
                             .unwrap_or_default();
-                        format!(
-                            "vw://{}/{}/{i}",
-                            encode_segment(&inst),
-                            encode_segment(a.as_str())
-                        )
+                        format!("vw://{}/{}/{i}", encode_segment(&inst), encode_segment(a.as_str()))
                     })
                     .collect(),
                 reason: ctx.reason.clone(),
@@ -995,20 +944,13 @@ impl Inner {
                     ctx.candidates.len()
                 )
             ),
-            ctx.targets
-                .iter()
-                .map(|t| t.target.as_str())
-                .collect::<Vec<_>>()
-                .join(","),
+            ctx.targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(","),
             render_note(&ctx.renders),
             crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
-        self.broker
-            .insert(pending.clone(), EntryKind::PickItem { ctx: Box::new(ctx) });
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        self.broker.insert(pending.clone(), EntryKind::PickItem { ctx: Box::new(ctx) });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         self.review_followup(id, &findings, llm_state, llm_req);
         id
@@ -1046,11 +988,8 @@ impl Inner {
             .map(|e| e.target.as_str().to_owned())
             .collect();
         env.extend(pick_targets.iter().map(|t| t.target.clone()));
-        let mut hosts: Vec<String> = ctx
-            .parts
-            .iter()
-            .flat_map(|p| p.ctx.item_hosts.iter().cloned())
-            .collect();
+        let mut hosts: Vec<String> =
+            ctx.parts.iter().flat_map(|p| p.ctx.item_hosts.iter().cloned()).collect();
         hosts.sort();
         hosts.dedup();
         let findings = self.review(&crate::review::ReviewInput {
@@ -1106,9 +1045,7 @@ impl Inner {
                 mode: ctx.mode,
                 command: ctx.command.clone(),
                 renders: ctx.renders.clone(),
-                context: self
-                    .ssh
-                    .exec_context(ctx.agent_id, ctx.command.as_deref(), true),
+                context: self.ssh.exec_context(ctx.agent_id, ctx.command.as_deref(), true),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1129,22 +1066,15 @@ impl Inner {
                 .as_ref()
                 .map(|p| format!(
                     ", item-less targets={}",
-                    p.targets
-                        .iter()
-                        .map(|t| t.target.as_str())
-                        .collect::<Vec<_>>()
-                        .join(",")
+                    p.targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(",")
                 ))
                 .unwrap_or_default(),
             render_note(&ctx.renders),
             crate::review::audit_note(&findings)
         ));
         self.audit.record(ev);
-        self.broker
-            .insert(pending.clone(), EntryKind::Multi { ctx: Box::new(ctx) });
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        self.broker.insert(pending.clone(), EntryKind::Multi { ctx: Box::new(ctx) });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         self.review_followup(id, &findings, llm_state, llm_req);
         id
@@ -1210,9 +1140,7 @@ impl Inner {
                 workload,
             },
         );
-        let _ = self.events.send(Event::NewApprovalRequest {
-            pending: Box::new(pending),
-        });
+        let _ = self.events.send(Event::NewApprovalRequest { pending: Box::new(pending) });
         self.schedule_timeout(id);
         (id, code)
     }
@@ -1252,14 +1180,9 @@ impl Inner {
                 not_found("nobody picked a replacement before the approval timed out")
             }
             Outcome::Denied => Response::AccessDenied {
-                reason: self
-                    .broker
-                    .deny_reason(id)
-                    .unwrap_or_else(|| "denied by approver".into()),
+                reason: self.broker.deny_reason(id).unwrap_or_else(|| "denied by approver".into()),
             },
-            Outcome::TimedOut => Response::AccessDenied {
-                reason: "approval timed out".into(),
-            },
+            Outcome::TimedOut => Response::AccessDenied { reason: "approval timed out".into() },
             Outcome::Approved { grant_id, .. } => match self.broker.claim(id) {
                 Some(EntryKind::Access { ctx, .. }) => self.serve_approved(&ctx, grant_id).await,
                 Some(EntryKind::MultiApproved { parts, .. }) => self.serve_multi(parts).await,
@@ -1268,18 +1191,10 @@ impl Inner {
                     // Drop the URL from the entry: it is delivered once.
                     let mut rest = done.clone();
                     rest.url = None;
-                    self.broker.replace_kind(
-                        id,
-                        EntryKind::SendDone {
-                            agent_id,
-                            done: rest,
-                        },
-                    );
+                    self.broker.replace_kind(id, EntryKind::SendDone { agent_id, done: rest });
                     done.into_response()
                 }
-                _ => Response::AccessDenied {
-                    reason: "decision was already delivered".into(),
-                },
+                _ => Response::AccessDenied { reason: "decision was already delivered".into() },
             },
         }
     }
@@ -1289,26 +1204,21 @@ impl Inner {
             return err(ErrorCode::NotFound, "unknown pairing request");
         };
         match wait_outcome(rx).await {
-            Outcome::Approved {
-                agent_id: Some(agent_id),
-                ..
-            } => match self.broker.take_token(id) {
-                // An empty token marks a pairing with a public key: no bearer secret exists.
-                Some(t) => Response::Paired {
-                    agent_id,
-                    token: (!t.expose_secret().is_empty())
-                        .then(|| SecretValue::new(t.expose_secret())),
-                },
-                None => Response::AccessDenied {
-                    reason: "pairing result was already delivered".into(),
-                },
-            },
-            Outcome::TimedOut => Response::AccessDenied {
-                reason: "pairing timed out".into(),
-            },
-            _ => Response::AccessDenied {
-                reason: "pairing denied".into(),
-            },
+            Outcome::Approved { agent_id: Some(agent_id), .. } => {
+                match self.broker.take_token(id) {
+                    // An empty token marks a pairing with a public key: no bearer secret exists.
+                    Some(t) => Response::Paired {
+                        agent_id,
+                        token: (!t.expose_secret().is_empty())
+                            .then(|| SecretValue::new(t.expose_secret())),
+                    },
+                    None => Response::AccessDenied {
+                        reason: "pairing result was already delivered".into(),
+                    },
+                }
+            }
+            Outcome::TimedOut => Response::AccessDenied { reason: "pairing timed out".into() },
+            _ => Response::AccessDenied { reason: "pairing denied".into() },
         }
     }
 
@@ -1368,10 +1278,9 @@ impl Inner {
             }
             audit_subject(&mut ev, &kind);
             self.audit.record(ev);
-            let _ = self.events.send(Event::ApprovalResolved {
-                request_id: id,
-                outcome: ApprovalOutcome::Denied,
-            });
+            let _ = self
+                .events
+                .send(Event::ApprovalResolved { request_id: id, outcome: ApprovalOutcome::Denied });
             return Response::Ok;
         }
         let _op = self.op_lock.lock().await;
@@ -1450,9 +1359,7 @@ impl Inner {
                             issuer: w.issuer.clone(),
                             identity: w.identity.clone(),
                         },
-                        (Some(k), None) => AgentAuthKind::Ed25519 {
-                            public_key: k.clone(),
-                        },
+                        (Some(k), None) => AgentAuthKind::Ed25519 { public_key: k.clone() },
                         (None, None) => AgentAuthKind::BearerToken,
                     },
                     remote_trust: None,
@@ -1462,10 +1369,7 @@ impl Inner {
                 }
                 let hub_gateway = relay
                     .is_some()
-                    .then(|| {
-                        self.hub
-                            .note_relay(&self.state_dir, pending.caller.pid, agent.id)
-                    })
+                    .then(|| self.hub.note_relay(&self.state_dir, pending.caller.pid, agent.id))
                     .flatten();
                 let mut ev = self.ev(AuditKind::AgentPaired);
                 ev.agent_id = Some(agent.id);
@@ -1480,9 +1384,7 @@ impl Inner {
                             .as_ref()
                             .map(|p| format!(" project={}", p.display()))
                             .unwrap_or_default(),
-                        hub_gateway
-                            .map(|g| format!(" hub_gateway={g}"))
-                            .unwrap_or_default()
+                        hub_gateway.map(|g| format!(" hub_gateway={g}")).unwrap_or_default()
                     ) + &agent
                         .relay
                         .as_ref()
@@ -1497,10 +1399,7 @@ impl Inner {
                     token.expose().to_owned()
                 };
                 (
-                    Outcome::Approved {
-                        grant_id: None,
-                        agent_id: Some(agent.id),
-                    },
+                    Outcome::Approved { grant_id: None, agent_id: Some(agent.id) },
                     Some(SecretString::from(bearer)),
                 )
             }
@@ -1530,22 +1429,12 @@ impl Inner {
                 let [ac] = acs.as_slice() else {
                     return bad("pick exactly one item");
                 };
-                self.ssh
-                    .record_pick(ctx.agent_id, login, ac.account.clone(), ac.item_id, now);
+                self.ssh.record_pick(ctx.agent_id, login, ac.account.clone(), ac.item_id, now);
                 self.broker.replace_kind(
                     id,
-                    EntryKind::CaptureCommand {
-                        agent_id: ctx.agent_id,
-                        command: String::new(),
-                    },
+                    EntryKind::CaptureCommand { agent_id: ctx.agent_id, command: String::new() },
                 );
-                (
-                    Outcome::Approved {
-                        grant_id: None,
-                        agent_id: None,
-                    },
-                    None,
-                )
+                (Outcome::Approved { grant_id: None, agent_id: None }, None)
             }
             EntryKind::PickItem { ctx } => {
                 let groups = decision_groups(&opts, mapping.as_deref());
@@ -1565,13 +1454,8 @@ impl Inner {
                         &ac, why, duration, renew_secs, None, bindings, note, opts, now,
                     ) {
                         Ok(o) => {
-                            self.broker.replace_kind(
-                                id,
-                                EntryKind::Access {
-                                    ctx: Box::new(ac),
-                                    why,
-                                },
-                            );
+                            self.broker
+                                .replace_kind(id, EntryKind::Access { ctx: Box::new(ac), why });
                             (o, None)
                         }
                         Err(r) => return r,
@@ -1597,18 +1481,9 @@ impl Inner {
                     }
                     self.broker.replace_kind(
                         id,
-                        EntryKind::MultiApproved {
-                            agent_id: ctx.agent_id,
-                            parts,
-                        },
+                        EntryKind::MultiApproved { agent_id: ctx.agent_id, parts },
                     );
-                    (
-                        Outcome::Approved {
-                            grant_id: None,
-                            agent_id: None,
-                        },
-                        None,
-                    )
+                    (Outcome::Approved { grant_id: None, agent_id: None }, None)
                 }
             }
             EntryKind::Multi { ctx } => {
@@ -1692,20 +1567,9 @@ impl Inner {
                         Err(r) => return r,
                     }
                 }
-                self.broker.replace_kind(
-                    id,
-                    EntryKind::MultiApproved {
-                        agent_id: ctx.agent_id,
-                        parts,
-                    },
-                );
-                (
-                    Outcome::Approved {
-                        grant_id: None,
-                        agent_id: None,
-                    },
-                    None,
-                )
+                self.broker
+                    .replace_kind(id, EntryKind::MultiApproved { agent_id: ctx.agent_id, parts });
+                (Outcome::Approved { grant_id: None, agent_id: None }, None)
             }
             EntryKind::CaptureCommand { agent_id, command } => {
                 match self.approve_capture_command(
@@ -1724,9 +1588,7 @@ impl Inner {
         };
         if let Some(t) = want_trust {
             let subject = match &result.0 {
-                Outcome::Approved {
-                    agent_id: Some(a), ..
-                } => Some(*a),
+                Outcome::Approved { agent_id: Some(a), .. } => Some(*a),
                 _ => kind_agent_id(&kind),
             };
             if let Some(a) = subject
@@ -1736,10 +1598,9 @@ impl Inner {
             }
         }
         self.broker.resolve(id, result.0, result.1, now);
-        let _ = self.events.send(Event::ApprovalResolved {
-            request_id: id,
-            outcome: ApprovalOutcome::Approved,
-        });
+        let _ = self
+            .events
+            .send(Event::ApprovalResolved { request_id: id, outcome: ApprovalOutcome::Approved });
         Response::Ok
     }
 
@@ -1760,10 +1621,7 @@ impl Inner {
     ) -> Result<Outcome, Response> {
         let cfg = self.cfg();
         let Some(mut agent) = self.store.agent(agent_id).ok().flatten() else {
-            return Err(err(
-                ErrorCode::NotFound,
-                "the requesting agent no longer exists",
-            ));
+            return Err(err(ErrorCode::NotFound, "the requesting agent no longer exists"));
         };
         // A host key discovery (J1) learns one key and runs nothing: it is approved once, never
         // remembered.
@@ -1775,9 +1633,7 @@ impl Inner {
         let remember = duration != GrantDuration::Once;
         let mut pattern = None;
         if remember {
-            cfg.policy
-                .check_duration(duration)
-                .map_err(|e| bad(e.to_string()))?;
+            cfg.policy.check_duration(duration).map_err(|e| bad(e.to_string()))?;
             let p = crate::access::clean_pattern(opts.command_pattern.clone())?;
             pattern = Some(match p {
                 Some(p) => p,
@@ -1796,9 +1652,7 @@ impl Inner {
             if let Some(p) = &pattern
                 && !sesa_core::model::command_pattern_match(p, command)
             {
-                return Err(bad(
-                    "the command pattern does not match the requested command",
-                ));
+                return Err(bad("the command pattern does not match the requested command"));
             }
         }
         if let Some(r) = renew_secs {
@@ -1806,9 +1660,7 @@ impl Inner {
         }
         if now >= agent.lease_expires_at || renew_secs.is_some() {
             sesa_core::policy::renew(&mut agent, now);
-            self.store
-                .put_agent(&agent)
-                .map_err(|e| crate::internal(&e))?;
+            self.store.put_agent(&agent).map_err(|e| crate::internal(&e))?;
         }
         let mut grant_id = None;
         if let Some(pattern) = pattern {
@@ -1819,9 +1671,7 @@ impl Inner {
                 agent_id,
                 item,
                 mapping,
-                reason: note
-                    .clone()
-                    .unwrap_or_else(|| "capture-only command".to_owned()),
+                reason: note.clone().unwrap_or_else(|| "capture-only command".to_owned()),
                 granted_at: now,
                 granted_by: "approver".to_owned(),
                 expires_at,
@@ -1837,18 +1687,14 @@ impl Inner {
                 confirm_each_use: false,
                 rev: 0,
             };
-            self.store
-                .put_grant(&grant)
-                .map_err(|e| crate::store_err(&e))?;
+            self.store.put_grant(&grant).map_err(|e| crate::store_err(&e))?;
             let mut ev = self.ev(AuditKind::ApprovalGranted);
             ev.agent_id = Some(agent_id);
             ev.grant_id = Some(grant.id);
             ev.detail = Some(format!("capture_command remembered pattern={pattern}"));
             self.audit.record(ev);
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: grant.id,
-                status: grant.status,
-            });
+            let _ =
+                self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
             grant_id = Some(grant.id);
         } else {
             let mut ev = self.ev(AuditKind::ApprovalGranted);
@@ -1856,10 +1702,7 @@ impl Inner {
             ev.detail = Some(format!("capture_command once request={request_id}"));
             self.audit.record(ev);
         }
-        Ok(Outcome::Approved {
-            grant_id,
-            agent_id: None,
-        })
+        Ok(Outcome::Approved { grant_id, agent_id: None })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1881,9 +1724,7 @@ impl Inner {
             // ssh signature requests are approved as they are: the field stays `ssh.sign` and a
             // host pattern must fit the request it is approved for.
             if mapping.is_some() {
-                return Err(bad(
-                    "the fields of an ssh signature request cannot be changed",
-                ));
+                return Err(bad("the fields of an ssh signature request cannot be changed"));
             }
             if let Some(p) = &command_pattern
                 && !sesa_core::model::command_pattern_match(p, &info.command)
@@ -1940,18 +1781,13 @@ impl Inner {
         // pattern, because an unbound grant never serves such a string (ADR 0038), not even once.
         if ctx.ssh.is_none()
             && ctx.verify.is_none()
-            && !matches!(
-                why,
-                ApprovalReason::ConfirmUse | ApprovalReason::LeaseExpired
-            )
+            && !matches!(why, ApprovalReason::ConfirmUse | ApprovalReason::LeaseExpired)
             && let Some(cmd) = ctx.req.command.as_deref().map(str::trim)
             && !cmd.is_empty()
         {
             match &command_pattern {
                 Some(p) if !sesa_core::model::command_pattern_match(p, cmd) => {
-                    return Err(bad(
-                        "the command pattern does not cover the requested command",
-                    ));
+                    return Err(bad("the command pattern does not cover the requested command"));
                 }
                 None if sesa_core::model::is_ssh_command_string(cmd) => {
                     return Err(bad("an ssh approval needs a host or command pattern"));
@@ -1986,10 +1822,7 @@ impl Inner {
             ev.caller = Some(ctx.req.caller.summary());
             ev.detail = Some(format!("reason={}", ci.reason.as_str()));
             self.audit.record(ev);
-            return Ok(Outcome::Approved {
-                grant_id: None,
-                agent_id: None,
-            });
+            return Ok(Outcome::Approved { grant_id: None, agent_id: None });
         }
         let verify = ctx.verify.is_some();
         if verify && (mapping.is_some() || opts.extend_grant.is_some()) {
@@ -1998,10 +1831,7 @@ impl Inner {
             ));
         }
         let Some(mut agent) = self.store.agent(ctx.req.agent_id).ok().flatten() else {
-            return Err(err(
-                ErrorCode::NotFound,
-                "the requesting agent no longer exists",
-            ));
+            return Err(err(ErrorCode::NotFound, "the requesting agent no longer exists"));
         };
         let renewing = why == ApprovalReason::LeaseExpired;
         if !renewing {
@@ -2010,9 +1840,7 @@ impl Inner {
                     "item requires a master password re-prompt; approve with note \"{REPROMPT_NOTE}\""
                 )));
             }
-            cfg.policy
-                .check_duration(duration)
-                .map_err(|e| bad(e.to_string()))?;
+            cfg.policy.check_duration(duration).map_err(|e| bad(e.to_string()))?;
             if ctx.req.caller.oidc.is_some() {
                 check_workload_duration(duration, cfg.oidc.max_grant_secs)?;
             }
@@ -2035,9 +1863,7 @@ impl Inner {
         if was_expired || renew_secs.is_some() {
             sesa_core::policy::renew(&mut agent, now);
         }
-        self.store
-            .put_agent(&agent)
-            .map_err(|e| crate::internal(&e))?;
+        self.store.put_agent(&agent).map_err(|e| crate::internal(&e))?;
         if was_expired {
             let mut ev = self.ev(AuditKind::LeaseRenewed);
             ev.agent_id = Some(agent.id);
@@ -2049,16 +1875,12 @@ impl Inner {
             // choice of the approver extends one of the agent's existing grants.
             let existing = match opts.extend_grant {
                 Some(gid) => {
-                    let g = self
-                        .store
-                        .grant(gid)
-                        .map_err(|e| crate::internal(&e))?
-                        .filter(|g| {
-                            g.agent_id == agent.id
-                                && matches!(g.status, GrantStatus::Active | GrantStatus::Expired)
-                                && g.item.item_ref.account == ctx.resolved.account
-                                && g.item.item_ref.item == ctx.resolved.item
-                        });
+                    let g = self.store.grant(gid).map_err(|e| crate::internal(&e))?.filter(|g| {
+                        g.agent_id == agent.id
+                            && matches!(g.status, GrantStatus::Active | GrantStatus::Expired)
+                            && g.item.item_ref.account == ctx.resolved.account
+                            && g.item.item_ref.item == ctx.resolved.item
+                    });
                     match g {
                         Some(g) => Some(g),
                         None => {
@@ -2139,11 +1961,7 @@ impl Inner {
                         } else {
                             opts.output_mode
                         },
-                        command_pattern: if verify {
-                            None
-                        } else {
-                            command_pattern.clone()
-                        },
+                        command_pattern: if verify { None } else { command_pattern.clone() },
                         secret_id: None,
                         // Approved as "compare only": never usable for reads (ADR 0019).
                         kind: if verify {
@@ -2157,9 +1975,7 @@ impl Inner {
                     false,
                 ),
             };
-            self.store
-                .put_grant(&grant)
-                .map_err(|e| crate::store_err(&e))?;
+            self.store.put_grant(&grant).map_err(|e| crate::store_err(&e))?;
             if extended && let Some(w) = extend_before {
                 // An extension bumped the generation and may have changed anything (expiry,
                 // output mode, pattern, bindings, confirm flag): an older row with the looser
@@ -2182,10 +1998,8 @@ impl Inner {
                 }
             ));
             self.audit.record(ev);
-            let _ = self.events.send(Event::GrantChanged {
-                grant_id: grant.id,
-                status: grant.status,
-            });
+            let _ =
+                self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
             grant_id = Some(grant.id);
         } else {
             let mut ev = self.ev(AuditKind::ApprovalGranted);
@@ -2194,10 +2008,7 @@ impl Inner {
             ev.detail = Some("lease renewed".to_owned());
             self.audit.record(ev);
         }
-        Ok(Outcome::Approved {
-            grant_id,
-            agent_id: None,
-        })
+        Ok(Outcome::Approved { grant_id, agent_id: None })
     }
 }
 
@@ -2275,10 +2086,7 @@ impl Inner {
                 ctx.display
             )));
         }
-        self.cfg()
-            .policy
-            .check_duration(duration)
-            .map_err(|e| bad(e.to_string()))
+        self.cfg().policy.check_duration(duration).map_err(|e| bad(e.to_string()))
     }
 
     /// Validates the approver's choice for an item-less request (one or several `(item,
@@ -2297,9 +2105,8 @@ impl Inner {
         let mut out = Vec::new();
         let mut mapped: Vec<String> = Vec::new();
         for (item, mapping) in &groups {
-            let input: sesa_core::item_ref::ItemRefInput = item
-                .parse()
-                .map_err(|e| bad(format!("invalid item reference: {e}")))?;
+            let input: sesa_core::item_ref::ItemRefInput =
+                item.parse().map_err(|e| bad(format!("invalid item reference: {e}")))?;
             let (account, _backend, summary, resolved) = match self.resolve_item(input).await {
                 Ok(r) => r,
                 Err(Response::AccessDenied { reason }) => {
@@ -2309,10 +2116,7 @@ impl Inner {
             };
             let outside_scope = self.outside_scope(p.agent_id, &account, summary.id).await;
             if !p.candidates.is_empty()
-                && !p
-                    .candidates
-                    .iter()
-                    .any(|(a, i)| *a == account && *i == summary.id)
+                && !p.candidates.iter().any(|(a, i)| *a == account && *i == summary.id)
             {
                 return Err(bad(format!(
                     "the item does not match the requested URI; pick one of the {} matching items",
@@ -2325,15 +2129,10 @@ impl Inner {
                 return Err(bad("mapping must not include agent_* fields"));
             }
             crate::access::check_fields(&m, &summary).map_err(bad)?;
-            if let Some(e) = m
-                .entries()
-                .iter()
-                .find(|e| !p.targets.iter().any(|t| t.target == e.target))
+            if let Some(e) =
+                m.entries().iter().find(|e| !p.targets.iter().any(|t| t.target == e.target))
             {
-                return Err(bad(format!(
-                    "target {} was not requested by the agent",
-                    e.target
-                )));
+                return Err(bad(format!("target {} was not requested by the agent", e.target)));
             }
             for e in m.entries() {
                 if mapped.iter().any(|t| t == e.target.as_str()) {
@@ -2388,7 +2187,5 @@ fn pairing_code() -> String {
     use rand::RngExt;
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     let mut rng = rand::rng();
-    (0..6)
-        .map(|_| char::from(ALPHABET[rng.random_range(0..ALPHABET.len())]))
-        .collect()
+    (0..6).map(|_| char::from(ALPHABET[rng.random_range(0..ALPHABET.len())])).collect()
 }

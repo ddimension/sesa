@@ -23,8 +23,7 @@ use crate::Inner;
 /// Whether the item policy text asks for a confirmation of every use. An unreadable format
 /// version is ignored (like the other sesa fields); a garbled `confirm` value fails closed.
 pub(crate) fn policy_confirms(raw: Option<&str>) -> bool {
-    raw.and_then(ItemPolicy::parse)
-        .is_some_and(|p| p.confirm == ConfirmMode::Always)
+    raw.and_then(ItemPolicy::parse).is_some_and(|p| p.confirm == ConfirmMode::Always)
 }
 
 impl Inner {
@@ -48,21 +47,10 @@ impl Inner {
             }
         };
         if item_policy {
-            return Some(ConfirmUseInfo {
-                grant_id,
-                reason: ConfirmReason::ItemPolicy,
-            });
+            return Some(ConfirmUseInfo { grant_id, reason: ConfirmReason::ItemPolicy });
         }
-        let flag = self
-            .store
-            .grant(grant_id)
-            .ok()
-            .flatten()
-            .is_some_and(|g| g.confirm_each_use);
-        flag.then_some(ConfirmUseInfo {
-            grant_id,
-            reason: ConfirmReason::GrantFlag,
-        })
+        let flag = self.store.grant(grant_id).ok().flatten().is_some_and(|g| g.confirm_each_use);
+        flag.then_some(ConfirmUseInfo { grant_id, reason: ConfirmReason::GrantFlag })
     }
 }
 

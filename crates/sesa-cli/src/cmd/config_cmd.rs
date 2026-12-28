@@ -27,20 +27,13 @@ pub async fn run(ctx: &Ctx, cmd: ConfigCmd) -> Res<u8> {
 }
 
 fn print_pending(p: &PendingConfigInfo) {
-    let mut rows = vec![vec![
-        "SETTING".into(),
-        "ACCEPTED (in effect)".into(),
-        "REQUESTED (held)".into(),
-    ]];
+    let mut rows =
+        vec![vec!["SETTING".into(), "ACCEPTED (in effect)".into(), "REQUESTED (held)".into()]];
     for w in &p.weakenings {
         rows.push(vec![w.key.clone(), w.accepted.clone(), w.requested.clone()]);
     }
     print!("{}", table(&rows));
-    println!(
-        "requested at {} (hash {})",
-        ts(p.requested_at),
-        &p.hash[..12.min(p.hash.len())]
-    );
+    println!("requested at {} (hash {})", ts(p.requested_at), &p.hash[..12.min(p.hash.len())]);
 }
 
 async fn pending(ctx: &Ctx) -> Res<u8> {
@@ -141,10 +134,7 @@ fn snapshot(ctx: &Ctx) -> Res<sesa_client::config_edit::SettingsSnapshot> {
 fn get(ctx: &Ctx, key: Option<&str>) -> Res<u8> {
     let snap = snapshot(ctx)?;
     if let Some(e) = &snap.config_error {
-        eprintln!(
-            "sesa: warning: {} is not valid ({e}); showing defaults",
-            snap.file
-        );
+        eprintln!("sesa: warning: {} is not valid ({e}); showing defaults", snap.file);
     }
     let is_set = |k: &str| snap.set.iter().any(|s| s == k);
     if let Some(key) = key {
@@ -176,12 +166,7 @@ fn get(ctx: &Ctx, key: Option<&str>) -> Res<u8> {
             .collect();
         return print_json(&json!({ "file": snap.file, "settings": items }));
     }
-    let mut rows = vec![vec![
-        "SETTING".into(),
-        "VALUE".into(),
-        "SOURCE".into(),
-        "GUARDED".into(),
-    ]];
+    let mut rows = vec![vec!["SETTING".into(), "VALUE".into(), "SOURCE".into(), "GUARDED".into()]];
     for s in &all {
         rows.push(vec![
             s.key.clone(),
@@ -195,17 +180,18 @@ fn get(ctx: &Ctx, key: Option<&str>) -> Res<u8> {
 }
 
 fn field_errors(errors: &[FieldError]) -> CliError {
-    let msg = errors
-        .iter()
-        .map(|e| {
-            if e.key.is_empty() {
-                e.message.clone()
-            } else {
-                format!("{}: {}", e.key, e.message)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let msg =
+        errors
+            .iter()
+            .map(|e| {
+                if e.key.is_empty() {
+                    e.message.clone()
+                } else {
+                    format!("{}: {}", e.key, e.message)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     CliError::err(msg).hint("nothing was written")
 }
 
@@ -218,15 +204,9 @@ async fn set(ctx: &Ctx, key: &str, value: Option<&str>) -> Res<u8> {
         None => None,
     };
     let mut cf = ConfigFile::load(&ctx.paths.config_file)?;
-    cf.apply_settings(&[SettingChange {
-        key: key.to_owned(),
-        value: v.clone(),
-    }])
-    .map_err(|e| field_errors(&e))?;
-    let held = cf
-        .config()
-        .ok()
-        .and_then(|c| predict_held(&ctx.paths.state_dir, &c));
+    cf.apply_settings(&[SettingChange { key: key.to_owned(), value: v.clone() }])
+        .map_err(|e| field_errors(&e))?;
+    let held = cf.config().ok().and_then(|c| predict_held(&ctx.paths.state_dir, &c));
     let note = reload_daemon(&ctx.paths.socket).await;
     if ctx.json {
         return print_json(&json!({

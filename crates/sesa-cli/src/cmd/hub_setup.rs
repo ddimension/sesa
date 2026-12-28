@@ -97,10 +97,7 @@ impl Action {
 
     /// Ends or restarts a running daemon.
     pub(crate) fn locks_accounts(&self) -> bool {
-        matches!(
-            self,
-            Self::RestartUnit | Self::StopDaemon | Self::RestartDaemon
-        )
+        matches!(self, Self::RestartUnit | Self::StopDaemon | Self::RestartDaemon)
     }
 
     fn is_hint(&self) -> bool {
@@ -114,14 +111,7 @@ pub(crate) fn plan_setup(i: &SetupInputs) -> Vec<Action> {
     if !i.config_desktop {
         v.push(Action::SetConfig);
     }
-    let mode_ok = i.config_desktop
-        && matches!(
-            i.daemon,
-            DaemonState::Up {
-                desktop_hub: true,
-                ..
-            }
-        );
+    let mode_ok = i.config_desktop && matches!(i.daemon, DaemonState::Up { desktop_hub: true, .. });
     match &i.unit {
         Some(u) => {
             if !u.enabled {
@@ -192,10 +182,7 @@ fn confirm(ctx: &Ctx, prompt: &str, yes: bool) -> Res<bool> {
     if ctx.json || !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err(CliError::err("confirmation needs a terminal; use --yes"));
     }
-    Ok(dialoguer::Confirm::new()
-        .with_prompt(prompt)
-        .default(false)
-        .interact()?)
+    Ok(dialoguer::Confirm::new().with_prompt(prompt).default(false).interact()?)
 }
 
 fn systemctl(args: &[&str]) -> Res<()> {
@@ -292,11 +279,7 @@ pub async fn run(ctx: &Ctx, a: HubSetupArgs) -> Res<u8> {
 
     // The result: what the daemon says now.
     let running = wait_reachable(ctx).await;
-    let info = if running {
-        daemon_info(ctx).await
-    } else {
-        None
-    };
+    let info = if running { daemon_info(ctx).await } else { None };
     let mode = match &info {
         Some(i) if i.hub && i.hub_desktop => "desktop with remote approvers",
         Some(i) if i.hub => "headless hub",
@@ -346,12 +329,7 @@ pub async fn run(ctx: &Ctx, a: HubSetupArgs) -> Res<u8> {
 fn render_checks(checks: &[sesa_client::doctor::Check]) -> String {
     let mut s = String::new();
     for c in checks {
-        s.push_str(&format!(
-            "  [{:<4}] {} {}\n",
-            c.status.as_str(),
-            c.id,
-            c.title
-        ));
+        s.push_str(&format!("  [{:<4}] {} {}\n", c.status.as_str(), c.id, c.title));
         if let Some(f) = &c.fix
             && c.status != sesa_client::doctor::Status::Ok
         {
@@ -416,11 +394,7 @@ mod tests {
     use super::*;
 
     fn unit(enabled: bool) -> Option<UnitSnapshot> {
-        Some(UnitSnapshot {
-            enabled,
-            active: true,
-            fragment: None,
-        })
+        Some(UnitSnapshot { enabled, active: true, fragment: None })
     }
 
     fn inputs(
@@ -429,19 +403,10 @@ mod tests {
         daemon: DaemonState,
         linger: Option<bool>,
     ) -> SetupInputs {
-        SetupInputs {
-            config_desktop,
-            unit,
-            daemon,
-            linger,
-            user: "anna".into(),
-        }
+        SetupInputs { config_desktop, unit, daemon, linger, user: "anna".into() }
     }
 
-    const UP_DESKTOP_IN_UNIT: DaemonState = DaemonState::Up {
-        in_unit: true,
-        desktop_hub: true,
-    };
+    const UP_DESKTOP_IN_UNIT: DaemonState = DaemonState::Up { in_unit: true, desktop_hub: true };
 
     #[test]
     fn already_set_up_does_nothing() {
@@ -451,10 +416,7 @@ mod tests {
 
     #[test]
     fn fresh_machine_with_unit_and_daemon_in_it() {
-        let d = DaemonState::Up {
-            in_unit: true,
-            desktop_hub: false,
-        };
+        let d = DaemonState::Up { in_unit: true, desktop_hub: false };
         let p = plan_setup(&inputs(false, unit(false), d, Some(false)));
         assert_eq!(
             p,
@@ -470,20 +432,14 @@ mod tests {
 
     #[test]
     fn config_already_set_but_daemon_started_before() {
-        let d = DaemonState::Up {
-            in_unit: true,
-            desktop_hub: false,
-        };
+        let d = DaemonState::Up { in_unit: true, desktop_hub: false };
         let p = plan_setup(&inputs(true, unit(true), d, Some(true)));
         assert_eq!(p, vec![Action::RestartUnit]);
     }
 
     #[test]
     fn daemon_by_hand_moves_into_the_unit() {
-        let d = DaemonState::Up {
-            in_unit: false,
-            desktop_hub: true,
-        };
+        let d = DaemonState::Up { in_unit: false, desktop_hub: true };
         let p = plan_setup(&inputs(true, unit(true), d, None));
         assert_eq!(p, vec![Action::StopDaemon, Action::StartUnit]);
     }
@@ -498,28 +454,12 @@ mod tests {
     #[test]
     fn no_unit_falls_back_to_the_daemon_commands() {
         let p = plan_setup(&inputs(false, None, DaemonState::Down, None));
-        assert_eq!(
-            p,
-            vec![
-                Action::SetConfig,
-                Action::InstallUnitHint,
-                Action::StartDaemon
-            ]
-        );
-        let d = DaemonState::Up {
-            in_unit: false,
-            desktop_hub: false,
-        };
+        assert_eq!(p, vec![Action::SetConfig, Action::InstallUnitHint, Action::StartDaemon]);
+        let d = DaemonState::Up { in_unit: false, desktop_hub: false };
         let p = plan_setup(&inputs(true, None, d, None));
         assert_eq!(p, vec![Action::InstallUnitHint, Action::RestartDaemon]);
-        let ok = DaemonState::Up {
-            in_unit: false,
-            desktop_hub: true,
-        };
-        assert_eq!(
-            plan_setup(&inputs(true, None, ok, None)),
-            vec![Action::InstallUnitHint]
-        );
+        let ok = DaemonState::Up { in_unit: false, desktop_hub: true };
+        assert_eq!(plan_setup(&inputs(true, None, ok, None)), vec![Action::InstallUnitHint]);
     }
 
     #[test]
@@ -527,10 +467,7 @@ mod tests {
         let t = Action::LingerHint("anna".into()).text();
         assert!(t.contains("sudo loginctl enable-linger anna"));
         assert!(Action::LingerHint("a".into()).is_hint());
-        let ids: Vec<_> = [Action::SetConfig, Action::StartUnit]
-            .iter()
-            .map(Action::id)
-            .collect();
+        let ids: Vec<_> = [Action::SetConfig, Action::StartUnit].iter().map(Action::id).collect();
         assert_eq!(ids, ["set_config", "start_unit"]);
     }
 }

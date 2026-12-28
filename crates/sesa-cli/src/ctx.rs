@@ -27,11 +27,7 @@ pub type Res<T> = Result<T, CliError>;
 
 impl CliError {
     pub fn new(code: u8, msg: impl Into<String>) -> Self {
-        Self {
-            code,
-            msg: msg.into(),
-            hint: None,
-        }
+        Self { code, msg: msg.into(), hint: None }
     }
     pub fn err(msg: impl Into<String>) -> Self {
         Self::new(EXIT_ERROR, msg)
@@ -64,16 +60,14 @@ impl From<sesa_client::Error> for CliError {
                 c.hint = Some("is `sesad` running? (see `sesa --help`, --socket)".into())
             }
             // the expired-session message already says what to do
-            E::Server {
-                code: ErrorCode::Locked,
-                message,
-            } if !message.contains(sesa_client::SESSION_EXPIRED_MARK) => {
+            E::Server { code: ErrorCode::Locked, message }
+                if !message.contains(sesa_client::SESSION_EXPIRED_MARK) =>
+            {
                 c.hint = Some("unlock the account with `sesa login <account>`".into())
             }
-            E::Server {
-                code: ErrorCode::PresenceRequired,
-                ..
-            } => c.hint = Some("run `sesa approver unlock` on a terminal".into()),
+            E::Server { code: ErrorCode::PresenceRequired, .. } => {
+                c.hint = Some("run `sesa approver unlock` on a terminal".into())
+            }
             E::Server { message, .. } if message.starts_with(CLI_DISABLED) => {
                 c.hint = cli_disabled_hint();
             }
@@ -97,11 +91,7 @@ pub fn cli_disabled_hint() -> Option<String> {
 }
 
 /// What a message says about a file that only the user can read.
-pub const PRIVATE_FILE: &str = if cfg!(windows) {
-    "readable by you only"
-} else {
-    "mode 0600"
-};
+pub const PRIVATE_FILE: &str = if cfg!(windows) { "readable by you only" } else { "mode 0600" };
 
 /// The error for a CLI approver that is switched off.
 pub fn cli_disabled() -> CliError {
@@ -151,11 +141,7 @@ pub fn home_dir() -> Option<PathBuf> {
 impl Ctx {
     pub fn new(socket: Option<PathBuf>, config: Option<PathBuf>, json: bool) -> Res<Self> {
         let paths = sesa_client::resolve(socket, config, |k| std::env::var(k).ok())?;
-        Ok(Self {
-            paths,
-            json,
-            hub: None,
-        })
+        Ok(Self { paths, json, hub: None })
     }
 
     /// Starts `sesad` if it is not running and autostart is enabled (config
@@ -275,11 +261,9 @@ impl Ctx {
         if let Some(c) = self.project_creds(t) {
             return Ok(c);
         }
-        Ok(sesa_client::load_creds(
-            &t.sources(),
-            &self.paths.config_file,
-            |k| std::env::var(k).ok(),
-        )?)
+        Ok(sesa_client::load_creds(&t.sources(), &self.paths.config_file, |k| {
+            std::env::var(k).ok()
+        })?)
     }
 
     /// Windows with `[approver] cli` off (the default there): only the GUI approves, so
@@ -303,10 +287,7 @@ impl Ctx {
 
     /// Directory of the config file (`$XDG_CONFIG_HOME/sesa`).
     pub fn config_dir(&self) -> PathBuf {
-        self.paths
-            .config_file
-            .parent()
-            .map_or_else(|| PathBuf::from("."), PathBuf::from)
+        self.paths.config_file.parent().map_or_else(|| PathBuf::from("."), PathBuf::from)
     }
 
     /// Interactive terminal on stdin and stderr, and not in `--json` mode.

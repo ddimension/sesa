@@ -38,10 +38,7 @@ fn spec(name: &str) -> NewItemSpec {
 async fn new_secret(agent: &mut Client, name: &str) -> SecretId {
     let r = agent
         .call(Request::CreateSecret {
-            target: SecretTarget::New {
-                item: spec(name),
-                field: "password".into(),
-            },
+            target: SecretTarget::New { item: spec(name), field: "password".into() },
             generate: Some(GenSpec::default()),
             value: None,
             captured: false,
@@ -57,11 +54,7 @@ async fn new_secret(agent: &mut Client, name: &str) -> SecretId {
 }
 
 async fn place(ap: &mut Client, id: SecretId, p: Placement) -> Response {
-    ap.call(Request::InboxPlace {
-        secret_id: id,
-        placement: p,
-    })
-    .await
+    ap.call(Request::InboxPlace { secret_id: id, placement: p }).await
 }
 
 fn placed(r: Response) -> (Uuid, Vec<String>) {
@@ -73,11 +66,7 @@ fn placed(r: Response) -> (Uuid, Vec<String>) {
 
 fn bad(r: &Response) -> String {
     match r {
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            message,
-            ..
-        } => message.clone(),
+        Response::Error { code: ErrorCode::BadRequest, message, .. } => message.clone(),
         other => panic!("expected bad_request, got {other:?}"),
     }
 }
@@ -107,10 +96,7 @@ async fn new_nested_folder_then_duplicate_selects_existing() {
         ..Default::default()
     };
     let (item1, notes) = placed(place(&mut ap, s1, p.clone()).await);
-    assert!(
-        notes.iter().any(|n| n.contains("created folder")),
-        "{notes:?}"
-    );
+    assert!(notes.iter().any(|n| n.contains("created folder")), "{notes:?}");
     let folders = b.folders_snapshot();
     assert_eq!(folders.len(), before + 1);
     let f = folders.iter().find(|f| f.name == "Infra/Switches").unwrap();
@@ -118,10 +104,7 @@ async fn new_nested_folder_then_duplicate_selects_existing() {
 
     // the same name again (bulk: second entry): the existing folder is selected
     let (item2, notes) = placed(place(&mut ap, s2, p).await);
-    assert!(
-        notes.iter().any(|n| n.contains("already exists")),
-        "{notes:?}"
-    );
+    assert!(notes.iter().any(|n| n.contains("already exists")), "{notes:?}");
     assert_eq!(b.folders_snapshot().len(), before + 1);
     assert_eq!(b.item_folder(item2), Some(f.id));
 
@@ -145,11 +128,7 @@ async fn invalid_names_are_rejected_and_create_nothing() {
             let r = place(
                 &mut ap,
                 s,
-                Placement {
-                    folder: Some(name.into()),
-                    create_folder: true,
-                    ..Default::default()
-                },
+                Placement { folder: Some(name.into()), create_folder: true, ..Default::default() },
             )
             .await;
             assert!(bad(&r).contains("new folder"), "{r:?}");
@@ -203,15 +182,9 @@ async fn new_collection_allowed_forbidden_and_duplicate() {
         )
         .await,
     );
-    assert!(
-        notes.iter().any(|n| n.contains("created collection")),
-        "{notes:?}"
-    );
-    let col = b
-        .collections_snapshot()
-        .into_iter()
-        .find(|c| c.name == "Infra/Switches")
-        .expect("created");
+    assert!(notes.iter().any(|n| n.contains("created collection")), "{notes:?}");
+    let col =
+        b.collections_snapshot().into_iter().find(|c| c.name == "Infra/Switches").expect("created");
     assert!(col.writable && col.org_id == org);
     assert_eq!(b.item_org(item), Some(org));
     assert_eq!(b.item_collections(item), vec![col.id]);
@@ -233,10 +206,7 @@ async fn new_collection_allowed_forbidden_and_duplicate() {
         )
         .await,
     );
-    assert!(
-        notes.iter().any(|n| n.contains("already exists")),
-        "{notes:?}"
-    );
+    assert!(notes.iter().any(|n| n.contains("already exists")), "{notes:?}");
     assert_eq!(b.collections_snapshot().len(), n);
     assert_eq!(b.item_collections(item2), vec![existing]);
 
@@ -299,25 +269,11 @@ async fn organization_needs_a_collection_existing_or_new() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let s = new_secret(&mut agent, "sw1 admin").await;
-    let r = place(
-        &mut ap,
-        s,
-        Placement {
-            org: Some("acme".into()),
-            ..Default::default()
-        },
-    )
-    .await;
+    let r = place(&mut ap, s, Placement { org: Some("acme".into()), ..Default::default() }).await;
     assert!(bad(&r).contains("at least one collection"), "{r:?}");
-    let r = place(
-        &mut ap,
-        s,
-        Placement {
-            new_collections: vec!["x".into()],
-            ..Default::default()
-        },
-    )
-    .await;
+    let r =
+        place(&mut ap, s, Placement { new_collections: vec!["x".into()], ..Default::default() })
+            .await;
     assert!(bad(&r).contains("need an organization"), "{r:?}");
 }
 
@@ -330,15 +286,8 @@ async fn placement_can_set_the_item_policy() {
     let s1 = new_secret(&mut agent, "sw1 admin").await;
     let s2 = new_secret(&mut agent, "sw2 admin").await;
     let (item1, _) = placed(
-        place(
-            &mut ap,
-            s1,
-            Placement {
-                confirm: Some(ConfirmMode::Always),
-                ..Default::default()
-            },
-        )
-        .await,
+        place(&mut ap, s1, Placement { confirm: Some(ConfirmMode::Always), ..Default::default() })
+            .await,
     );
     assert_eq!(
         b.custom_value(item1, "sesa_policy").as_deref(),
@@ -348,13 +297,9 @@ async fn placement_can_set_the_item_policy() {
     assert!(b.custom_value(item2, "sesa_policy").is_none());
 
     // the agent's automatic grant now needs a confirmation for each use
-    let Response::Secrets { secrets } = agent.call(Request::ListSecrets).await else {
-        panic!()
-    };
+    let Response::Secrets { secrets } = agent.call(Request::ListSecrets).await else { panic!() };
     let _ = secrets;
-    let Response::Grants { grants } = agent.call(Request::ListGrants).await else {
-        panic!()
-    };
+    let Response::Grants { grants } = agent.call(Request::ListGrants).await else { panic!() };
     let g = grants.iter().find(|g| g.item_name == "sw1 admin").unwrap();
     let r = agent.access_grant(g.grant_id, None, false).await;
     let Response::AccessPending { request_id } = r else {

@@ -21,9 +21,9 @@ use crate::Inner;
 /// Agent and item names of a pending request (what its prompt shows).
 fn item_of(p: &PendingApproval) -> NotifyItem {
     let item = match &p.kind {
-        PendingKind::Access {
-            item_display, item, ..
-        } => item_display.clone().unwrap_or_else(|| item.to_string()),
+        PendingKind::Access { item_display, item, .. } => {
+            item_display.clone().unwrap_or_else(|| item.to_string())
+        }
         PendingKind::PickItem { hint, .. } => {
             hint.clone().unwrap_or_else(|| "(item to pick)".into())
         }
@@ -34,10 +34,7 @@ fn item_of(p: &PendingApproval) -> NotifyItem {
         #[allow(unreachable_patterns)]
         _ => "(request)".into(),
     };
-    NotifyItem {
-        agent: p.agent_name.clone(),
-        item,
-    }
+    NotifyItem { agent: p.agent_name.clone(), item }
 }
 
 fn token(n: &HubNotify) -> Result<Option<String>, String> {
@@ -54,15 +51,7 @@ fn token(n: &HubNotify) -> Result<Option<String>, String> {
 
 /// Printable ASCII only (an HTTP header value).
 fn ascii(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_ascii_graphic() || c == ' ' {
-                c
-            } else {
-                '?'
-            }
-        })
-        .collect()
+    s.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' }).collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,9 +71,7 @@ async fn post(
         rb = rb.bearer_auth(t);
     }
     rb = if channel == "ntfy" {
-        rb.header("Title", ascii(title))
-            .header("Tags", "lock")
-            .body(body.to_owned())
+        rb.header("Title", ascii(title)).header("Tags", "lock").body(body.to_owned())
     } else {
         let mut doc = serde_json::json!({
             "event": "approvals_pending",
@@ -112,11 +99,7 @@ async fn post(
         }
         m
     })?;
-    if r.status().is_success() {
-        Ok(())
-    } else {
-        Err(format!("HTTP {}", r.status().as_u16()))
-    }
+    if r.status().is_success() { Ok(()) } else { Err(format!("HTTP {}", r.status().as_u16())) }
 }
 
 /// Sends one notification for what is pending now. Returns true if something was sent.

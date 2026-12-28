@@ -80,12 +80,7 @@ pub(crate) fn parse_version_output(out: &str) -> Option<String> {
 
 fn fingerprint(p: &Path) -> Option<String> {
     let bytes = std::fs::read(p).ok()?;
-    Some(
-        Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    )
+    Some(Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect())
 }
 
 pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
@@ -107,12 +102,7 @@ pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
                     .filter(|o| o.ok)
                     .and_then(|o| parse_version_output(&o.stdout))
             };
-            found.push(BinInfo {
-                path: p,
-                canonical,
-                version,
-                fingerprint: None,
-            });
+            found.push(BinInfo { path: p, canonical, version, fingerprint: None });
         }
         let distinct = {
             let mut c: Vec<&PathBuf> = found.iter().map(|b| &b.canonical).collect();
@@ -137,11 +127,7 @@ pub(crate) async fn binaries(path: Option<&str>) -> Vec<BinReport> {
         } else {
             check
         };
-        reports.push(BinReport {
-            name,
-            first_version,
-            check,
-        });
+        reports.push(BinReport { name, first_version, check });
     }
     reports
 }
@@ -156,21 +142,17 @@ pub(crate) fn analyze_binary(name: &str, found: &[BinInfo]) -> Check {
         } else {
             Check::info(&id, format!("`{name}` is not in PATH"))
         };
-        return c
-            .detail("only matters for what starts it by name (autostart, the CLI)")
-            .fix(if cfg!(windows) {
+        return c.detail("only matters for what starts it by name (autostart, the CLI)").fix(
+            if cfg!(windows) {
                 "repair or reinstall the sesa MSI, which adds its folder to PATH"
             } else if name == "sesa-gui" {
                 "install the sesa-gui package, or set `[approver] gui_path`"
             } else {
                 "install sesa (package or `scripts/install.sh`) and put its directory into PATH"
-            });
+            },
+        );
     };
-    let ver = |b: &BinInfo| {
-        b.version
-            .clone()
-            .unwrap_or_else(|| "unknown version".to_owned())
-    };
+    let ver = |b: &BinInfo| b.version.clone().unwrap_or_else(|| "unknown version".to_owned());
     let mut detail = Vec::new();
     for (i, b) in found.iter().enumerate() {
         let mut l = format!(
@@ -200,10 +182,7 @@ pub(crate) fn analyze_binary(name: &str, found: &[BinInfo]) -> Check {
     if shadowed.is_empty() {
         let mut c = Check::ok(&id, format!("{} ({})", first.path.display(), ver(first)))
             .detail(detail.join("\n"));
-        if found
-            .iter()
-            .any(|b| b.canonical != b.path && b.canonical.parent() != b.path.parent())
-        {
+        if found.iter().any(|b| b.canonical != b.path && b.canonical.parent() != b.path.parent()) {
             c.status = Status::Info;
         }
         return c;
@@ -302,10 +281,7 @@ pub(crate) fn unit_check(
     if !unit_enabled(u) {
         return Check::warn(
             id,
-            format!(
-                "sesad.service is installed but not enabled ({})",
-                u.file_state
-            ),
+            format!("sesad.service is installed but not enabled ({})", u.file_state),
         )
         .fix("`systemctl --user enable --now sesad.service`");
     }
@@ -325,9 +301,7 @@ pub(crate) fn unit_check(
 }
 
 pub(crate) fn parse_linger(out: &str) -> Option<bool> {
-    out.lines()
-        .find_map(|l| l.trim().strip_prefix("Linger="))
-        .map(|v| v.trim() == "yes")
+    out.lines().find_map(|l| l.trim().strip_prefix("Linger=")).map(|v| v.trim() == "yes")
 }
 
 /// Without linger the user's systemd instance (and with it sesad) ends at the last logout.
@@ -348,17 +322,14 @@ pub(crate) fn linger_check(linger: Option<bool>, hub_mode: bool, user: &str) -> 
 }
 
 pub(crate) fn user_name() -> String {
-    std::env::var("USER")
-        .ok()
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| {
-            #[cfg(unix)]
-            {
-                format!("#{}", sesa_platform::user::current_uid())
-            }
-            #[cfg(windows)]
-            sesa_platform::user::user_name().unwrap_or_else(|| "?".to_owned())
-        })
+    std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| {
+        #[cfg(unix)]
+        {
+            format!("#{}", sesa_platform::user::current_uid())
+        }
+        #[cfg(windows)]
+        sesa_platform::user::user_name().unwrap_or_else(|| "?".to_owned())
+    })
 }
 
 pub(crate) async fn systemd(
@@ -424,10 +395,7 @@ pub(crate) async fn query_linger() -> Option<bool> {
 }
 
 pub(crate) fn unit_enabled(u: &UnitState) -> bool {
-    matches!(
-        u.file_state.as_str(),
-        "enabled" | "enabled-runtime" | "linked" | "static" | "alias"
-    )
+    matches!(u.file_state.as_str(), "enabled" | "enabled-runtime" | "linked" | "static" | "alias")
 }
 
 // ---- polkit ----
@@ -528,10 +496,7 @@ pub(crate) fn gui_processes() -> Vec<GuiProc> {
         };
         let dir = e.path();
         #[cfg(unix)]
-        if std::fs::metadata(&dir)
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-            .ok()
-            != Some(me)
+        if std::fs::metadata(&dir).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).ok() != Some(me)
         {
             continue;
         }
@@ -557,19 +522,12 @@ pub(crate) fn gui_binary_check(candidates: &[PathBuf], usable: &[bool], graphica
             .find(|(_, u)| **u)
             .map(|(c, _)| c.display().to_string())
             .unwrap_or_default();
-        return Check::ok(
-            id,
-            format!("sesa-gui is installed where the daemon trusts it: {p}"),
-        );
+        return Check::ok(id, format!("sesa-gui is installed where the daemon trusts it: {p}"));
     }
     let list = if candidates.is_empty() {
         "(none: the daemon's own directory is unknown)".to_owned()
     } else {
-        candidates
-            .iter()
-            .map(|c| c.display().to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+        candidates.iter().map(|c| c.display().to_string()).collect::<Vec<_>>().join(", ")
     };
     let c = if graphical {
         Check::warn(
@@ -577,10 +535,7 @@ pub(crate) fn gui_binary_check(candidates: &[PathBuf], usable: &[bool], graphica
             "no sesa-gui where the daemon trusts it: the GUI is not accepted as approver",
         )
     } else {
-        Check::info(
-            id,
-            "no sesa-gui next to the daemon (fine on a machine without a desktop)",
-        )
+        Check::info(id, "no sesa-gui next to the daemon (fine on a machine without a desktop)")
     };
     c.detail(format!("checked: {list}"))
         .fix("install sesa-gui next to sesad (package or `scripts/install.sh`), or set `[approver] gui_path`")
@@ -595,22 +550,15 @@ pub(crate) fn gui_running_check(procs: &[GuiProc], candidates: &[PathBuf]) -> Ch
     if let Some(p) = procs.iter().find(|p| p.deleted) {
         return Check::warn(
             id,
-            format!(
-                "sesa-gui (pid {}) still runs a binary that was replaced by an update",
-                p.pid
-            ),
+            format!("sesa-gui (pid {}) still runs a binary that was replaced by an update", p.pid),
         )
         .detail(format!("it runs the old {}", p.exe))
         .fix("restart the GUI: Quit in the tray menu or `pkill -x sesa-gui`, then start it again");
     }
-    let cands: Vec<PathBuf> = candidates
-        .iter()
-        .filter_map(|c| sesa_platform::fs::canonicalize(c).ok())
-        .collect();
+    let cands: Vec<PathBuf> =
+        candidates.iter().filter_map(|c| sesa_platform::fs::canonicalize(c).ok()).collect();
     if !cands.is_empty()
-        && let Some(p) = procs
-            .iter()
-            .find(|p| !cands.iter().any(|c| c == Path::new(&p.exe)))
+        && let Some(p) = procs.iter().find(|p| !cands.iter().any(|c| c == Path::new(&p.exe)))
     {
         return Check::warn(
             id,
@@ -669,9 +617,7 @@ pub(crate) async fn gui(
     // no tray host or desktop entries there, and no `/proc` to inspect a running GUI
     #[cfg(windows)]
     if cfg!(windows) {
-        return vec![super::win::gui_binary(&gui_candidates(
-            paths, info, daemon, path,
-        ))];
+        return vec![super::win::gui_binary(&gui_candidates(paths, info, daemon, path))];
     }
     let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
@@ -681,11 +627,7 @@ pub(crate) async fn gui(
         gui_binary_check(&candidates, &usable, graphical),
         gui_running_check(&gui_processes(), &candidates),
     ];
-    let watcher = if graphical {
-        tray_watcher().await
-    } else {
-        None
-    };
+    let watcher = if graphical { tray_watcher().await } else { None };
     v.push(tray_check(graphical, watcher));
     v.push(desktop_entry_check(
         &user_desktop_entries(),
@@ -717,10 +659,7 @@ fn user_desktop_entries() -> Vec<(PathBuf, String)> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|h| h.join(".config")));
-    let dirs = [
-        data.map(|d| d.join("applications")),
-        config.map(|c| c.join("autostart")),
-    ];
+    let dirs = [data.map(|d| d.join("applications")), config.map(|c| c.join("autostart"))];
     let mut v = Vec::new();
     for d in dirs.into_iter().flatten() {
         let Ok(rd) = std::fs::read_dir(&d) else {
@@ -754,30 +693,20 @@ pub(crate) fn desktop_entry_check(
         .filter_map(|(f, c)| desktop_exec(c).map(|e| (f, e)))
         .filter(|(_, e)| e.ends_with("sesa-gui"))
         .filter(|(_, e)| {
-            if e.contains('/') {
-                !Path::new(e).is_file()
-            } else {
-                find_in_path(e, path).is_empty()
-            }
+            if e.contains('/') { !Path::new(e).is_file() } else { find_in_path(e, path).is_empty() }
         })
         .collect();
     if let Some((f, e)) = broken.first() {
         let mut c = Check::warn(
             id,
-            format!(
-                "the desktop entry {} starts {e}, which does not exist",
-                f.display()
-            ),
+            format!("the desktop entry {} starts {e}, which does not exist", f.display()),
         );
         if system_entry {
             c = c.detail(format!(
                 "it hides the menu entry of the sesa-gui package ({SYSTEM_DESKTOP_ENTRY})"
             ));
         }
-        let files: Vec<String> = broken
-            .iter()
-            .map(|(f, _)| f.display().to_string())
-            .collect();
+        let files: Vec<String> = broken.iter().map(|(f, _)| f.display().to_string()).collect();
         return c.fix(format!("rm {}", files.join(" ")));
     }
     if system_entry || !user.is_empty() {
@@ -799,43 +728,27 @@ fn gui_candidates(
     if let Some(i) = info.filter(|i| !i.gui_candidates.is_empty()) {
         return i.gui_candidates.iter().map(PathBuf::from).collect();
     }
-    if let Some(p) = paths
-        .config
-        .as_ref()
-        .and_then(|c| c.approver.gui_path.clone())
-    {
+    if let Some(p) = paths.config.as_ref().and_then(|c| c.approver.gui_path.clone()) {
         return vec![p];
     }
     let next_to = |p: PathBuf| {
-        p.parent()
-            .map(|d| d.join(format!("sesa-gui{}", std::env::consts::EXE_SUFFIX)))
+        p.parent().map(|d| d.join(format!("sesa-gui{}", std::env::consts::EXE_SUFFIX)))
     };
     daemon
         .and_then(|d| d.client.daemon_pid())
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
         .and_then(|l| next_to(PathBuf::from(split_deleted(&l.to_string_lossy()).0)))
-        .or_else(|| {
-            find_in_path("sesad", path)
-                .into_iter()
-                .next()
-                .and_then(next_to)
-        })
+        .or_else(|| find_in_path("sesad", path).into_iter().next().and_then(next_to))
         // Windows has no `/proc`: the programs are installed into one folder
         .or_else(|| {
-            cfg!(windows)
-                .then(std::env::current_exe)
-                .and_then(Result::ok)
-                .and_then(next_to)
+            cfg!(windows).then(std::env::current_exe).and_then(Result::ok).and_then(next_to)
         })
         .into_iter()
         .collect()
 }
 
 async fn tray_watcher() -> Option<bool> {
-    if let Some(o) = run_cmd("busctl", &["--user", "--no-pager", "list"])
-        .await
-        .filter(|o| o.ok)
-    {
+    if let Some(o) = run_cmd("busctl", &["--user", "--no-pager", "list"]).await.filter(|o| o.ok) {
         return Some(has_watcher(&o.stdout));
     }
     let o = run_cmd(

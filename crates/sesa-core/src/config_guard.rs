@@ -125,11 +125,7 @@ pub const GUARDED_KEYS: &[&str] = &[
 pub fn guard_key_of(toml_key: &str) -> Option<&'static str> {
     let (head, last) = toml_key.rsplit_once('.').unwrap_or(("", toml_key));
     let last = last.strip_suffix("_secs").unwrap_or(last);
-    let k = if head.is_empty() {
-        last.to_owned()
-    } else {
-        format!("{head}.{last}")
-    };
+    let k = if head.is_empty() { last.to_owned() } else { format!("{head}.{last}") };
     GUARDED_KEYS.iter().copied().find(|g| *g == k)
 }
 
@@ -249,15 +245,7 @@ impl GuardedSettings {
             instances: c
                 .instances
                 .iter()
-                .map(|i| {
-                    (
-                        i.id.to_string(),
-                        InstanceGuard {
-                            url: i.url.clone(),
-                            sso: i.sso,
-                        },
-                    )
-                })
+                .map(|i| (i.id.to_string(), InstanceGuard { url: i.url.clone(), sso: i.sso }))
                 .collect(),
             accounts: c
                 .accounts
@@ -337,11 +325,7 @@ fn show_opt_secs(v: &Option<u64>) -> String {
 }
 
 fn show_idle(v: &u64) -> String {
-    if *v == 0 {
-        "disabled".to_owned()
-    } else {
-        format_secs(*v)
-    }
+    if *v == 0 { "disabled".to_owned() } else { format_secs(*v) }
 }
 
 #[allow(clippy::ptr_arg)] // used as `Fn(&String)` by `hold::<String>`
@@ -353,10 +337,7 @@ fn show_list<T: std::fmt::Display>(v: &[T]) -> String {
     if v.is_empty() {
         "(none)".to_owned()
     } else {
-        v.iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ")
+        v.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
     }
 }
 
@@ -375,13 +356,11 @@ fn show_proxy(v: &Option<String>) -> String {
 }
 
 fn show_path(v: &Option<PathBuf>) -> String {
-    v.as_ref()
-        .map_or_else(|| "(default)".to_owned(), |p| p.display().to_string())
+    v.as_ref().map_or_else(|| "(default)".to_owned(), |p| p.display().to_string())
 }
 
 fn show_opt<T: std::fmt::Display>(v: &Option<T>) -> String {
-    v.as_ref()
-        .map_or_else(|| "(default)".to_owned(), ToString::to_string)
+    v.as_ref().map_or_else(|| "(default)".to_owned(), ToString::to_string)
 }
 
 // ---- comparators (weaker = true) ----
@@ -511,11 +490,7 @@ fn show_approvers(v: &[HubApprover]) -> String {
             let fp = crate::hub::parse_ssh_ed25519(&a.pubkey)
                 .map(|k| crate::hub::ed25519_fingerprint(&k))
                 .unwrap_or_else(|_| "invalid key".to_owned());
-            format!(
-                "{} = {fp}{}",
-                a.name,
-                if a.can_unlock { " (can unlock)" } else { "" }
-            )
+            format!("{} = {fp}{}", a.name, if a.can_unlock { " (can unlock)" } else { "" })
         })
         .collect::<Vec<_>>()
         .join("; ")
@@ -569,10 +544,7 @@ fn show_gateways(v: &[HubGateway]) -> String {
 /// Keeps `acc` in `req` and records a weakening if `weaker(acc, req)`.
 /// The endpoint URL string is this machine (see `ReviewLlmConfig::endpoint_is_loopback`).
 fn loopback_url(endpoint: &str) -> bool {
-    let c = crate::config::ReviewLlmConfig {
-        endpoint: endpoint.to_owned(),
-        ..Default::default()
-    };
+    let c = crate::config::ReviewLlmConfig { endpoint: endpoint.to_owned(), ..Default::default() };
     c.endpoint_is_loopback()
 }
 
@@ -585,11 +557,7 @@ fn hold<T: Clone>(
     show: impl Fn(&T) -> String,
 ) {
     if weaker(acc, req) {
-        out.push(Weakening {
-            key: key.to_owned(),
-            accepted: show(acc),
-            requested: show(req),
-        });
+        out.push(Weakening { key: key.to_owned(), accepted: show(acc), requested: show(req) });
         *req = acc.clone();
     }
 }
@@ -671,14 +639,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
 
     // approver
     let ap = &mut c.approver;
-    hold(
-        out,
-        "approver.cli",
-        &a.approver.cli,
-        &mut ap.cli,
-        cmp_permissive_on,
-        show_bool,
-    );
+    hold(out, "approver.cli", &a.approver.cli, &mut ap.cli, cmp_permissive_on, show_bool);
     hold(
         out,
         "approver.cli_presence",
@@ -726,14 +687,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |a, r| cmp_gains(a, r),
         |v| show_list(&v.iter().map(|m| m.as_str()).collect::<Vec<_>>()),
     );
-    hold(
-        out,
-        "approver.gui_path",
-        &a.approver.gui_path,
-        &mut ap.gui_path,
-        cmp_changed,
-        show_path,
-    );
+    hold(out, "approver.gui_path", &a.approver.gui_path, &mut ap.gui_path, cmp_changed, show_path);
     hold(
         out,
         "approver.gui_allow_ld_env",
@@ -763,14 +717,9 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_permissive_on,
         show_bool,
     );
-    hold(
-        out,
-        "quick_unlock.method",
-        &a.quick_unlock.method,
-        &mut q.method,
-        cmp_changed,
-        |m| m.as_str().to_owned(),
-    );
+    hold(out, "quick_unlock.method", &a.quick_unlock.method, &mut q.method, cmp_changed, |m| {
+        m.as_str().to_owned()
+    });
     hold(
         out,
         "quick_unlock.lifetime",
@@ -798,14 +747,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_protective_off,
         show_bool,
     );
-    hold(
-        out,
-        "lock.on_sleep",
-        &a.lock.on_sleep,
-        &mut l.on_sleep,
-        cmp_protective_off,
-        show_bool,
-    );
+    hold(out, "lock.on_sleep", &a.lock.on_sleep, &mut l.on_sleep, cmp_protective_off, show_bool);
     hold(
         out,
         "lock.idle_lock",
@@ -816,14 +758,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     );
 
     // advisory request review (ADR 0037): turning the rules off hides findings
-    hold(
-        out,
-        "review.rules",
-        &a.review_rules,
-        &mut c.review.rules,
-        cmp_protective_off,
-        show_bool,
-    );
+    hold(out, "review.rules", &a.review_rules, &mut c.review.rules, cmp_protective_off, show_bool);
     // local model review (ADR 0037, R2): switching it off or the auto-deny down hides protection;
     // a new endpoint, key file or proxy sends the request metadata somewhere else. A change
     // of those is held whenever the new value leaves the machine (non-loopback endpoint, any
@@ -842,21 +777,9 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
     let proxy_held = acc_l.proxy != new_l.proxy && (always || new_l.proxy.is_some());
     // what the configuration looks like after the holds below
     let leaves_machine = {
-        let endpoint = if endpoint_held {
-            &acc_l.endpoint
-        } else {
-            &new_l.endpoint
-        };
-        let key = if key_held {
-            &acc_l.api_key_file
-        } else {
-            &new_l.api_key_file
-        };
-        let proxy = if proxy_held {
-            &acc_l.proxy
-        } else {
-            &new_l.proxy
-        };
+        let endpoint = if endpoint_held { &acc_l.endpoint } else { &new_l.endpoint };
+        let key = if key_held { &acc_l.api_key_file } else { &new_l.api_key_file };
+        let proxy = if proxy_held { &acc_l.proxy } else { &new_l.proxy };
         !loopback_url(endpoint) || proxy.is_some() || key.is_some()
     };
     hold(
@@ -904,14 +827,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
 
     // send
     let s = &mut c.send;
-    hold(
-        out,
-        "send.allowed",
-        &a.send.allowed,
-        &mut s.allowed,
-        cmp_permissive_on,
-        show_bool,
-    );
+    hold(out, "send.allowed", &a.send.allowed, &mut s.allowed, cmp_permissive_on, show_bool);
     hold(
         out,
         "send.max_expiry",
@@ -947,14 +863,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_permissive_on,
         show_bool,
     );
-    hold(
-        out,
-        "ssh_agent.socket",
-        &a.ssh_agent.socket,
-        &mut sa.socket,
-        cmp_changed,
-        show_path,
-    );
+    hold(out, "ssh_agent.socket", &a.ssh_agent.socket, &mut sa.socket, cmp_changed, show_path);
     hold(
         out,
         "ssh_agent.expose",
@@ -977,13 +886,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &a.ssh_agent.known_hosts,
         &mut sa.known_hosts,
         |a, r| cmp_gains(a, r),
-        |v| {
-            show_list(
-                &v.iter()
-                    .map(|p| p.display().to_string())
-                    .collect::<Vec<_>>(),
-            )
-        },
+        |v| show_list(&v.iter().map(|p| p.display().to_string()).collect::<Vec<_>>()),
     );
 
     // ssh_exec (ADR 0038): the local agent fallback on and the run_with_secrets refusal off are
@@ -1047,14 +950,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_permissive_on,
         show_bool,
     );
-    hold(
-        out,
-        "vault_api.socket",
-        &a.vault_api.socket,
-        &mut va.socket,
-        cmp_changed,
-        show_path,
-    );
+    hold(out, "vault_api.socket", &a.vault_api.socket, &mut va.socket, cmp_changed, show_path);
     hold(
         out,
         "vault_api.tcp",
@@ -1160,22 +1056,8 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
             s => format_secs(s),
         },
     );
-    hold(
-        out,
-        "relay.upstream",
-        &a.relay.upstream,
-        &mut rel.upstream,
-        cmp_changed,
-        show_path,
-    );
-    hold(
-        out,
-        "relay.host",
-        &a.relay.host,
-        &mut rel.host,
-        cmp_changed,
-        show_opt,
-    );
+    hold(out, "relay.upstream", &a.relay.upstream, &mut rel.upstream, cmp_changed, show_path);
+    hold(out, "relay.host", &a.relay.host, &mut rel.host, cmp_changed, show_opt);
     hold(
         out,
         "relay.forward_dir",
@@ -1248,14 +1130,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         |v| show_gateways(v),
     );
     // desktop mode (ADR 0036): true -> false makes the daemon headless (no screen-lock locking)
-    hold(
-        out,
-        "hub.desktop",
-        &a.hub.desktop,
-        &mut hub.desktop,
-        |a, r| *a && !*r,
-        |v| v.to_string(),
-    );
+    hold(out, "hub.desktop", &a.hub.desktop, &mut hub.desktop, |a, r| *a && !*r, |v| v.to_string());
     // remote approvers (ADR 0028): a new approver, another key or `can_unlock` is a new way to
     // approve; removing one applies at once
     hold(
@@ -1333,14 +1208,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_higher,
         show_secs,
     );
-    hold(
-        out,
-        "inbox.account",
-        &a.inbox_account,
-        &mut c.inbox.account,
-        cmp_changed,
-        show_opt,
-    );
+    hold(out, "inbox.account", &a.inbox_account, &mut c.inbox.account, cmp_changed, show_opt);
     hold(
         out,
         "inbox.auto_grant",
@@ -1365,14 +1233,7 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         cmp_changed,
         show_path,
     );
-    hold(
-        out,
-        "paths.socket",
-        &a.paths.socket,
-        &mut c.paths.socket,
-        cmp_changed,
-        show_path,
-    );
+    hold(out, "paths.socket", &a.paths.socket, &mut c.paths.socket, cmp_changed, show_path);
 
     guard_instances(a, &mut c, out);
     guard_accounts(a, &mut c, out);
@@ -1385,22 +1246,8 @@ fn guard_instances(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>
             continue;
         };
         let id = i.id.to_string();
-        hold(
-            out,
-            &format!("instance.{id}.url"),
-            &acc.url,
-            &mut i.url,
-            cmp_changed,
-            show_str,
-        );
-        hold(
-            out,
-            &format!("instance.{id}.sso"),
-            &acc.sso,
-            &mut i.sso,
-            cmp_changed,
-            show_bool,
-        );
+        hold(out, &format!("instance.{id}.url"), &acc.url, &mut i.url, cmp_changed, show_str);
+        hold(out, &format!("instance.{id}.sso"), &acc.sso, &mut i.sso, cmp_changed, show_bool);
     }
 }
 
@@ -1433,14 +1280,9 @@ fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>)
         );
         let mut auth = requested_auth;
         let before = auth;
-        hold(
-            out,
-            &format!("account.{id}.auth"),
-            &acc.auth,
-            &mut auth,
-            cmp_changed,
-            |v| auth_name(*v).to_owned(),
-        );
+        hold(out, &format!("account.{id}.auth"), &acc.auth, &mut auth, cmp_changed, |v| {
+            auth_name(*v).to_owned()
+        });
         if auth != before {
             acct.auth = Some(auth);
         }
@@ -1450,13 +1292,7 @@ fn guard_accounts(a: &GuardedSettings, c: &mut Config, out: &mut Vec<Weakening>)
             &acc.unlock,
             &mut acct.unlock,
             |a, r| cmp_gains(a, r),
-            |v| {
-                show_list(
-                    &v.iter()
-                        .map(|m| format!("{m:?}").to_lowercase())
-                        .collect::<Vec<_>>(),
-                )
-            },
+            |v| show_list(&v.iter().map(|m| format!("{m:?}").to_lowercase()).collect::<Vec<_>>()),
         );
         let req_q = acct.quick_unlock.unwrap_or(global_quick);
         let acc_q = acc.quick_unlock.unwrap_or(acc_global_quick);
@@ -1548,10 +1384,7 @@ mod tests {
             } else {
                 format!("{ISSUER}{extra}")
             };
-            assert!(
-                issuers_gain(&base.oidc.issuers, &acc(&cfg2).oidc.issuers),
-                "{cfg2}"
-            );
+            assert!(issuers_gain(&base.oidc.issuers, &acc(&cfg2).oidc.issuers), "{cfg2}");
         }
         let longer = format!("{ISSUER}max_token_age = \"12h\"\n");
         assert!(issuers_gain(&base.oidc.issuers, &acc(&longer).oidc.issuers));
@@ -1633,23 +1466,11 @@ mod tests {
         let mut listed: Vec<&str> = GUARDED_KEYS.to_vec();
         listed.sort_unstable();
         assert_eq!(used, listed);
-        assert_eq!(
-            guard_key_of("policy.max_grant_secs"),
-            Some("policy.max_grant")
-        );
-        assert_eq!(
-            guard_key_of("policy.allow_reveal"),
-            Some("policy.allow_reveal")
-        );
-        assert_eq!(
-            guard_key_of("device_login_timeout_secs"),
-            Some("device_login_timeout")
-        );
+        assert_eq!(guard_key_of("policy.max_grant_secs"), Some("policy.max_grant"));
+        assert_eq!(guard_key_of("policy.allow_reveal"), Some("policy.allow_reveal"));
+        assert_eq!(guard_key_of("device_login_timeout_secs"), Some("device_login_timeout"));
         assert_eq!(guard_key_of("lock.idle_lock_secs"), Some("lock.idle_lock"));
-        assert_eq!(
-            guard_key_of("quick_unlock.lifetime_secs"),
-            Some("quick_unlock.lifetime")
-        );
+        assert_eq!(guard_key_of("quick_unlock.lifetime_secs"), Some("quick_unlock.lifetime"));
         assert_eq!(guard_key_of("autostart_daemon"), None);
     }
 
@@ -1765,11 +1586,7 @@ mod tests {
 
         let (e, w) = guard(&GuardedSettings::default(), &cfg(&set("true")));
         assert!(w.is_empty() && e.approver.hello_confirm == HelloConfirm::On);
-        for (from, to) in [
-            ("true", "\"auto\""),
-            ("true", "false"),
-            ("\"auto\"", "false"),
-        ] {
+        for (from, to) in [("true", "\"auto\""), ("true", "false"), ("\"auto\"", "false")] {
             let (e, w) = guard(&acc(&set(from)), &cfg(&set(to)));
             assert_eq!(keys(&w), ["approver.hello_confirm"], "{from} -> {to}");
             assert_eq!(e.approver.hello_confirm, value(from), "held");
@@ -1817,10 +1634,8 @@ mod tests {
     fn mcp_max_exec_timeout_raise_held_lower_applies() {
         let a = acc("[mcp]\nmax_exec_timeout = \"1h\"\ndefault_exec_timeout = \"5m\"\n");
         // raising is held and reverted; the (unguarded) default applies
-        let (e, w) = guard(
-            &a,
-            &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"30m\"\n"),
-        );
+        let (e, w) =
+            guard(&a, &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"30m\"\n"));
         assert_eq!(keys(&w), ["mcp.max_exec_timeout"]);
         assert_eq!(w[0].accepted, "1h");
         assert_eq!(w[0].requested, "6h");
@@ -1832,18 +1647,14 @@ mod tests {
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(e, new);
         // a held maximum below the requested default: the default follows it
-        let (e, _) = guard(
-            &a,
-            &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"2h\"\n"),
-        );
+        let (e, _) =
+            guard(&a, &cfg("[mcp]\nmax_exec_timeout = \"6h\"\ndefault_exec_timeout = \"2h\"\n"));
         assert_eq!(e.mcp.max_exec_timeout, "1h");
         assert_eq!(e.mcp.default_exec_timeout, "1h");
         assert!(e.validate().is_ok());
         // the defaults are the baseline of an old snapshot: 15m
-        let (_, w) = guard(
-            &GuardedSettings::default(),
-            &cfg("[mcp]\nmax_exec_timeout = \"16m\"\n"),
-        );
+        let (_, w) =
+            guard(&GuardedSettings::default(), &cfg("[mcp]\nmax_exec_timeout = \"16m\"\n"));
         assert_eq!(keys(&w), ["mcp.max_exec_timeout"]);
     }
 
@@ -1867,10 +1678,7 @@ mod tests {
             ]
         );
         assert_eq!(e.quick_unlock, a.quick_unlock);
-        let (_, w) = guard(
-            &a,
-            &cfg("[quick_unlock]\nlifetime_secs = 60\nmax_pin_attempts = 1\n"),
-        );
+        let (_, w) = guard(&a, &cfg("[quick_unlock]\nlifetime_secs = 60\nmax_pin_attempts = 1\n"));
         assert!(w.is_empty());
     }
 
@@ -1879,21 +1687,13 @@ mod tests {
     #[test]
     fn per_account_quick_unlock_and_unlock_methods() {
         let a = acc(ACC);
-        let new = cfg(&format!(
-            "{ACC}quick_unlock = true\nunlock = [\"password\", \"device\"]\n"
-        ));
+        let new = cfg(&format!("{ACC}quick_unlock = true\nunlock = [\"password\", \"device\"]\n"));
         let (e, w) = guard(&a, &new);
-        assert_eq!(
-            keys(&w),
-            ["account.alice.unlock", "account.alice.quick_unlock"]
-        );
+        assert_eq!(keys(&w), ["account.alice.unlock", "account.alice.quick_unlock"]);
         assert_eq!(e.accounts[0].quick_unlock, Some(false));
         assert_eq!(e.accounts[0].unlock.len(), 1);
         // global switch enabling quick unlock is held and the account keeps following it
-        let (e, w) = guard(
-            &a,
-            &cfg(&format!("{ACC}\n[quick_unlock]\nenabled = true\n")),
-        );
+        let (e, w) = guard(&a, &cfg(&format!("{ACC}\n[quick_unlock]\nenabled = true\n")));
         assert_eq!(keys(&w), ["quick_unlock.enabled"]);
         assert!(!e.quick_unlock.enabled);
         // disabling per account is stricter
@@ -1926,10 +1726,7 @@ mod tests {
         assert_eq!(e.vault_api.token_ttl_secs, 3600);
         // stricter or equal changes apply at once
         let on = acc("[vault_api]\nenabled = true\ntcp = \"127.0.0.1:8200\"\ntoken_ttl = \"2h\"\n");
-        let (e, w) = guard(
-            &on,
-            &cfg("[vault_api]\nenabled = false\ntoken_ttl = \"30m\"\n"),
-        );
+        let (e, w) = guard(&on, &cfg("[vault_api]\nenabled = false\ntoken_ttl = \"30m\"\n"));
         assert!(w.is_empty(), "{w:?}");
         assert!(!e.vault_api.enabled && e.vault_api.tcp.is_none());
         // another TCP address is a new exposure
@@ -1947,10 +1744,7 @@ mod tests {
             &a,
             &cfg("[lock]\non_screen_lock = false\non_sleep = false\nidle_lock_secs = 0\n"),
         );
-        assert_eq!(
-            keys(&w),
-            ["lock.on_screen_lock", "lock.on_sleep", "lock.idle_lock"]
-        );
+        assert_eq!(keys(&w), ["lock.on_screen_lock", "lock.on_sleep", "lock.idle_lock"]);
         assert_eq!(w[2].requested, "disabled");
         assert!(e.lock.on_screen_lock && e.lock.idle_lock_secs == 600);
         let (_, w) = guard(&a, &cfg("[lock]\nidle_lock_secs = 300\n"));
@@ -1960,10 +1754,7 @@ mod tests {
     #[test]
     fn ssh_exec_weakenings() {
         let a = acc("[ssh_exec]\nlocal_agent = false\n");
-        let (e, w) = guard(
-            &a,
-            &cfg("[ssh_exec]\nlocal_agent = true\nrefuse_in_run = false\n"),
-        );
+        let (e, w) = guard(&a, &cfg("[ssh_exec]\nlocal_agent = true\nrefuse_in_run = false\n"));
         assert_eq!(keys(&w), ["ssh_exec.local_agent", "ssh_exec.refuse_in_run"]);
         assert!(!e.ssh_exec.local_agent && e.ssh_exec.refuse_in_run);
         // stricter values apply at once
@@ -1972,10 +1763,7 @@ mod tests {
         assert!(w.is_empty() && !e.ssh_exec.local_agent);
         // the forward_agent allowlist (empty = every host): widening or emptying it is held
         let a = acc("[ssh_exec]\nforward_agent_hosts = [\"web*\"]\n");
-        let (e, w) = guard(
-            &a,
-            &cfg("[ssh_exec]\nforward_agent_hosts = [\"web*\", \"db1\"]\n"),
-        );
+        let (e, w) = guard(&a, &cfg("[ssh_exec]\nforward_agent_hosts = [\"web*\", \"db1\"]\n"));
         assert_eq!(keys(&w), ["ssh_exec.forward_agent_hosts"]);
         assert_eq!(e.ssh_exec.forward_agent_hosts, ["web*"]);
         let (e, w) = guard(&a, &cfg("[ssh_exec]\n"));
@@ -1988,10 +1776,8 @@ mod tests {
         let (e, w) = guard(&two, &cfg("[ssh_exec]\nforward_agent_hosts = [\"web*\"]\n"));
         assert!(w.is_empty());
         assert_eq!(e.ssh_exec.forward_agent_hosts, ["web*"]);
-        let (_, w) = guard(
-            &acc("[ssh_exec]\n"),
-            &cfg("[ssh_exec]\nforward_agent_hosts = [\"x\"]\n"),
-        );
+        let (_, w) =
+            guard(&acc("[ssh_exec]\n"), &cfg("[ssh_exec]\nforward_agent_hosts = [\"x\"]\n"));
         assert!(w.is_empty());
     }
 
@@ -2021,17 +1807,12 @@ mod tests {
         ] {
             assert!(k.contains(&key), "{key} not held: {k:?}");
         }
-        assert_eq!(
-            GuardedSettings::from_config(&e).send,
-            GuardedSettings::default().send
-        );
+        assert_eq!(GuardedSettings::from_config(&e).send, GuardedSettings::default().send);
         assert!(e.credential_helpers.docker.is_empty());
         // expose ranks
         let a = acc("[ssh_agent]\nenabled = true\nexpose = \"list\"\nkeys = [\"k1\", \"k2\"]\n");
-        let (_, w) = guard(
-            &a,
-            &cfg("[ssh_agent]\nenabled = true\nexpose = \"granted\"\nkeys = [\"k1\"]\n"),
-        );
+        let (_, w) =
+            guard(&a, &cfg("[ssh_agent]\nenabled = true\nexpose = \"granted\"\nkeys = [\"k1\"]\n"));
         assert!(w.is_empty());
         let (_, w) = guard(
             &a,
@@ -2048,10 +1829,8 @@ mod tests {
         let (e, w) = guard(&a, &cfg(""));
         assert_eq!(keys(&w), ["credential_helpers.store"]);
         assert_eq!(e.credential_helpers.store, HelperStore::Refuse);
-        let (_, w) = guard(
-            &GuardedSettings::default(),
-            &cfg("[credential_helpers]\nstore = \"refuse\"\n"),
-        );
+        let (_, w) =
+            guard(&GuardedSettings::default(), &cfg("[credential_helpers]\nstore = \"refuse\"\n"));
         assert!(w.is_empty());
     }
 
@@ -2084,10 +1863,7 @@ mod tests {
         let (e, w) = guard(&GuardedSettings::default(), &cfg(""));
         assert!(w.is_empty() && e.relay.is_none());
         // the ssh clients list may only grow
-        let (e, w) = guard(
-            &GuardedSettings::default(),
-            &cfg("[ssh_forward]\nssh_clients = []\n"),
-        );
+        let (e, w) = guard(&GuardedSettings::default(), &cfg("[ssh_forward]\nssh_clients = []\n"));
         assert_eq!(keys(&w), ["ssh_forward.ssh_clients"]);
         assert_eq!(e.ssh_forward.ssh_clients, ["ssh"]);
         let (_, w) = guard(
@@ -2139,18 +1915,14 @@ mod tests {
     #[test]
     fn instance_url_and_account_changes_are_held() {
         let a = acc(ACC);
-        let new = cfg(&ACC
-            .replace("vw.example", "evil.example")
-            .replace("a@x", "b@x"));
+        let new = cfg(&ACC.replace("vw.example", "evil.example").replace("a@x", "b@x"));
         let (e, w) = guard(&a, &new);
         assert_eq!(keys(&w), ["instance.home.url", "account.alice.email"]);
         assert_eq!(e.instances[0].url, "https://vw.example");
         assert_eq!(e.accounts[0].email, "a@x");
         // sso flag change
-        let sso = ACC.replace(
-            "url = \"https://vw.example\"",
-            "url = \"https://vw.example\"\nsso = true",
-        );
+        let sso =
+            ACC.replace("url = \"https://vw.example\"", "url = \"https://vw.example\"\nsso = true");
         let (e2, w) = guard(&a, &cfg(&sso));
         assert_eq!(keys(&w), ["instance.home.sso"]);
         assert!(!e2.instances[0].sso);
@@ -2202,10 +1974,7 @@ mod tests {
                 "device_login_timeout_secs = 900\n[paths]\nsocket = \"/tmp/s.sock\"\nstate_dir = \"/tmp/st\"\n",
             ),
         );
-        assert_eq!(
-            keys(&w),
-            ["device_login_timeout", "paths.state_dir", "paths.socket"]
-        );
+        assert_eq!(keys(&w), ["device_login_timeout", "paths.state_dir", "paths.socket"]);
         assert_eq!(e.paths, Paths::default());
         assert_eq!(e.device_login_timeout_secs, 300);
     }
@@ -2214,10 +1983,7 @@ mod tests {
     fn effective_config_stays_valid() {
         let a = acc(ACC);
         let sso = ACC
-            .replace(
-                "url = \"https://vw.example\"",
-                "url = \"https://vw.example\"\nsso = true",
-            )
+            .replace("url = \"https://vw.example\"", "url = \"https://vw.example\"\nsso = true")
             .replace("auth = \"password\"", "auth = \"sso\"");
         let (e, w) = guard(&a, &cfg(&sso));
         assert!(!w.is_empty());
@@ -2234,10 +2000,7 @@ mod tests {
         assert!(text.contains("version = 1"));
         assert_eq!(GuardedSettings::from_toml(&text).unwrap(), g);
         let d = GuardedSettings::default();
-        assert_eq!(
-            GuardedSettings::from_toml(&d.to_toml().unwrap()).unwrap(),
-            d
-        );
+        assert_eq!(GuardedSettings::from_toml(&d.to_toml().unwrap()).unwrap(), d);
         assert!(GuardedSettings::from_toml("version = 99\n").is_err());
         assert!(GuardedSettings::from_toml("not toml [").is_err());
     }
@@ -2266,10 +2029,7 @@ mod tests {
     #[test]
     fn hash_is_stable_hex() {
         let h = hash_bytes(b"abc");
-        assert_eq!(
-            h,
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
+        assert_eq!(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     }
 
     fn approver_toml(name: &str, key: u8, unlock: bool) -> String {
@@ -2287,11 +2047,7 @@ mod tests {
         )));
         // a new approver, another key, `can_unlock` raised: held
         for new in [
-            format!(
-                "{}{}",
-                approver_toml("anna", 1, false),
-                approver_toml("ben", 2, false)
-            ),
+            format!("{}{}", approver_toml("anna", 1, false), approver_toml("ben", 2, false)),
             approver_toml("anna", 9, false),
             approver_toml("anna", 1, true),
         ] {
@@ -2319,10 +2075,7 @@ mod tests {
                 n
             )),
         );
-        assert_eq!(
-            keys(&w),
-            ["hub.approver_group", "hub.approver_socket", "hub.notify"]
-        );
+        assert_eq!(keys(&w), ["hub.approver_group", "hub.approver_socket", "hub.notify"]);
         let h = eff.hub.unwrap();
         assert!(h.approver_group.is_none() && h.notify.is_none() && h.approver_socket.is_none());
         let acc =
@@ -2360,23 +2113,15 @@ mod tests {
         let on = "[review.llm]\nenabled = true\nmodel = \"m\"\nauto_deny = \"high\"\n";
         let acc = GuardedSettings::from_config(&cfg(on));
         // switching off, lowering the auto-deny, a new endpoint or key file: held
-        let (eff, w) = guard(
-            &acc,
-            &cfg("[review.llm]\nmodel = \"m\"\nauto_deny = \"high\"\n"),
-        );
+        let (eff, w) = guard(&acc, &cfg("[review.llm]\nmodel = \"m\"\nauto_deny = \"high\"\n"));
         assert_eq!(keys(&w), ["review.llm.enabled"]);
         assert!(eff.review.llm.enabled);
         let (eff, w) = guard(&acc, &cfg("[review.llm]\nenabled = true\nmodel = \"m\"\n"));
         assert_eq!(keys(&w), ["review.llm.auto_deny"]);
-        assert_eq!(
-            eff.review.llm.auto_deny,
-            crate::config::ReviewAutoDeny::High
-        );
+        assert_eq!(eff.review.llm.auto_deny, crate::config::ReviewAutoDeny::High);
         let (eff, w) = guard(
             &acc,
-            &cfg(&format!(
-                "{on}endpoint = \"http://10.0.0.5:11434/v1\"\napi_key_file = \"/k\"\n"
-            )),
+            &cfg(&format!("{on}endpoint = \"http://10.0.0.5:11434/v1\"\napi_key_file = \"/k\"\n")),
         );
         assert_eq!(keys(&w), ["review.llm.endpoint", "review.llm.api_key_file"]);
         assert_eq!(eff.review.llm.endpoint, "http://127.0.0.1:11434/v1");
@@ -2388,25 +2133,18 @@ mod tests {
         let off = GuardedSettings::from_config(&Config::default());
         let (eff, w) = guard(&off, &cfg(on));
         assert!(w.is_empty() && eff.review.llm.enabled);
-        let (_, w) = guard(
-            &off,
-            &cfg(&format!("{on}endpoint = \"http://localhost:8080/v1\"\n")),
-        );
+        let (_, w) = guard(&off, &cfg(&format!("{on}endpoint = \"http://localhost:8080/v1\"\n")));
         assert!(w.is_empty());
         // a key file is held even with a loopback endpoint
         let (_, w) = guard(
             &off,
-            &cfg(&format!(
-                "{on}endpoint = \"http://localhost:8080/v1\"\napi_key_file = \"/k\"\n"
-            )),
+            &cfg(&format!("{on}endpoint = \"http://localhost:8080/v1\"\napi_key_file = \"/k\"\n")),
         );
         assert_eq!(keys(&w), ["review.llm.api_key_file"]);
         // ...but turning it on while pointing it elsewhere is
         let (eff, w) = guard(
             &off,
-            &cfg(&format!(
-                "{on}endpoint = \"https://llm.example/v1\"\napi_key_file = \"/k\"\n"
-            )),
+            &cfg(&format!("{on}endpoint = \"https://llm.example/v1\"\napi_key_file = \"/k\"\n")),
         );
         assert_eq!(keys(&w), ["review.llm.endpoint", "review.llm.api_key_file"]);
         assert_eq!(eff.review.llm.endpoint, "http://127.0.0.1:11434/v1");
@@ -2416,10 +2154,7 @@ mod tests {
         let moved = GuardedSettings::from_config(&cfg(&format!(
             "{on}endpoint = \"https://llm.example/v1\"\n"
         )));
-        let (_, w) = guard(
-            &moved,
-            &cfg(&format!("{on}endpoint = \"https://llm.example/v1\"\n")),
-        );
+        let (_, w) = guard(&moved, &cfg(&format!("{on}endpoint = \"https://llm.example/v1\"\n")));
         assert!(w.is_empty());
         // a proxy routes the metadata elsewhere: held while enabled, and when turning it on
         let proxied = format!("{on}proxy = \"socks5h://user:pw@proxy.example:1080\"\n");
@@ -2444,11 +2179,7 @@ mod tests {
         let (eff, w) = guard(&acc, &step1);
         assert_eq!(
             keys(&w),
-            [
-                "review.llm.endpoint",
-                "review.llm.api_key_file",
-                "review.llm.proxy"
-            ]
+            ["review.llm.endpoint", "review.llm.api_key_file", "review.llm.proxy"]
         );
         // the daemon merges the effective config into the accepted snapshot
         acc = acc.merged_with(&GuardedSettings::from_config(&eff));

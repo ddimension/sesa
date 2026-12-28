@@ -62,10 +62,7 @@ impl UriQuery {
         }
         let url = parse_url(raw)
             .ok_or_else(|| UriError(format!("`{raw}` is not a valid URL or host name")))?;
-        Ok(Self {
-            raw: raw.to_owned(),
-            url,
-        })
+        Ok(Self { raw: raw.to_owned(), url })
     }
 
     pub fn as_str(&self) -> &str {
@@ -102,10 +99,7 @@ impl UriQuery {
 
 /// Normalized form of a stored prefix (lower-case scheme and host, default scheme).
 fn prefix_of(stored: &str) -> String {
-    let has_path = stored
-        .split_once("://")
-        .map_or(stored, |(_, r)| r)
-        .contains('/');
+    let has_path = stored.split_once("://").map_or(stored, |(_, r)| r).contains('/');
     match parse_url(stored) {
         Some(u) if has_path => u.as_str().to_owned(),
         Some(u) => u.as_str().trim_end_matches('/').to_owned(),
@@ -190,67 +184,27 @@ mod tests {
     #[test]
     fn domain_default() {
         // default match type is Domain
-        assert!(m(
-            "https://netbox.example.org",
-            "https://netbox.example.org",
-            None
-        ));
-        assert!(m(
-            "https://netbox.example.org/login?x=1",
-            "https://example.org",
-            None
-        ));
-        assert!(m(
-            "https://a.example.org",
-            "https://b.example.org",
-            Some(Domain)
-        ));
+        assert!(m("https://netbox.example.org", "https://netbox.example.org", None));
+        assert!(m("https://netbox.example.org/login?x=1", "https://example.org", None));
+        assert!(m("https://a.example.org", "https://b.example.org", Some(Domain)));
         assert!(m("netbox.example.org", "https://example.org/path", None));
-        assert!(m(
-            "https://example.org:8443",
-            "http://example.org",
-            Some(Domain)
-        ));
-        assert!(!m(
-            "https://example.com",
-            "https://example.org",
-            Some(Domain)
-        ));
+        assert!(m("https://example.org:8443", "http://example.org", Some(Domain)));
+        assert!(!m("https://example.com", "https://example.org", Some(Domain)));
         assert!(!m("https://notexample.org", "https://example.org", None));
         // multi-label public suffixes
-        assert!(m(
-            "https://a.foo.co.uk",
-            "https://b.foo.co.uk",
-            Some(Domain)
-        ));
-        assert!(!m(
-            "https://a.foo.co.uk",
-            "https://a.bar.co.uk",
-            Some(Domain)
-        ));
+        assert!(m("https://a.foo.co.uk", "https://b.foo.co.uk", Some(Domain)));
+        assert!(!m("https://a.foo.co.uk", "https://a.bar.co.uk", Some(Domain)));
         assert!(!m("https://foo.co.uk", "https://bar.co.uk", Some(Domain)));
         // private suffixes do not leak between tenants
-        assert!(!m(
-            "https://alice.github.io",
-            "https://bob.github.io",
-            Some(Domain)
-        ));
+        assert!(!m("https://alice.github.io", "https://bob.github.io", Some(Domain)));
         // case
         assert!(m("https://NetBox.Example.ORG", "https://example.org", None));
     }
 
     #[test]
     fn domain_ip_and_single_label() {
-        assert!(m(
-            "https://192.168.1.10:8443/x",
-            "http://192.168.1.10",
-            Some(Domain)
-        ));
-        assert!(!m(
-            "https://192.168.1.11",
-            "http://192.168.1.10",
-            Some(Domain)
-        ));
+        assert!(m("https://192.168.1.10:8443/x", "http://192.168.1.10", Some(Domain)));
+        assert!(!m("https://192.168.1.11", "http://192.168.1.10", Some(Domain)));
         assert!(m("http://[::1]:3000", "http://[::1]", Some(Domain)));
         assert!(m("http://localhost:3000", "http://localhost", Some(Domain)));
         assert!(!m("http://localhost", "http://otherhost", Some(Domain)));
@@ -259,82 +213,30 @@ mod tests {
 
     #[test]
     fn domain_idn() {
-        assert!(m(
-            "https://bücher.example.org",
-            "https://xn--bcher-kva.example.org",
-            Some(Host)
-        ));
-        assert!(m(
-            "https://shop.münchen.de",
-            "https://münchen.de",
-            Some(Domain)
-        ));
-        assert!(m(
-            "https://xn--mnchen-3ya.de",
-            "https://münchen.de",
-            Some(Domain)
-        ));
-        assert!(!m(
-            "https://münchen.de",
-            "https://muenchen.de",
-            Some(Domain)
-        ));
+        assert!(m("https://bücher.example.org", "https://xn--bcher-kva.example.org", Some(Host)));
+        assert!(m("https://shop.münchen.de", "https://münchen.de", Some(Domain)));
+        assert!(m("https://xn--mnchen-3ya.de", "https://münchen.de", Some(Domain)));
+        assert!(!m("https://münchen.de", "https://muenchen.de", Some(Domain)));
     }
 
     #[test]
     fn host_exact_port() {
-        assert!(m(
-            "https://netbox.example.org/a",
-            "https://netbox.example.org",
-            Some(Host)
-        ));
-        assert!(!m(
-            "https://other.example.org",
-            "https://netbox.example.org",
-            Some(Host)
-        ));
-        assert!(!m(
-            "https://example.org",
-            "https://netbox.example.org",
-            Some(Host)
-        ));
-        assert!(m(
-            "https://h.example.org:8443",
-            "http://h.example.org:8443/x",
-            Some(Host)
-        ));
-        assert!(!m(
-            "https://h.example.org:8444",
-            "https://h.example.org:8443",
-            Some(Host)
-        ));
-        assert!(!m(
-            "https://h.example.org",
-            "https://h.example.org:8443",
-            Some(Host)
-        ));
+        assert!(m("https://netbox.example.org/a", "https://netbox.example.org", Some(Host)));
+        assert!(!m("https://other.example.org", "https://netbox.example.org", Some(Host)));
+        assert!(!m("https://example.org", "https://netbox.example.org", Some(Host)));
+        assert!(m("https://h.example.org:8443", "http://h.example.org:8443/x", Some(Host)));
+        assert!(!m("https://h.example.org:8444", "https://h.example.org:8443", Some(Host)));
+        assert!(!m("https://h.example.org", "https://h.example.org:8443", Some(Host)));
         // default ports are not explicit
-        assert!(m(
-            "https://h.example.org:443",
-            "https://h.example.org",
-            Some(Host)
-        ));
+        assert!(m("https://h.example.org:443", "https://h.example.org", Some(Host)));
         assert!(m("http://10.0.0.1:8080", "10.0.0.1:8080", Some(Host)));
     }
 
     #[test]
     fn starts_with() {
         let s = Some(StartsWith);
-        assert!(m(
-            "https://a.example.org/admin/users",
-            "https://a.example.org/admin",
-            s
-        ));
-        assert!(!m(
-            "https://a.example.org/user",
-            "https://a.example.org/admin",
-            s
-        ));
+        assert!(m("https://a.example.org/admin/users", "https://a.example.org/admin", s));
+        assert!(!m("https://a.example.org/user", "https://a.example.org/admin", s));
         assert!(m("https://a.example.org/x", "https://a.example.org", s));
         assert!(m("https://A.example.org/x", "https://a.example.org/", s));
         assert!(!m("http://a.example.org/x", "https://a.example.org", s));
@@ -343,45 +245,21 @@ mod tests {
     #[test]
     fn exact() {
         let s = Some(Exact);
-        assert!(m(
-            "https://a.example.org/login",
-            "https://a.example.org/login",
-            s
-        ));
+        assert!(m("https://a.example.org/login", "https://a.example.org/login", s));
         assert!(m("https://a.example.org", "https://a.example.org/", s));
-        assert!(!m(
-            "https://a.example.org/login/",
-            "https://a.example.org/login",
-            s
-        ));
-        assert!(!m(
-            "https://a.example.org/login?x=1",
-            "https://a.example.org/login",
-            s
-        ));
+        assert!(!m("https://a.example.org/login/", "https://a.example.org/login", s));
+        assert!(!m("https://a.example.org/login?x=1", "https://a.example.org/login", s));
     }
 
     #[test]
     fn regex() {
         let s = Some(Regex);
-        assert!(m(
-            "https://a.example.org/x",
-            r"^https://[a-z]+\.example\.org/",
-            s
-        ));
+        assert!(m("https://a.example.org/x", r"^https://[a-z]+\.example\.org/", s));
         assert!(m("https://A.EXAMPLE.org", r"example\.org/?$", s));
-        assert!(!m(
-            "https://a.example.net/x",
-            r"^https://[a-z]+\.example\.org/",
-            s
-        ));
+        assert!(!m("https://a.example.net/x", r"^https://[a-z]+\.example\.org/", s));
         // invalid, oversized and pathological expressions never match and never panic
         assert!(!m("https://a.example.org", "([", s));
-        assert!(!m(
-            "https://a.example.org",
-            &"a".repeat(MAX_REGEX_LEN + 1),
-            s
-        ));
+        assert!(!m("https://a.example.org", &"a".repeat(MAX_REGEX_LEN + 1), s));
         assert!(!m(
             "https://a.example.org",
             "(((((((((((((((((((((((((((((((((((((((a)))))))))))))))))))))))))))))))))))))))",
@@ -392,11 +270,7 @@ mod tests {
 
     #[test]
     fn never_and_garbage() {
-        assert!(!m(
-            "https://a.example.org",
-            "https://a.example.org",
-            Some(Never)
-        ));
+        assert!(!m("https://a.example.org", "https://a.example.org", Some(Never)));
         for bad in ["", " ", "http://", "://", "https://exa mple.org", "\u{0}"] {
             assert!(UriQuery::parse(bad).is_err(), "{bad:?}");
         }
@@ -412,10 +286,7 @@ mod tests {
         assert!(parse_uri_ref("vw://x").is_none());
         assert!(parse_uri_ref("uri:").unwrap().is_err());
         assert_eq!(
-            parse_uri_ref("uri: https://NetBox.example.org:8443/a?b=1 ")
-                .unwrap()
-                .unwrap()
-                .as_str(),
+            parse_uri_ref("uri: https://NetBox.example.org:8443/a?b=1 ").unwrap().unwrap().as_str(),
             "https://NetBox.example.org:8443/a?b=1"
         );
         assert_eq!(

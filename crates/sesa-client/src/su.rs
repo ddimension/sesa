@@ -54,15 +54,12 @@ pub fn validate_su_user(u: &str) -> Result<(), String> {
     let ok = !u.is_empty()
         && u.len() <= 64
         && !u.starts_with('-')
-        && u.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
+        && u.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'));
     if ok {
         Ok(())
     } else {
-        Err(
-            "invalid su_user: use letters, digits, `.`, `_`, `-` and `+`, not starting with `-`"
-                .into(),
-        )
+        Err("invalid su_user: use letters, digits, `.`, `_`, `-` and `+`, not starting with `-`"
+            .into())
     }
 }
 
@@ -85,11 +82,8 @@ pub fn remote_command_with(
     command: &str,
     marker: &str,
 ) -> String {
-    let inner = format!(
-        "printf '%s\\n' {}; exec sh -c {}",
-        shell_quote(marker),
-        shell_quote(command)
-    );
+    let inner =
+        format!("printf '%s\\n' {}; exec sh -c {}", shell_quote(marker), shell_quote(command));
     let arg = format!("sh -c {}", shell_quote(&inner));
     let script = format!(
         "for s in {}; do [ -x \"$s\" ] || continue; \
@@ -391,14 +385,8 @@ mod tests {
 
     #[test]
     fn the_password_is_answered_once_and_the_prompt_is_hidden() {
-        let (out, sent, fail, f) = run(
-            &[
-                b"banner\r\nPass",
-                b"word: ",
-                b"\r\nSESA-SU-READY-0123\r\nhello\r\nworld",
-            ],
-            true,
-        );
+        let (out, sent, fail, f) =
+            run(&[b"banner\r\nPass", b"word: ", b"\r\nSESA-SU-READY-0123\r\nhello\r\nworld"], true);
         assert_eq!(sent, 1);
         assert_eq!(fail, None);
         assert!(f.ready());
@@ -417,10 +405,7 @@ mod tests {
         let (_, sent, fail, _) = run(&[b"SESA-SU-RE", b"ADY-0123\n", b"Password: "], true);
         assert_eq!((sent, fail), (0, None));
         // a second prompt after the marker is plain output as well
-        let (_, sent, _, _) = run(
-            &[b"Password: ", b"SESA-SU-READY-0123\n", b"Password: "],
-            true,
-        );
+        let (_, sent, _, _) = run(&[b"Password: ", b"SESA-SU-READY-0123\n", b"Password: "], true);
         assert_eq!(sent, 1);
     }
 
@@ -448,15 +433,10 @@ mod tests {
 
     #[test]
     fn a_failed_su_keeps_its_error_lines() {
-        let (out, sent, fail, _) = run(
-            &[b"Password: ", b"\r\nsu: Authentication failure\r\n"],
-            true,
-        );
+        let (out, sent, fail, _) =
+            run(&[b"Password: ", b"\r\nsu: Authentication failure\r\n"], true);
         assert_eq!((sent, fail), (1, None));
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "su: Authentication failure\n"
-        );
+        assert_eq!(String::from_utf8(out).unwrap(), "su: Authentication failure\n");
     }
 
     // Unix only: runs the command through a real `sh` and a fake `su`.
@@ -475,10 +455,7 @@ mod tests {
         let real = remote_command("root", "id", "M");
         assert!(real.contains("/bin/su /usr/bin/su"));
         assert!(c.starts_with("/bin/sh -c "), "{c}");
-        assert!(
-            !c.starts_with("su ") && !c.contains(" su - "),
-            "no PATH lookup of su: {c}"
-        );
+        assert!(!c.starts_with("su ") && !c.contains(" su - "), "no PATH lookup of su: {c}");
         // run through a real sh with a fake `su` that evaluates its -c argument
         let su = dir.join("su");
         std::fs::write(&su, "#!/bin/sh\nshift 3\nexec sh -c \"$1\"\n").unwrap();
@@ -493,10 +470,7 @@ mod tests {
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "SESA-SU-READY-x\na b\n3 x y\n"
-        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "SESA-SU-READY-x\na b\n3 x y\n");
         assert!(out.status.success());
     }
 
@@ -505,17 +479,7 @@ mod tests {
         for ok in ["root", "www-data", "a.b_c", "svc+x"] {
             assert!(validate_su_user(ok).is_ok(), "{ok}");
         }
-        for bad in [
-            "",
-            "-x",
-            "a b",
-            "a;b",
-            "a'b",
-            "a@b",
-            "$(x)",
-            "a\nb",
-            &"a".repeat(65),
-        ] {
+        for bad in ["", "-x", "a b", "a;b", "a'b", "a@b", "$(x)", "a\nb", &"a".repeat(65)] {
             assert!(validate_su_user(bad).is_err(), "{bad:?}");
         }
     }
@@ -525,32 +489,16 @@ mod tests {
         let (mut ssh_out_w, ssh_out_r) = tokio::io::duplex(1024);
         let (stdin_w, mut stdin_r) = tokio::io::duplex(1024);
         let (sink_w, mut sink_r) = tokio::io::duplex(1024);
-        let h = tokio::spawn(drive(
-            ssh_out_r,
-            stdin_w,
-            sink_w,
-            M,
-            Some("dummy-su-pw"),
-            || {},
-        ));
+        let h = tokio::spawn(drive(ssh_out_r, stdin_w, sink_w, M, Some("dummy-su-pw"), || {}));
         ssh_out_w.write_all(b"Password: ").await.unwrap();
         // the answer arrives on stdin
         let mut got = vec![0u8; 12];
         stdin_r.read_exact(&mut got).await.unwrap();
         assert_eq!(got, b"dummy-su-pw\n");
-        ssh_out_w
-            .write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n")
-            .await
-            .unwrap();
+        ssh_out_w.write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n").await.unwrap();
         drop(ssh_out_w);
         let d = h.await.unwrap().unwrap();
-        assert_eq!(
-            d,
-            Driven {
-                failure: None,
-                password_sent: true
-            }
-        );
+        assert_eq!(d, Driven { failure: None, password_sent: true });
         let mut out = String::new();
         sink_r.read_to_string(&mut out).await.unwrap();
         assert_eq!(out, "ok\n");
@@ -558,10 +506,8 @@ mod tests {
 
     #[test]
     fn the_marker_is_accepted_as_a_line_suffix() {
-        let (out, sent, _, f) = run(
-            &[b"Password: ", b"\r\n\x1b[0mSESA-SU-READY-0123\r\nhi\r\n"],
-            true,
-        );
+        let (out, sent, _, f) =
+            run(&[b"Password: ", b"\r\n\x1b[0mSESA-SU-READY-0123\r\nhi\r\n"], true);
         assert!(f.ready());
         assert_eq!(sent, 1);
         assert_eq!(String::from_utf8(out).unwrap(), "\x1b[0m\nhi\n");
@@ -577,10 +523,7 @@ mod tests {
         let (stdin_w, mut stdin_r) = tokio::io::duplex(1024);
         let (sink_w, _sink_r) = tokio::io::duplex(1024);
         let h = tokio::spawn(drive(ssh_out_r, stdin_w, sink_w, M, None, || {}));
-        ssh_out_w
-            .write_all(b"SESA-SU-READY-0123\nout1\n")
-            .await
-            .unwrap();
+        ssh_out_w.write_all(b"SESA-SU-READY-0123\nout1\n").await.unwrap();
         ssh_out_w.write_all(b"more\n").await.unwrap();
         drop(ssh_out_w);
         h.await.unwrap().unwrap();

@@ -109,11 +109,7 @@ impl Core {
         let new: Vec<PendingApproval> = {
             let mut m = lock(&self.hub_pending);
             let old = m.get(hub).cloned().unwrap_or_default();
-            let new = list
-                .iter()
-                .filter(|p| !old.iter().any(|o| o.id == p.id))
-                .cloned()
-                .collect();
+            let new = list.iter().filter(|p| !old.iter().any(|o| o.id == p.id)).cloned().collect();
             if list.is_empty() {
                 m.remove(hub);
             } else {
@@ -134,11 +130,7 @@ impl Core {
         match Source::parse(source)? {
             Source::Local => self.client(),
             Source::Hub(h) => {
-                let (_, targets) = self
-                    .client()?
-                    .hub_targets()
-                    .await
-                    .map_err(|e| e.to_string())?;
+                let (_, targets) = self.client()?.hub_targets().await.map_err(|e| e.to_string())?;
                 check_attached(&targets, &h)?;
                 self.hub_client(&h).await
             }
@@ -212,10 +204,7 @@ impl Core {
             self.hub_queue_changed();
             attempt = if was_connected { 0 } else { attempt + 1 };
             let wait = backoff(attempt);
-            self.set_conn(ConnState::Disconnected {
-                error: err,
-                retry_in_secs: wait.as_secs(),
-            });
+            self.set_conn(ConnState::Disconnected { error: err, retry_in_secs: wait.as_secs() });
             tokio::time::sleep(wait).await;
             self.set_conn(ConnState::Connecting);
         }
@@ -281,10 +270,7 @@ impl Core {
         match ev {
             Event::Hub { hub, event } => match &**event {
                 Event::NewApprovalRequest { pending } => {
-                    let mut list = lock(&self.hub_pending)
-                        .get(hub)
-                        .cloned()
-                        .unwrap_or_default();
+                    let mut list = lock(&self.hub_pending).get(hub).cloned().unwrap_or_default();
                     if !list.iter().any(|p| p.id == pending.id) {
                         list.push((**pending).clone());
                         self.set_hub_list(hub, list);
@@ -292,10 +278,7 @@ impl Core {
                 }
                 // the local model review of a request on the hub finished: swap in the new version
                 Event::ApprovalUpdated { pending } => {
-                    let mut list = lock(&self.hub_pending)
-                        .get(hub)
-                        .cloned()
-                        .unwrap_or_default();
+                    let mut list = lock(&self.hub_pending).get(hub).cloned().unwrap_or_default();
                     if let Some(x) = list.iter_mut().find(|p| p.id == pending.id) {
                         *x = (**pending).clone();
                         self.set_hub_list(hub, list);
@@ -303,10 +286,7 @@ impl Core {
                 }
                 Event::ApprovalResolved { request_id, .. }
                 | Event::ApprovalDecidedBy { request_id, .. } => {
-                    let mut list = lock(&self.hub_pending)
-                        .get(hub)
-                        .cloned()
-                        .unwrap_or_default();
+                    let mut list = lock(&self.hub_pending).get(hub).cloned().unwrap_or_default();
                     let before = list.len();
                     list.retain(|p| p.id != *request_id);
                     if list.len() != before {
@@ -316,11 +296,8 @@ impl Core {
                 _ => {}
             },
             Event::HubState { target } => {
-                let (core, name, attached) = (
-                    self.clone(),
-                    target.name.clone(),
-                    target.state == "attached",
-                );
+                let (core, name, attached) =
+                    (self.clone(), target.name.clone(), target.state == "attached");
                 tokio::spawn(async move {
                     if attached {
                         core.sync_hub(&name).await;
@@ -436,9 +413,7 @@ mod tests {
         let core = Core::new(paths, rec.clone());
         let task = tokio::spawn(core.clone().run());
         until("disconnected", || {
-            lock(&rec.conns)
-                .iter()
-                .any(|c| matches!(c, ConnState::Disconnected { .. }))
+            lock(&rec.conns).iter().any(|c| matches!(c, ConnState::Disconnected { .. }))
         })
         .await;
         assert!(core.client().is_err());
@@ -447,10 +422,7 @@ mod tests {
         // The daemon runs on its own runtime so that dropping it closes all connections.
         let drt = tokio::runtime::Runtime::new().unwrap();
         let opts = mk();
-        let daemon = drt
-            .spawn(async move { Daemon::start(opts).await.unwrap() })
-            .await
-            .unwrap();
+        let daemon = drt.spawn(async move { Daemon::start(opts).await.unwrap() }).await.unwrap();
         until("connected", || core.conn_state() == ConnState::Connected).await;
         let agent = Client::connect_pairing(daemon.socket_path(), "agent-x", ClientKind::Cli)
             .await
@@ -461,25 +433,15 @@ mod tests {
         assert_eq!(rec.queue_len.load(Ordering::SeqCst), 1);
 
         // Decide through the live client: the queue empties via ApprovalResolved.
-        core.client()
-            .unwrap()
-            .decide(DecideParams::deny(core.pending()[0].id))
-            .await
-            .unwrap();
+        core.client().unwrap().decide(DecideParams::deny(core.pending()[0].id)).await.unwrap();
         until("resolved", || core.pending().is_empty()).await;
         // the queue may empty through a resync before the event is recorded
-        until("approval_resolved event", || {
-            lock(&rec.events).contains(&"approval_resolved")
-        })
-        .await;
+        until("approval_resolved event", || lock(&rec.events).contains(&"approval_resolved")).await;
         let _ = rid;
 
         // Daemon goes away: a new disconnected state is reported.
         let count = || {
-            lock(&rec.conns)
-                .iter()
-                .filter(|c| matches!(c, ConnState::Disconnected { .. }))
-                .count()
+            lock(&rec.conns).iter().filter(|c| matches!(c, ConnState::Disconnected { .. })).count()
         };
         let before = count();
         drop(agent);

@@ -124,14 +124,8 @@ fn pick_pending() -> PendingApproval {
     pending(PendingKind::PickItem {
         agent_id: AgentId::new(),
         targets: vec![
-            TargetHint {
-                target: "DB_USER".into(),
-                selector: None,
-            },
-            TargetHint {
-                target: "DB_PASS".into(),
-                selector: Some("password".into()),
-            },
+            TargetHint { target: "DB_USER".into(), selector: None },
+            TargetHint { target: "DB_PASS".into(), selector: Some("password".into()) },
         ],
         hint: Some("netbox".into()),
         uri: Some("https://netbox.example.org".into()),
@@ -244,16 +238,11 @@ fn requests() -> Vec<Request> {
                     mapping: "GH=password".into(),
                     ..Default::default()
                 },
-                AccessPart {
-                    grant: Some(GrantId::new()),
-                    ..Default::default()
-                },
+                AccessPart { grant: Some(GrantId::new()), ..Default::default() },
             ],
             renders: vec!["a.conf".into()],
         },
-        Request::WaitDecision {
-            request_id: RequestId::new(),
-        },
+        Request::WaitDecision { request_id: RequestId::new() },
         Request::Renew,
         Request::ListGrants,
         Request::PairStart {
@@ -277,24 +266,13 @@ fn requests() -> Vec<Request> {
                 trust: None,
             }),
         },
-        Request::PairWait {
-            request_id: RequestId::new(),
-        },
+        Request::PairWait { request_id: RequestId::new() },
         Request::Status,
         Request::StatusReport { window: None },
-        Request::StatusReport {
-            window: Some(StatusWindow::Week),
-        },
-        Request::LoginStart {
-            account: "alice".into(),
-        },
-        Request::LoginInput {
-            session: Uuid::new_v4(),
-            value: SecretValue::new("hunter2"),
-        },
-        Request::LoginCancel {
-            session: Uuid::new_v4(),
-        },
+        Request::StatusReport { window: Some(StatusWindow::Week) },
+        Request::LoginStart { account: "alice".into() },
+        Request::LoginInput { session: Uuid::new_v4(), value: SecretValue::new("hunter2") },
+        Request::LoginCancel { session: Uuid::new_v4() },
         Request::SetQuickUnlock {
             account: "alice".into(),
             enable: true,
@@ -302,17 +280,10 @@ fn requests() -> Vec<Request> {
             pin: Some(SecretValue::new("1234")),
             lifetime_secs: Some(3600),
         },
-        Request::QuickUnlock {
-            account: "alice".into(),
-            pin: None,
-        },
+        Request::QuickUnlock { account: "alice".into(), pin: None },
         Request::Lock { account: None },
-        Request::Reconnect {
-            account: Some("alice".into()),
-        },
-        Request::Lock {
-            account: Some("alice".into()),
-        },
+        Request::Reconnect { account: Some("alice".into()) },
+        Request::Lock { account: Some("alice".into()) },
         Request::ListPending,
         Request::Decide {
             request_id: RequestId::new(),
@@ -344,9 +315,7 @@ fn requests() -> Vec<Request> {
                 mapping: "X=password".into(),
             }],
             scope: Some(vec![sesa_core::scope::ScopeEntry::new(
-                sesa_core::scope::ScopeTarget::Account {
-                    account: "alice".into(),
-                },
+                sesa_core::scope::ScopeTarget::Account { account: "alice".into() },
             )]),
             relay_trust: None,
             confirm_each_use: true,
@@ -371,17 +340,10 @@ fn requests() -> Vec<Request> {
             remote_trust: None,
         },
         Request::ListAgents,
-        Request::RemoveAgent {
-            agent_id: AgentId::new(),
-        },
-        Request::SetRenewInterval {
-            agent_id: AgentId::new(),
-            renew_secs: 600,
-        },
+        Request::RemoveAgent { agent_id: AgentId::new() },
+        Request::SetRenewInterval { agent_id: AgentId::new(), renew_secs: 600 },
         Request::ListAllGrants,
-        Request::Revoke {
-            grant_id: GrantId::new(),
-        },
+        Request::Revoke { grant_id: GrantId::new() },
         Request::UpdateGrant {
             grant_id: GrantId::new(),
             changes: GrantChanges {
@@ -419,26 +381,18 @@ fn requests() -> Vec<Request> {
             claims: Vec::new(),
         },
         Request::OidcIssuers,
-        Request::OidcTest {
-            issuer: Some("gitlab".into()),
-            jwt: SecretValue::new("a.b.c"),
-        },
+        Request::OidcTest { issuer: Some("gitlab".into()), jwt: SecretValue::new("a.b.c") },
         Request::VerifySecret {
             item: Some("vw://home/alice/7c1e0000-0000-4000-8000-000000000001".into()),
             grant: None,
             field: "attachment:ca.pem".into(),
             candidate: SecretValue::new("c2VjcmV0"),
             binary: true,
-            source: VerifySource::File {
-                path: "deploy/ca.pem".into(),
-            },
+            source: VerifySource::File { path: "deploy/ca.pem".into() },
             reason: "check drift".into(),
             wait: true,
         },
-        Request::ListItems {
-            account: None,
-            scope_of: Some(AgentId::new()),
-        },
+        Request::ListItems { account: None, scope_of: Some(AgentId::new()) },
         Request::SearchItems {
             query: Some("net".into()),
             kind: Some("login".into()),
@@ -448,14 +402,8 @@ fn requests() -> Vec<Request> {
             cursor: None,
         },
         Request::ScopeCatalog,
-        Request::ScopePreview {
-            entries: Vec::new(),
-            limit: Some(100),
-        },
-        Request::ScopeResolve {
-            spec: "folder:alice/Infra".into(),
-            this_level_only: true,
-        },
+        Request::ScopePreview { entries: Vec::new(), limit: Some(100) },
+        Request::ScopeResolve { spec: "folder:alice/Infra".into(), this_level_only: true },
         Request::SetAgentScope {
             agent_id: AgentId::new(),
             entries: Some(Vec::new()),
@@ -480,9 +428,7 @@ fn requests() -> Vec<Request> {
             generate: Some(sesa_core::secret::GenSpec::default()),
             value: None,
             captured: false,
-            source: Some(sesa_core::secret::SecretSource::File {
-                path: "secrets/x".into(),
-            }),
+            source: Some(sesa_core::secret::SecretSource::File { path: "secrets/x".into() }),
             purpose: "switch admin".into(),
             binary: false,
         },
@@ -526,39 +472,16 @@ fn requests() -> Vec<Request> {
             shell: Some(RemoteShell::Cmd),
             wraps_secrets: true,
         },
-        Request::SshExecLearn {
-            id: "x".into(),
-            keys: vec!["[host]:22 ssh-ed25519 AAAA".into()],
-        },
-        Request::SshExecPassword {
-            id: "x".into(),
-            su: false,
-        },
+        Request::SshExecLearn { id: "x".into(), keys: vec!["[host]:22 ssh-ed25519 AAAA".into()] },
+        Request::SshExecPassword { id: "x".into(), su: false },
         Request::SshExecAgentClose { id: "x".into() },
-        Request::HostFacts {
-            id: "x".into(),
-            output: Some("Linux 6.1 x86_64".into()),
-            error: None,
-        },
-        Request::ListHosts {
-            query: Some("web".into()),
-        },
+        Request::HostFacts { id: "x".into(), output: Some("Linux 6.1 x86_64".into()), error: None },
+        Request::ListHosts { query: Some("web".into()) },
         Request::HostsList { query: None },
-        Request::HostForget {
-            host: "web1".into(),
-        },
-        Request::HostRekey {
-            host: "web1".into(),
-            confirm: Some(vec!["SHA256:abc".into()]),
-        },
-        Request::HostProbeOpen {
-            host: "web1".into(),
-        },
-        Request::HostProbeFacts {
-            id: "x".into(),
-            output: None,
-            error: Some("timeout".into()),
-        },
+        Request::HostForget { host: "web1".into() },
+        Request::HostRekey { host: "web1".into(), confirm: Some(vec!["SHA256:abc".into()]) },
+        Request::HostProbeOpen { host: "web1".into() },
+        Request::HostProbeFacts { id: "x".into(), output: None, error: Some("timeout".into()) },
         Request::HostProbeClose { id: "x".into() },
         Request::SshExecDone {
             id: Some("x".into()),
@@ -620,9 +543,7 @@ fn requests() -> Vec<Request> {
                 ..Default::default()
             },
         },
-        Request::InboxDiscard {
-            secret_id: sesa_core::ids::SecretId::new(),
-        },
+        Request::InboxDiscard { secret_id: sesa_core::ids::SecretId::new() },
         Request::PlacementOptions { account: None },
     ]
 }
@@ -630,10 +551,7 @@ fn requests() -> Vec<Request> {
 fn responses() -> Vec<Response> {
     vec![
         Response::Ok,
-        Response::Error {
-            code: ErrorCode::Locked,
-            message: "locked".into(),
-        },
+        Response::Error { code: ErrorCode::Locked, message: "locked".into() },
         Response::AccessGranted {
             grant_id: GrantId::new(),
             values: vec![("GH".into(), SecretValue::new("tok"))],
@@ -659,18 +577,10 @@ fn responses() -> Vec<Response> {
             code: sesa_core::policy::GrantRejection::Revoked,
             reason: "the grant was revoked".into(),
         },
-        Response::GrantCreated {
-            grant: Box::new(grant()),
-        },
-        Response::AccessPending {
-            request_id: RequestId::new(),
-        },
-        Response::AccessDenied {
-            reason: "denied".into(),
-        },
-        Response::Renewed {
-            lease_expires_at: ts(),
-        },
+        Response::GrantCreated { grant: Box::new(grant()) },
+        Response::AccessPending { request_id: RequestId::new() },
+        Response::AccessDenied { reason: "denied".into() },
+        Response::Renewed { lease_expires_at: ts() },
         Response::Grants {
             grants: vec![GrantHandle {
                 grant_id: GrantId::new(),
@@ -688,18 +598,9 @@ fn responses() -> Vec<Response> {
                 secret_id: Some("vw://home/alice/x".into()),
             }],
         },
-        Response::PairPending {
-            request_id: RequestId::new(),
-            code: "K7M2QX".into(),
-        },
-        Response::Paired {
-            agent_id: AgentId::new(),
-            token: Some(SecretValue::new("sesa_x")),
-        },
-        Response::Paired {
-            agent_id: AgentId::new(),
-            token: None,
-        },
+        Response::PairPending { request_id: RequestId::new(), code: "K7M2QX".into() },
+        Response::Paired { agent_id: AgentId::new(), token: Some(SecretValue::new("sesa_x")) },
+        Response::Paired { agent_id: AgentId::new(), token: None },
         Response::Status {
             accounts: vec![AccountStatus {
                 session_expired: false,
@@ -718,13 +619,9 @@ fn responses() -> Vec<Response> {
                 unlock_methods: vec![UnlockMethod::Password, UnlockMethod::Device],
             }],
         },
+        Response::QuickUnlock { outcome: QuickUnlockOutcome::WrongPin { attempts_left: 4 } },
         Response::QuickUnlock {
-            outcome: QuickUnlockOutcome::WrongPin { attempts_left: 4 },
-        },
-        Response::QuickUnlock {
-            outcome: QuickUnlockOutcome::Wiped {
-                reason: "too many attempts".into(),
-            },
+            outcome: QuickUnlockOutcome::Wiped { reason: "too many attempts".into() },
         },
         Response::LoginPrompt {
             session: Uuid::new_v4(),
@@ -739,30 +636,16 @@ fn responses() -> Vec<Response> {
                 timeout_secs: 300,
             },
         },
+        Response::LoginPrompt { session: Uuid::new_v4(), kind: LoginPromptKind::MasterPassword },
+        Response::LoginPrompt { session: Uuid::new_v4(), kind: LoginPromptKind::Totp },
         Response::LoginPrompt {
             session: Uuid::new_v4(),
-            kind: LoginPromptKind::MasterPassword,
+            kind: LoginPromptKind::OpenBrowser { url: "https://x".into(), relay: true },
         },
+        Response::LoginPrompt { session: Uuid::new_v4(), kind: LoginPromptKind::Done },
         Response::LoginPrompt {
             session: Uuid::new_v4(),
-            kind: LoginPromptKind::Totp,
-        },
-        Response::LoginPrompt {
-            session: Uuid::new_v4(),
-            kind: LoginPromptKind::OpenBrowser {
-                url: "https://x".into(),
-                relay: true,
-            },
-        },
-        Response::LoginPrompt {
-            session: Uuid::new_v4(),
-            kind: LoginPromptKind::Done,
-        },
-        Response::LoginPrompt {
-            session: Uuid::new_v4(),
-            kind: LoginPromptKind::Failed {
-                message: "bad".into(),
-            },
+            kind: LoginPromptKind::Failed { message: "bad".into() },
         },
         Response::Pending {
             requests: vec![
@@ -828,12 +711,8 @@ fn responses() -> Vec<Response> {
                 remote_trust: None,
             }],
         },
-        Response::GrantUpdated {
-            grant: Box::new(grant()),
-        },
-        Response::AllGrants {
-            grants: vec![grant()],
-        },
+        Response::GrantUpdated { grant: Box::new(grant()) },
+        Response::AllGrants { grants: vec![grant()] },
         Response::Items {
             items: vec![ListedItem {
                 account: "alice".into(),
@@ -842,9 +721,7 @@ fn responses() -> Vec<Response> {
                 outside_scope: true,
             }],
         },
-        Response::Audit {
-            events: vec![AuditEvent::new(ts(), AuditKind::AccessAllowed)],
-        },
+        Response::Audit { events: vec![AuditEvent::new(ts(), AuditKind::AccessAllowed)] },
         Response::SendShared {
             send_id: "s1".into(),
             url: Some(SecretValue::new("https://v.example.invalid/#/send/a/k")),
@@ -858,9 +735,7 @@ fn responses() -> Vec<Response> {
             url: SecretValue::new("https://v.example.invalid/#/send/a/k"),
             password: Some(SecretValue::new("dummy-pass-phrase")),
         },
-        Response::Sends {
-            sends: vec![send_info()],
-        },
+        Response::Sends { sends: vec![send_info()] },
     ]
 }
 
@@ -887,27 +762,15 @@ fn send_info() -> SendInfo {
 
 fn events() -> Vec<Event> {
     vec![
-        Event::NewApprovalRequest {
-            pending: Box::new(access_pending()),
-        },
+        Event::NewApprovalRequest { pending: Box::new(access_pending()) },
         Event::ApprovalResolved {
             request_id: RequestId::new(),
             outcome: ApprovalOutcome::TimedOut,
         },
-        Event::ApprovalUpdated {
-            pending: Box::new(access_pending()),
-        },
-        Event::GrantChanged {
-            grant_id: GrantId::new(),
-            status: GrantStatus::Revoked,
-        },
-        Event::LockStateChanged {
-            account: "alice".into(),
-            status: BackendStatus::Unlocked,
-        },
-        Event::Audit {
-            event: AuditEvent::new(ts(), AuditKind::Locked),
-        },
+        Event::ApprovalUpdated { pending: Box::new(access_pending()) },
+        Event::GrantChanged { grant_id: GrantId::new(), status: GrantStatus::Revoked },
+        Event::LockStateChanged { account: "alice".into(), status: BackendStatus::Unlocked },
+        Event::Audit { event: AuditEvent::new(ts(), AuditKind::Locked) },
     ]
 }
 
@@ -924,10 +787,7 @@ fn roundtrip<T: Serialize + serde::de::DeserializeOwned + PartialEq + fmt::Debug
 fn every_request_roundtrips_with_matching_tag() {
     let all = requests();
     for r in &all {
-        let j = roundtrip(&RequestEnvelope {
-            id: 9,
-            body: r.clone(),
-        });
+        let j = roundtrip(&RequestEnvelope { id: 9, body: r.clone() });
         assert_eq!(j["body"]["type"], r.type_name());
     }
     let mut names: Vec<_> = all.iter().map(Request::type_name).collect();
@@ -939,15 +799,9 @@ fn every_request_roundtrips_with_matching_tag() {
 fn every_response_roundtrips_with_matching_tag() {
     let all = responses();
     for r in &all {
-        let j = roundtrip(&ResponseEnvelope {
-            id: 3,
-            body: r.clone(),
-        });
+        let j = roundtrip(&ResponseEnvelope { id: 3, body: r.clone() });
         assert_eq!(j["body"]["type"], r.type_name());
-        roundtrip(&ServerMessage::Response(ResponseEnvelope {
-            id: 3,
-            body: r.clone(),
-        }));
+        roundtrip(&ServerMessage::Response(ResponseEnvelope { id: 3, body: r.clone() }));
     }
     let mut names: Vec<_> = all.iter().map(Response::type_name).collect();
     names.dedup();
@@ -967,26 +821,14 @@ fn every_event_roundtrips_in_server_message() {
 #[test]
 fn handshake_roundtrips() {
     for auth in [
-        ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_t"),
-        },
-        ClientAuth::Approver {
-            secret: SecretValue::new("s"),
-        },
-        ClientAuth::Pairing {
-            display_name: "codex".into(),
-        },
-        ClientAuth::Ed25519 {
-            agent_id: AgentId::new(),
-        },
+        ClientAuth::AgentToken { token: SecretValue::new("sesa_t") },
+        ClientAuth::Approver { secret: SecretValue::new("s") },
+        ClientAuth::Pairing { display_name: "codex".into() },
+        ClientAuth::Ed25519 { agent_id: AgentId::new() },
     ] {
-        for client in [
-            ClientKind::Cli,
-            ClientKind::Mcp,
-            ClientKind::Gui,
-            ClientKind::Web,
-            ClientKind::Relay,
-        ] {
+        for client in
+            [ClientKind::Cli, ClientKind::Mcp, ClientKind::Gui, ClientKind::Web, ClientKind::Relay]
+        {
             roundtrip(&ClientHello {
                 features: Vec::new(),
                 version: PROTOCOL_VERSION,
@@ -997,14 +839,10 @@ fn handshake_roundtrips() {
         }
     }
     for role in [
-        Role::Agent {
-            agent_id: AgentId::new(),
-        },
+        Role::Agent { agent_id: AgentId::new() },
         Role::Approver,
         Role::Pairing,
-        Role::Relay {
-            relay_id: AgentId::new(),
-        },
+        Role::Relay { relay_id: AgentId::new() },
     ] {
         roundtrip(&HelloReply::Accepted(ServerHello {
             version: PROTOCOL_VERSION,
@@ -1017,32 +855,15 @@ fn handshake_roundtrips() {
             exec_shell: None,
         }));
     }
-    roundtrip(&HelloReply::Rejected {
-        code: ErrorCode::VersionMismatch,
-        message: "v2".into(),
-    });
-    roundtrip(&HelloReply::Challenge {
-        challenge: "AAAA".into(),
-        hub_id: None,
-    });
-    roundtrip(&HelloReply::Challenge {
-        challenge: "AAAA".into(),
-        hub_id: Some("hub-1".into()),
-    });
+    roundtrip(&HelloReply::Rejected { code: ErrorCode::VersionMismatch, message: "v2".into() });
+    roundtrip(&HelloReply::Challenge { challenge: "AAAA".into(), hub_id: None });
+    roundtrip(&HelloReply::Challenge { challenge: "AAAA".into(), hub_id: Some("hub-1".into()) });
     // an old server's challenge has no hub id
     let old: HelloReply = serde_json::from_str(r#"{"Challenge":{"challenge":"AAAA"}}"#)
         .or_else(|_| serde_json::from_str(r#"{"type":"challenge","challenge":"AAAA"}"#))
         .unwrap();
-    assert_eq!(
-        old,
-        HelloReply::Challenge {
-            challenge: "AAAA".into(),
-            hub_id: None
-        }
-    );
-    roundtrip(&ClientProof {
-        signature: "AAAA".into(),
-    });
+    assert_eq!(old, HelloReply::Challenge { challenge: "AAAA".into(), hub_id: None });
+    roundtrip(&ClientProof { signature: "AAAA".into() });
     assert_eq!(PROTOCOL_VERSION, 2);
     assert_eq!(MIN_PROTOCOL_VERSION, 1);
 }
@@ -1058,22 +879,12 @@ fn auth_message_layout() {
 #[test]
 fn v1_pair_start_without_key_parses() {
     let r: Request = serde_json::from_str(r#"{"type":"pair_start","display_name":"x"}"#).unwrap();
-    assert!(matches!(
-        r,
-        Request::PairStart {
-            public_key: None,
-            ..
-        }
-    ));
+    assert!(matches!(r, Request::PairStart { public_key: None, .. }));
 }
 
 #[test]
 fn wire_shape_is_stable() {
-    let j = serde_json::to_value(RequestEnvelope {
-        id: 1,
-        body: Request::Renew,
-    })
-    .unwrap();
+    let j = serde_json::to_value(RequestEnvelope { id: 1, body: Request::Renew }).unwrap();
     assert_eq!(j, serde_json::json!({"id": 1, "body": {"type": "renew"}}));
     let j = serde_json::to_value(Request::Access {
         item: Some("a".into()),
@@ -1096,10 +907,7 @@ fn wire_shape_is_stable() {
 
 #[test]
 fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
-    let r = Request::LoginInput {
-        session: Uuid::nil(),
-        value: SecretValue::new("hunter2"),
-    };
+    let r = Request::LoginInput { session: Uuid::nil(), value: SecretValue::new("hunter2") };
     assert!(!format!("{r:?}").contains("hunter2"));
     let resp = Response::AccessGranted {
         grant_id: GrantId::new(),
@@ -1117,9 +925,7 @@ fn secrets_are_redacted_in_debug_but_serialized_on_wire() {
         features: Vec::new(),
         version: 1,
         client: ClientKind::Cli,
-        auth: ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_tok"),
-        },
+        auth: ClientAuth::AgentToken { token: SecretValue::new("sesa_tok") },
         hints: None,
     };
     assert!(!format!("{hello:?}").contains("sesa_tok"));
@@ -1189,9 +995,7 @@ fn agent_info_has_no_token_hash() {
         remote_trust: None,
     };
     assert!(
-        !serde_json::to_string(&info)
-            .unwrap()
-            .contains(a.token_hash.as_ref().unwrap().as_hex())
+        !serde_json::to_string(&info).unwrap().contains(a.token_hash.as_ref().unwrap().as_hex())
     );
 }
 
@@ -1202,33 +1006,17 @@ async fn frames_carry_protocol_messages() {
         features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Mcp,
-        auth: ClientAuth::AgentToken {
-            token: SecretValue::new("sesa_t"),
-        },
+        auth: ClientAuth::AgentToken { token: SecretValue::new("sesa_t") },
         hints: None,
     };
     write_frame(&mut c, &hello).await.unwrap();
     assert_eq!(read_frame::<_, ClientHello>(&mut s).await.unwrap(), hello);
     for r in requests() {
-        write_frame(
-            &mut c,
-            &RequestEnvelope {
-                id: 1,
-                body: r.clone(),
-            },
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            read_frame::<_, RequestEnvelope>(&mut s).await.unwrap().body,
-            r
-        );
+        write_frame(&mut c, &RequestEnvelope { id: 1, body: r.clone() }).await.unwrap();
+        assert_eq!(read_frame::<_, RequestEnvelope>(&mut s).await.unwrap().body, r);
     }
     drop(c);
-    assert!(matches!(
-        read_frame::<_, RequestEnvelope>(&mut s).await,
-        Err(FrameError::Closed)
-    ));
+    assert!(matches!(read_frame::<_, RequestEnvelope>(&mut s).await, Err(FrameError::Closed)));
 }
 
 #[test]
@@ -1241,27 +1029,14 @@ fn old_wire_forms_still_parse() {
     .unwrap();
     assert!(matches!(
         r,
-        Request::Access {
-            command: None,
-            grant: None,
-            hint: None,
-            item: Some(_),
-            ..
-        }
+        Request::Access { command: None, grant: None, hint: None, item: Some(_), .. }
     ));
     // a handle request may omit item and mapping
     let r: Request = serde_json::from_value(serde_json::json!({
         "type": "access", "grant": GrantId::new(), "reason": "r", "mode": "exec", "wait": true
     }))
     .unwrap();
-    assert!(matches!(
-        r,
-        Request::Access {
-            item: None,
-            grant: Some(_),
-            ..
-        }
-    ));
+    assert!(matches!(r, Request::Access { item: None, grant: Some(_), .. }));
     let r: Request = serde_json::from_value(serde_json::json!({
         "type": "decide", "request_id": RequestId::new(), "approve": true,
         "duration": "1h", "renew_secs": null, "mapping": null, "bindings": null, "note": null
@@ -1282,13 +1057,7 @@ fn old_wire_forms_still_parse() {
         "lease_expires_at": ts()
     }))
     .unwrap();
-    assert!(matches!(
-        r,
-        Response::AccessGranted {
-            output_mode: OutputMode::Masked,
-            ..
-        }
-    ));
+    assert!(matches!(r, Response::AccessGranted { output_mode: OutputMode::Masked, .. }));
 }
 
 #[test]
@@ -1299,10 +1068,7 @@ fn grant_changes_null_clears_and_absent_keeps() {
     assert_eq!(c.cwd_prefix, Some(Some("/x".into())));
     let c: GrantChanges = serde_json::from_str("{}").unwrap();
     assert!(c.is_empty());
-    let c = GrantChanges {
-        command_pattern: Some(None),
-        ..Default::default()
-    };
+    let c = GrantChanges { command_pattern: Some(None), ..Default::default() };
     let j = serde_json::to_string(&c).unwrap();
     assert_eq!(j, r#"{"command_pattern":null}"#);
     assert_eq!(serde_json::from_str::<GrantChanges>(&j).unwrap(), c);
@@ -1320,9 +1086,7 @@ fn multi_part_wire_shape_and_defaults() {
         "renders": ["app.conf"]
     }))
     .unwrap();
-    let Request::Access { parts, renders, .. } = r else {
-        panic!()
-    };
+    let Request::Access { parts, renders, .. } = r else { panic!() };
     assert_eq!(parts.len(), 3);
     assert_eq!(parts[1].mapping, "");
     assert_eq!(renders, ["app.conf"]);
@@ -1362,10 +1126,7 @@ fn relay_hello() -> RelayHello {
 fn relay_hello_roundtrip_and_canonical_is_stable() {
     let h = relay_hello();
     roundtrip(&h);
-    roundtrip(&ClientAuth::Relay {
-        relay_id: AgentId::new(),
-        hello: h.clone(),
-    });
+    roundtrip(&ClientAuth::Relay { relay_id: AgentId::new(), hello: h.clone() });
     let again: RelayHello = serde_json::from_slice(&h.canonical()).unwrap();
     assert_eq!(again.canonical(), h.canonical());
 }
@@ -1425,9 +1186,7 @@ fn helper_messages_roundtrip_and_stay_additive() {
         features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
-        auth: ClientAuth::Helper {
-            helper: HelperKind::Git,
-        },
+        auth: ClientAuth::Helper { helper: HelperKind::Git },
         hints: None,
     };
     let j = serde_json::to_string(&hello).unwrap();
@@ -1458,21 +1217,14 @@ fn helper_messages_roundtrip_and_stay_additive() {
         .is_approver_only()
     );
     // the plain access pending form omits the helper block
-    assert!(
-        !serde_json::to_string(&access_pending())
-            .unwrap()
-            .contains("helper")
-    );
+    assert!(!serde_json::to_string(&access_pending()).unwrap().contains("helper"));
 }
 
 #[test]
 fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
     use sesa_core::model::{RelayTrust, ReportedRoute};
     roundtrip(&Request::DesktopInfo);
-    roundtrip(&Request::SetRelayTrust {
-        agent_id: AgentId::new(),
-        trust: RelayTrust::Personal,
-    });
+    roundtrip(&Request::SetRelayTrust { agent_id: AgentId::new(), trust: RelayTrust::Personal });
     roundtrip(&Response::Desktop {
         desktop_id: "desk-0123456789abcdef".into(),
         name: "laptop".into(),
@@ -1504,11 +1256,7 @@ fn relay_trust_and_route_additions_roundtrip_and_stay_compatible() {
     bad.route.as_mut().unwrap().container = Some("not hex".into());
     assert!(bad.validate().is_err());
     assert_ne!(plain.canonical(), routed.canonical());
-    assert!(
-        !String::from_utf8(plain.canonical())
-            .unwrap()
-            .contains("route")
-    );
+    assert!(!String::from_utf8(plain.canonical()).unwrap().contains("route"));
     let rc = routed.remote_caller(AgentId::new());
     assert_eq!(rc.route, routed.route);
     assert_eq!(rc.trust, None, "a relay cannot claim a trust level");
@@ -1549,19 +1297,12 @@ fn verify_wire_forms_and_redaction() {
     assert_eq!(VerifyResult::NoMatch.as_str(), "no_match");
     // Old peers: new optional fields are absent and default.
     let old: PendingApproval = serde_json::from_str(
-        &serde_json::to_string(&pick_pending())
-            .unwrap()
-            .replace(",\"not_found\":\"netbox\"", ""),
+        &serde_json::to_string(&pick_pending()).unwrap().replace(",\"not_found\":\"netbox\"", ""),
     )
     .unwrap();
     assert!(matches!(
         old.kind,
-        PendingKind::PickItem {
-            not_found: None,
-            stale_id: false,
-            login: false,
-            ..
-        }
+        PendingKind::PickItem { not_found: None, stale_id: false, login: false, .. }
     ));
 }
 
@@ -1593,19 +1334,11 @@ fn vault_api_variants_roundtrip() {
     let j = serde_json::to_string(&h).unwrap();
     assert!(j.contains("\"type\":\"vault_api\""));
     assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), h);
-    assert_eq!(
-        serde_json::to_string(&Role::VaultApi).unwrap(),
-        "{\"type\":\"vault_api\"}"
-    );
+    assert_eq!(serde_json::to_string(&Role::VaultApi).unwrap(), "{\"type\":\"vault_api\"}");
     roundtrip(&Request::VaultToken { ttl_secs: Some(60) });
     roundtrip(&Request::VaultToken { ttl_secs: None });
-    roundtrip(&Request::VaultTokenRevoke {
-        token: SecretValue::new("sesa_dummy".to_owned()),
-    });
-    assert_eq!(
-        Request::VaultToken { ttl_secs: None }.type_name(),
-        "vault_token"
-    );
+    roundtrip(&Request::VaultTokenRevoke { token: SecretValue::new("sesa_dummy".to_owned()) });
+    assert_eq!(Request::VaultToken { ttl_secs: None }.type_name(), "vault_token");
 }
 
 #[test]
@@ -1614,16 +1347,10 @@ fn remote_approver_wire_forms() {
         features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
-        auth: ClientAuth::RemoteApprover {
-            name: "anna".into(),
-            desktop_id: "d-1".into(),
-        },
+        auth: ClientAuth::RemoteApprover { name: "anna".into(), desktop_id: "d-1".into() },
         hints: None,
     });
-    roundtrip(&Request::Hub {
-        hub: "hub1".into(),
-        request: Box::new(Request::ListPending),
-    });
+    roundtrip(&Request::Hub { hub: "hub1".into(), request: Box::new(Request::ListPending) });
     roundtrip(&Request::HubTargets);
     roundtrip(&Request::SelfCheck);
     roundtrip(&Response::SelfCheck {
@@ -1650,9 +1377,7 @@ fn remote_approver_wire_forms() {
         approver_name: Some("anna".into()),
         remote_socket: None,
     });
-    roundtrip(&Request::HubDetach {
-        name: "hub1".into(),
-    });
+    roundtrip(&Request::HubDetach { name: "hub1".into() });
     let target = HubTargetInfo {
         name: "hub1".into(),
         state: "attached".into(),
@@ -1676,10 +1401,7 @@ fn remote_approver_wire_forms() {
         public_key: "ssh-ed25519 AAAA".into(),
     });
     roundtrip(&Event::HubState { target });
-    roundtrip(&Event::Hub {
-        hub: "hub1".into(),
-        event: Box::new(Event::InboxChanged),
-    });
+    roundtrip(&Event::Hub { hub: "hub1".into(), event: Box::new(Event::InboxChanged) });
     roundtrip(&Event::ApprovalDecidedBy {
         request_id: RequestId::new(),
         by: "anna".into(),
@@ -1718,45 +1440,26 @@ fn remote_approver_allow_list() {
     // the inbox is allowed, with the unlock right (ADR 0036); the item policy stays closed
     for r in [
         Request::InboxList,
-        Request::InboxDiscard {
-            secret_id: Default::default(),
-        },
+        Request::InboxDiscard { secret_id: Default::default() },
         Request::PlacementOptions { account: None },
     ] {
-        assert!(
-            r.remote_approver_allowed() && r.needs_unlock_right(),
-            "{r:?}"
-        );
+        assert!(r.remote_approver_allowed() && r.needs_unlock_right(), "{r:?}");
     }
     assert!(
-        !Request::Hub {
-            hub: "x".into(),
-            request: Box::new(Request::ListPending)
-        }
-        .remote_approver_allowed()
+        !Request::Hub { hub: "x".into(), request: Box::new(Request::ListPending) }
+            .remote_approver_allowed()
     );
     // agent requests are not approver requests at all
     assert!(!Request::Renew.remote_approver_allowed());
-    assert!(
-        Request::LoginCancel {
-            session: uuid::Uuid::nil()
-        }
-        .needs_unlock_right()
-    );
+    assert!(Request::LoginCancel { session: uuid::Uuid::nil() }.needs_unlock_right());
     assert!(!Request::ListPending.needs_unlock_right());
 }
 
 #[test]
 fn grant_store_requests_are_approver_only_and_need_the_unlock_right() {
     for r in [
-        Request::GrantsRekey {
-            account: None,
-            drop_previous: false,
-        },
-        Request::GrantsAdopt {
-            account: None,
-            rows: None,
-        },
+        Request::GrantsRekey { account: None, drop_previous: false },
+        Request::GrantsAdopt { account: None, rows: None },
         Request::GrantsPurgeInvalid { account: None },
     ] {
         assert!(r.is_approver_only(), "{r:?}");
@@ -1773,18 +1476,13 @@ fn oidc_hello_roundtrips_and_hides_the_token() {
         features: Vec::new(),
         version: PROTOCOL_VERSION,
         client: ClientKind::Cli,
-        auth: ClientAuth::Oidc {
-            jwt: SecretValue::new("aaa.bbb.ccc"),
-        },
+        auth: ClientAuth::Oidc { jwt: SecretValue::new("aaa.bbb.ccc") },
         hints: None,
     };
     let j = serde_json::to_string(&hello).unwrap();
     assert!(j.contains(r#""type":"oidc""#), "{j}");
     assert_eq!(serde_json::from_str::<ClientHello>(&j).unwrap(), hello);
-    assert!(
-        !format!("{hello:?}").contains("aaa.bbb"),
-        "Debug must redact the token"
-    );
+    assert!(!format!("{hello:?}").contains("aaa.bbb"), "Debug must redact the token");
     let r = Response::OidcIssuers {
         issuers: vec![OidcIssuerInfo {
             name: "gitlab".into(),
@@ -1873,17 +1571,12 @@ fn deep_review_fields_are_additive_and_the_request_is_approver_only() {
     });
     p.deep_available = true;
     p.deep_state = ReviewState::Done;
-    p.deep = Some(ReviewDetail {
-        model: Some("big".into()),
-        ..Default::default()
-    });
+    p.deep = Some(ReviewDetail { model: Some("big".into()), ..Default::default() });
     let v = serde_json::to_value(&p).unwrap();
     assert_eq!(v["review"]["fit"], "partial");
     assert_eq!(v["deep_available"], true);
     assert_eq!(serde_json::from_value::<PendingApproval>(v).unwrap(), p);
-    let r = Request::ReviewDeep {
-        request_id: RequestId::new(),
-    };
+    let r = Request::ReviewDeep { request_id: RequestId::new() };
     assert_eq!(r.type_name(), "review_deep");
     assert!(r.is_approver_only() && r.remote_approver_allowed());
     let back: Request = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
@@ -1912,13 +1605,8 @@ fn hello_features_are_additive_and_gate_approval_updated() {
     assert_eq!(v["features"][0], "approval_updated");
     assert_eq!(serde_json::from_value::<ClientHello>(v).unwrap(), h2);
     // only clients that announced the feature may get the event (also wrapped in `hub`)
-    let upd = Event::ApprovalUpdated {
-        pending: Box::new(access_pending()),
-    };
-    let hub = Event::Hub {
-        hub: "h".into(),
-        event: Box::new(upd.clone()),
-    };
+    let upd = Event::ApprovalUpdated { pending: Box::new(access_pending()) };
+    let hub = Event::Hub { hub: "h".into(), event: Box::new(upd.clone()) };
     assert!(upd.wanted_by(&client_features()) && hub.wanted_by(&client_features()));
     assert!(!upd.wanted_by(&[]) && !hub.wanted_by(&[]));
     assert!(Event::InboxChanged.wanted_by(&[]));

@@ -52,22 +52,14 @@ pub struct KdfParams {
 
 impl Default for KdfParams {
     fn default() -> Self {
-        Self {
-            m_kib: 64 * 1024,
-            t: 3,
-            p: 1,
-        }
+        Self { m_kib: 64 * 1024, t: 3, p: 1 }
     }
 }
 
 impl KdfParams {
     /// Cheap parameters for tests.
     pub fn light() -> Self {
-        Self {
-            m_kib: 8,
-            t: 1,
-            p: 1,
-        }
+        Self { m_kib: 8, t: 1, p: 1 }
     }
 
     fn derive(&self, pin: &[u8], salt: &[u8]) -> Result<LockedKey, String> {
@@ -75,8 +67,7 @@ impl KdfParams {
             Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|e| e.to_string())?;
         let a = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
         let mut k = LockedKey::zeroed();
-        a.hash_password_into(pin, salt, &mut k.bytes[..])
-            .map_err(|e| e.to_string())?;
+        a.hash_password_into(pin, salt, &mut k.bytes[..]).map_err(|e| e.to_string())?;
         Ok(k)
     }
 }
@@ -94,10 +85,7 @@ impl LockedKey {
         if let Err(e) = &res {
             tracing::debug!("locking the memory of a quick-unlock key failed: {e}");
         }
-        Self {
-            bytes,
-            locked: res.is_ok(),
-        }
+        Self { bytes, locked: res.is_ok() }
     }
 
     fn random() -> Self {
@@ -135,10 +123,7 @@ fn seal(key: &LockedKey, plain: &[u8], aad: &[u8], salt: [u8; 16]) -> Result<Sea
 
 fn open(key: &LockedKey, s: &Sealed, aad: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     let cipher = XChaCha20Poly1305::new_from_slice(&key.bytes[..]).expect("32-byte key");
-    cipher
-        .decrypt(&XNonce::from(s.nonce), Payload { msg: &s.ct, aad })
-        .ok()
-        .map(Zeroizing::new)
+    cipher.decrypt(&XNonce::from(s.nonce), Payload { msg: &s.ct, aad }).ok().map(Zeroizing::new)
 }
 
 /// Why a polkit / fingerprint authentication did not succeed.
@@ -180,9 +165,7 @@ pub trait QuickAuth: Send + Sync {
 /// Start time (stat field 22) of a process from the text of its `/proc/<pid>/stat`.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
-    sesa_ipc::peer::parse_stat(stat)
-        .ok()
-        .map(|f| f.start_time_ticks)
+    sesa_ipc::peer::parse_stat(stat).ok().map(|f| f.start_time_ticks)
 }
 
 /// The `--process` argument of `pkcheck`: `pid,start-time,uid` (race-free against pid reuse).
@@ -227,10 +210,9 @@ pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFai
         Some(1) | Some(3) if low.contains("not authorized") || low.trim().is_empty() => {
             Err(AuthFail::Denied("authentication failed".into()))
         }
-        Some(1) | Some(3) => Err(AuthFail::Unavailable(format!(
-            "polkit check failed: {}",
-            first_line(output)
-        ))),
+        Some(1) | Some(3) => {
+            Err(AuthFail::Unavailable(format!("polkit check failed: {}", first_line(output))))
+        }
         c => Err(AuthFail::Unavailable(format!(
             "authentication helper failed (exit {})",
             c.map_or_else(|| "signal".into(), |c| c.to_string())
@@ -244,24 +226,16 @@ pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFai
 pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
     match code {
         0 => Ok(()), // Verified
-        1 => Err(AuthFail::Unavailable(
-            "no Windows Hello device found".into(),
-        )),
+        1 => Err(AuthFail::Unavailable("no Windows Hello device found".into())),
         2 => Err(AuthFail::Unavailable(
             "Windows Hello is not set up for this user (Settings > Accounts > Sign-in options)"
                 .into(),
         )),
-        3 => Err(AuthFail::Unavailable(
-            "Windows Hello is disabled by policy".into(),
-        )),
-        4 => Err(AuthFail::Unavailable(
-            "the Windows Hello device is busy; try again".into(),
-        )),
+        3 => Err(AuthFail::Unavailable("Windows Hello is disabled by policy".into())),
+        4 => Err(AuthFail::Unavailable("the Windows Hello device is busy; try again".into())),
         5 => Err(AuthFail::Denied("too many failed attempts".into())),
         6 => Err(AuthFail::Denied("authentication dismissed".into())),
-        c => Err(AuthFail::Unavailable(format!(
-            "Windows Hello failed (result {c})"
-        ))),
+        c => Err(AuthFail::Unavailable(format!("Windows Hello failed (result {c})"))),
     }
 }
 
@@ -314,11 +288,7 @@ impl QuickAuth for SystemAuth {
             QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
             QuickMethod::Polkit => {
                 let p = program("SESA_PKCHECK", "pkcheck");
-                if in_path(&p) {
-                    Ok(())
-                } else {
-                    Err("`pkcheck` (polkit) is not installed".into())
-                }
+                if in_path(&p) { Ok(()) } else { Err("`pkcheck` (polkit) is not installed".into()) }
             }
             QuickMethod::Fprint => {
                 let p = program("SESA_FPRINTD_VERIFY", "fprintd-verify");
@@ -356,10 +326,7 @@ impl QuickAuth for SystemAuth {
 
 #[cfg(windows)]
 fn not_on_windows(method: QuickMethod) -> String {
-    format!(
-        "`{}` is not available on Windows; use `hello` or `pin`",
-        method.as_str()
-    )
+    format!("`{}` is not available on Windows; use `hello` or `pin`", method.as_str())
 }
 
 #[cfg(not(windows))]
@@ -471,15 +438,7 @@ impl QuickState {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Self {
-            data: Mutex::new(Data {
-                settings,
-                ..Data::default()
-            }),
-            path,
-            auth,
-            kdf,
-        }
+        Self { data: Mutex::new(Data { settings, ..Data::default() }), path, auth, kdf }
     }
 
     fn save(&self, d: &Data) {
@@ -518,10 +477,8 @@ impl Inner {
         let cfg = self.cfg();
         let acct = cfg.accounts.iter().find(|a| &a.id == account)?;
         let st = d.settings.get(account);
-        let enabled = st
-            .and_then(|s| s.enabled)
-            .or(acct.quick_unlock)
-            .unwrap_or(cfg.quick_unlock.enabled);
+        let enabled =
+            st.and_then(|s| s.enabled).or(acct.quick_unlock).unwrap_or(cfg.quick_unlock.enabled);
         enabled.then(|| Effective {
             method: st.and_then(|s| s.method).unwrap_or(cfg.quick_unlock.method),
             lifetime_secs: st
@@ -550,9 +507,7 @@ impl Inner {
             needs_pin: eff.method == QuickMethod::Pin && slot.is_none(),
             lifetime_secs: eff.lifetime_secs,
             expires_at: if slot.is_some() { end } else { None },
-            attempts_left: eff
-                .max_attempts
-                .saturating_sub(slot.map_or(0, |s| s.attempts)),
+            attempts_left: eff.max_attempts.saturating_sub(slot.map_or(0, |s| s.attempts)),
         })
     }
 
@@ -583,24 +538,12 @@ impl Inner {
             return;
         };
         let key = LockedKey::random();
-        match seal(
-            &key,
-            user_key.expose_secret().as_bytes(),
-            &aad(account),
-            [0; 16],
-        ) {
+        match seal(&key, user_key.expose_secret().as_bytes(), &aad(account), [0; 16]) {
             Ok(sealed) => {
-                d.full_unlock
-                    .entry(account.clone())
-                    .or_insert_with(|| self.clock.now());
+                d.full_unlock.entry(account.clone()).or_insert_with(|| self.clock.now());
                 d.slots.insert(
                     account.clone(),
-                    Slot {
-                        method: eff.method,
-                        sealed,
-                        key: Some(key),
-                        attempts: 0,
-                    },
+                    Slot { method: eff.method, sealed, key: Some(key), attempts: 0 },
                 );
             }
             Err(e) => tracing::warn!(%account, "quick unlock not armed: {e}"),
@@ -638,10 +581,7 @@ impl Inner {
                 continue;
             };
             let d = self.quick.data.lock().await;
-            if d.slots
-                .get(&id)
-                .is_some_and(|s| open(&key, &s.sealed, &aad(&id)).is_some())
-            {
+            if d.slots.get(&id).is_some_and(|s| open(&key, &s.sealed, &aad(&id)).is_some()) {
                 return true;
             }
         }
@@ -670,10 +610,7 @@ impl Inner {
         lifetime_secs: Option<u64>,
     ) -> Response {
         let Some(entry) = self.accounts.get(&account) else {
-            return err(
-                ErrorCode::NotFound,
-                format!("account `{account}` is not configured"),
-            );
+            return err(ErrorCode::NotFound, format!("account `{account}` is not configured"));
         };
         if !entry.backend.capabilities().quick_unlock {
             return err(ErrorCode::Unsupported, "this backend has no quick unlock");
@@ -707,10 +644,7 @@ impl Inner {
             return err(ErrorCode::Unsupported, m);
         }
         // method changed or key material invalid: start over
-        if d.slots
-            .get(&account)
-            .is_some_and(|s| s.method != eff.method)
-        {
+        if d.slots.get(&account).is_some_and(|s| s.method != eff.method) {
             d.slots.remove(&account);
         }
         if eff.method == QuickMethod::Pin
@@ -740,24 +674,12 @@ impl Inner {
                 Ok(Ok(k)) => k,
                 _ => return err(ErrorCode::Internal, "key derivation failed"),
             };
-            match seal(
-                &key,
-                user_key.expose_secret().as_bytes(),
-                &aad(&account),
-                salt,
-            ) {
+            match seal(&key, user_key.expose_secret().as_bytes(), &aad(&account), salt) {
                 Ok(sealed) => {
-                    d.full_unlock
-                        .entry(account.clone())
-                        .or_insert_with(|| self.clock.now());
+                    d.full_unlock.entry(account.clone()).or_insert_with(|| self.clock.now());
                     d.slots.insert(
                         account.clone(),
-                        Slot {
-                            method: QuickMethod::Pin,
-                            sealed,
-                            key: None,
-                            attempts: 0,
-                        },
+                        Slot { method: QuickMethod::Pin, sealed, key: None, attempts: 0 },
                     );
                 }
                 Err(e) => return err(ErrorCode::Internal, e),
@@ -784,10 +706,7 @@ impl Inner {
         use QuickUnlockOutcome as O;
         let out = |o| Response::QuickUnlock { outcome: o };
         let Some(entry) = self.accounts.get(&account) else {
-            return err(
-                ErrorCode::NotFound,
-                format!("account `{account}` is not configured"),
-            );
+            return err(ErrorCode::NotFound, format!("account `{account}` is not configured"));
         };
         let mut d = self.quick.data.lock().await;
         let Some(eff) = self.quick_effective(&d, &account) else {
@@ -822,21 +741,13 @@ impl Inner {
             });
         }
         // Release the sealing key.
-        let slot_method = d
-            .slots
-            .get(&account)
-            .map(|s| s.method)
-            .unwrap_or(eff.method);
+        let slot_method = d.slots.get(&account).map(|s| s.method).unwrap_or(eff.method);
         let derived: Option<LockedKey> = match slot_method {
             QuickMethod::Pin => {
                 let Some(pin) = pin else {
                     return bad("a PIN is required");
                 };
-                let salt = d
-                    .slots
-                    .get(&account)
-                    .map(|s| s.sealed.salt)
-                    .unwrap_or([0; 16]);
+                let salt = d.slots.get(&account).map(|s| s.sealed.salt).unwrap_or([0; 16]);
                 let kdf = self.quick.kdf;
                 let pin_bytes = Zeroizing::new(pin.expose_secret().as_bytes().to_vec());
                 match tokio::task::spawn_blocking(move || kdf.derive(&pin_bytes, &salt)).await {
@@ -870,9 +781,7 @@ impl Inner {
             }
         };
         let Some(slot) = d.slots.get_mut(&account) else {
-            return out(O::Unavailable {
-                message: "quick unlock was wiped meanwhile".into(),
-            });
+            return out(O::Unavailable { message: "quick unlock was wiped meanwhile".into() });
         };
         let key_ref = derived.as_ref().or(slot.key.as_ref());
         let plain = key_ref.and_then(|k| open(k, &slot.sealed, &aad(&account)));
@@ -881,15 +790,12 @@ impl Inner {
             let left = eff.max_attempts.saturating_sub(slot.attempts);
             if left == 0 {
                 drop(d);
-                self.quick_wipe(&account, "too many failed PIN attempts")
-                    .await;
+                self.quick_wipe(&account, "too many failed PIN attempts").await;
                 return out(O::Wiped {
                     reason: "too many failed PIN attempts; unlock with the full login".into(),
                 });
             }
-            return out(O::WrongPin {
-                attempts_left: left,
-            });
+            return out(O::WrongPin { attempts_left: left });
         };
         let Ok(text) = String::from_utf8(plain.to_vec()) else {
             return err(ErrorCode::Internal, "corrupt quick unlock key");
@@ -903,10 +809,8 @@ impl Inner {
                 drop(d);
                 self.grant_keys_open(&account).await;
                 let mut ev = self.ev(AuditKind::Unlocked);
-                ev.detail = Some(format!(
-                    "account={account} method=quick-{}",
-                    slot_method.as_str()
-                ));
+                ev.detail =
+                    Some(format!("account={account} method=quick-{}", slot_method.as_str()));
                 self.audit.record(ev);
                 let _ = self.events.send(Event::LockStateChanged {
                     account,
@@ -920,9 +824,7 @@ impl Inner {
             ) => {
                 drop(d);
                 self.quick_wipe(&account, "session no longer valid").await;
-                out(O::Wiped {
-                    reason: format!("{e}; unlock with the full login"),
-                })
+                out(O::Wiped { reason: format!("{e}; unlock with the full login") })
             }
             Err(e) => err(ErrorCode::Internal, e.to_string()),
         }
@@ -940,11 +842,7 @@ mod tests {
         assert_eq!(&**open(&k, &s, b"aad").unwrap(), b"user-key-b64");
         assert!(open(&k, &s, b"other").is_none(), "AAD is bound");
         assert!(open(&LockedKey::random(), &s, b"aad").is_none());
-        let mut t = Sealed {
-            salt: s.salt,
-            nonce: s.nonce,
-            ct: s.ct.clone(),
-        };
+        let mut t = Sealed { salt: s.salt, nonce: s.nonce, ct: s.ct.clone() };
         t.ct[0] ^= 1;
         assert!(open(&k, &t, b"aad").is_none());
     }
@@ -972,10 +870,7 @@ mod hello_tests {
         assert!(matches!(map_hello_result(5), Err(AuthFail::Denied(_))));
         assert!(matches!(map_hello_result(6), Err(AuthFail::Denied(_))));
         for c in [1, 2, 3, 4, 7, -1] {
-            assert!(
-                matches!(map_hello_result(c), Err(AuthFail::Unavailable(_))),
-                "{c}"
-            );
+            assert!(matches!(map_hello_result(c), Err(AuthFail::Unavailable(_))), "{c}");
         }
     }
 
@@ -1003,46 +898,26 @@ mod polkit_tests {
 
     #[test]
     fn subject_has_pid_start_and_uid() {
-        let p = PeerRef {
-            pid: 4242,
-            uid: 1000,
-            start_ticks: None,
-        };
-        assert_eq!(
-            polkit_subject(p, |_| Some(STAT.into())).as_deref(),
-            Some("4242,987654,1000")
-        );
+        let p = PeerRef { pid: 4242, uid: 1000, start_ticks: None };
+        assert_eq!(polkit_subject(p, |_| Some(STAT.into())).as_deref(), Some("4242,987654,1000"));
         // a start time known from the connection wins over /proc
-        let p = PeerRef {
-            start_ticks: Some(5),
-            ..p
-        };
+        let p = PeerRef { start_ticks: Some(5), ..p };
         assert_eq!(polkit_subject(p, |_| None).as_deref(), Some("4242,5,1000"));
     }
 
     #[test]
     fn subject_refused_without_start_time() {
-        let p = PeerRef {
-            pid: 1,
-            uid: 0,
-            start_ticks: None,
-        };
+        let p = PeerRef { pid: 1, uid: 0, start_ticks: None };
         assert_eq!(polkit_subject(p, |_| None), None);
         assert_eq!(polkit_subject(p, |_| Some("garbage".into())), None);
-        let p = PeerRef {
-            start_ticks: Some(0),
-            ..p
-        };
+        let p = PeerRef { start_ticks: Some(0), ..p };
         assert_eq!(polkit_subject(p, |_| None), None);
     }
 
     #[test]
     fn pkcheck_outcomes() {
         assert_eq!(map_pkcheck(Some(0), ""), Ok(()));
-        assert!(matches!(
-            map_pkcheck(Some(1), "Not authorized."),
-            Err(AuthFail::Denied(_))
-        ));
+        assert!(matches!(map_pkcheck(Some(1), "Not authorized."), Err(AuthFail::Denied(_))));
         assert!(matches!(
             map_pkcheck(Some(3), "Authorization challenge was dismissed"),
             Err(AuthFail::Denied(m)) if m.contains("dismissed")
@@ -1079,20 +954,13 @@ mod polkit_tests {
         let d = tempfile::tempdir().unwrap();
         let out = d.path().join("args");
         let sh = d.path().join("pk.sh");
-        std::fs::write(
-            &sh,
-            format!("#!/bin/sh\necho \"$@\" > {}\nexit 0\n", out.display()),
-        )
-        .unwrap();
+        std::fs::write(&sh, format!("#!/bin/sh\necho \"$@\" > {}\nexit 0\n", out.display()))
+            .unwrap();
         std::fs::set_permissions(&sh, std::fs::Permissions::from_mode(0o755)).unwrap();
         // SAFETY: only this test uses SESA_PKCHECK in this test binary.
         unsafe { std::env::set_var("SESA_PKCHECK", &sh) };
         let me = std::process::id();
-        let peer = PeerRef {
-            pid: me,
-            uid: 1234,
-            start_ticks: Some(77),
-        };
+        let peer = PeerRef { pid: me, uid: 1234, start_ticks: Some(77) };
         SystemAuth
             .authenticate(QuickMethod::Polkit, &AccountId::from("a"), Some(peer))
             .await

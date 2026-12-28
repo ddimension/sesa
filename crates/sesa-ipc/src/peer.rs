@@ -72,18 +72,10 @@ pub fn parse_stat(stat: &str) -> Result<StatFields, PeerError> {
     let rest = &stat[stat.rfind(')').ok_or_else(|| err("no ')'"))? + 1..];
     // rest starts at field 3 (state): field n is at index n-3.
     let f: Vec<&str> = rest.split_whitespace().collect();
-    let ppid = f
-        .get(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| err("ppid"))?;
-    let start_time_ticks = f
-        .get(19)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| err("starttime"))?;
-    Ok(StatFields {
-        ppid,
-        start_time_ticks,
-    })
+    let ppid = f.get(1).and_then(|s| s.parse().ok()).ok_or_else(|| err("ppid"))?;
+    let start_time_ticks =
+        f.get(19).and_then(|s| s.parse().ok()).ok_or_else(|| err("starttime"))?;
+    Ok(StatFields { ppid, start_time_ticks })
 }
 
 /// Kind of anchor rule.
@@ -135,9 +127,7 @@ impl AnchorRule {
 
     /// Default rules for known agents and terminals.
     pub fn defaults() -> Vec<AnchorRule> {
-        let agents = [
-            "claude", "codex", "opencode", "gemini", "aider", "goose", "cursor", "code",
-        ];
+        let agents = ["claude", "codex", "opencode", "gemini", "aider", "goose", "cursor", "code"];
         let mut v: Vec<_> = agents.iter().map(|n| Self::agent(n)).collect();
         v.push(AnchorRule {
             label: "script-agent".into(),
@@ -164,13 +154,7 @@ impl AnchorRule {
         #[cfg(windows)]
         {
             // `explorer` starts the user's programs, like the login service on Linux.
-            for t in [
-                "windowsterminal",
-                "openconsole",
-                "conhost",
-                "mintty",
-                "explorer",
-            ] {
+            for t in ["windowsterminal", "openconsole", "conhost", "mintty", "explorer"] {
                 v.push(Self::terminal(t));
             }
             for t in ["pwsh", "powershell", "cmd", "bash"] {
@@ -202,9 +186,7 @@ fn is_windows_path(s: &str) -> bool {
 
 /// The process runs on Windows, judged by the shape of its paths.
 fn windows_style(p: &ProcessInfo) -> bool {
-    p.exe
-        .as_ref()
-        .is_some_and(|e| is_windows_path(&e.to_string_lossy()))
+    p.exe.as_ref().is_some_and(|e| is_windows_path(&e.to_string_lossy()))
         || p.cmdline.first().is_some_and(|a| is_windows_path(a))
 }
 
@@ -219,8 +201,7 @@ fn basename(s: &str, windows: bool) -> String {
         return b.to_owned();
     }
     let b = b.to_lowercase();
-    b.strip_suffix(".exe")
-        .map_or_else(|| b.clone(), str::to_owned)
+    b.strip_suffix(".exe").map_or_else(|| b.clone(), str::to_owned)
 }
 
 /// Name of a versioned install path `.../<name>/versions/<version>` (the native installer
@@ -232,13 +213,8 @@ fn versioned_name(path: &str, windows: bool) -> Option<String> {
     let dir = it.next()?;
     let name = it.next()?;
     let is_versions = dir == "versions" || (windows && dir.eq_ignore_ascii_case("versions"));
-    (is_versions && !version.is_empty() && !name.is_empty()).then(|| {
-        if windows {
-            name.to_lowercase()
-        } else {
-            name.to_owned()
-        }
-    })
+    (is_versions && !version.is_empty() && !name.is_empty())
+        .then(|| if windows { name.to_lowercase() } else { name.to_owned() })
 }
 
 /// Candidate names of a process: exe basename, argv[0] basename, first token of argv[0],
@@ -271,19 +247,16 @@ fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
             if let Some(a1) = p.cmdline.get(1) {
                 cand.push(basename(a1, w));
             }
-            cand.iter()
-                .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c)))
+            cand.iter().any(|c| r.patterns.iter().any(|pt| pat_match(pt, c)))
         }
         RuleKind::Interpreter => {
-            let is_interp = n
-                .iter()
-                .any(|c| r.interpreters.iter().any(|pt| pat_match(pt, c)));
+            let is_interp = n.iter().any(|c| r.interpreters.iter().any(|pt| pat_match(pt, c)));
             let script = p.cmdline.get(1).map(|s| s.to_lowercase());
             is_interp && script.is_some_and(|s| r.patterns.iter().any(|w| s.contains(w.as_str())))
         }
-        RuleKind::Terminal | RuleKind::Shell => n
-            .iter()
-            .any(|c| r.patterns.iter().any(|pt| pat_match(pt, c))),
+        RuleKind::Terminal | RuleKind::Shell => {
+            n.iter().any(|c| r.patterns.iter().any(|pt| pat_match(pt, c)))
+        }
     }
 }
 
@@ -297,10 +270,7 @@ pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize>
     let rules = |kinds: &'static [RuleKind]| known.iter().filter(move |r| kinds.contains(&r.kind));
     let hit =
         |p: &ProcessInfo, kinds: &'static [RuleKind]| rules(kinds).any(|r| matches_rule(p, r));
-    if let Some(i) = chain
-        .iter()
-        .position(|p| hit(p, &[RuleKind::Agent, RuleKind::Interpreter]))
-    {
+    if let Some(i) = chain.iter().position(|p| hit(p, &[RuleKind::Agent, RuleKind::Interpreter])) {
         return Some(i);
     }
     match chain.iter().position(|p| hit(p, &[RuleKind::Terminal])) {
@@ -311,10 +281,7 @@ pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize>
 
 /// Label of the first matching rule for a process (display only).
 pub fn anchor_label(p: &ProcessInfo, known: &[AnchorRule]) -> Option<String> {
-    known
-        .iter()
-        .find(|r| matches_rule(p, r))
-        .map(|r| r.label.clone())
+    known.iter().find(|r| matches_rule(p, r)).map(|r| r.label.clone())
 }
 
 /// Maximum depth of [`process_chain`].
@@ -334,11 +301,7 @@ mod linux {
         /// Determines the credentials of the peer of a connected Unix socket.
         pub fn from_socket<S: AsFd>(sock: &S) -> Result<PeerCred, PeerError> {
             let fd = sock.as_fd().as_raw_fd();
-            let mut cred = libc::ucred {
-                pid: 0,
-                uid: 0,
-                gid: 0,
-            };
+            let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
             let mut len = size_of::<libc::ucred>() as libc::socklen_t;
             // SAFETY: cred/len point to valid memory of the right size; fd is open.
             let rc = unsafe {
@@ -354,12 +317,7 @@ mod linux {
                 return Err(io::Error::last_os_error().into());
             }
             let pidfd = peer_pidfd(fd)?;
-            Ok(PeerCred {
-                pid: cred.pid as u32,
-                uid: cred.uid,
-                gid: cred.gid,
-                pidfd,
-            })
+            Ok(PeerCred { pid: cred.pid as u32, uid: cred.uid, gid: cred.gid, pidfd })
         }
 
         /// The peer runs with the same effective uid as this process.
@@ -371,11 +329,7 @@ mod linux {
         pub fn is_alive(&self) -> bool {
             let Some(fd) = &self.pidfd else { return true };
             let raw = fd.as_raw_fd();
-            let mut p = libc::pollfd {
-                fd: raw,
-                events: libc::POLLIN,
-                revents: 0,
-            };
+            let mut p = libc::pollfd { fd: raw, events: libc::POLLIN, revents: 0 };
             // SAFETY: p is a valid pollfd, count 1, timeout 0.
             let n = unsafe { libc::poll(&mut p, 1, 0) };
             if n > 0 && p.revents & libc::POLLIN != 0 {
@@ -405,13 +359,7 @@ mod linux {
         let mut len = size_of::<libc::c_int>() as libc::socklen_t;
         // SAFETY: pidfd/len valid; the kernel writes at most one int.
         let rc = unsafe {
-            libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                SO_PEERPIDFD,
-                (&raw mut pidfd).cast(),
-                &mut len,
-            )
+            libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, (&raw mut pidfd).cast(), &mut len)
         };
         if rc == 0 {
             // SAFETY: the kernel returned a new fd that we own.
@@ -482,12 +430,7 @@ impl PeerCred {
     /// Credentials of a child process of this one: the daemon's ssh, on whose behalf it takes
     /// the channels of a stdio link (ADR 0040 point 9).
     pub fn of_child(pid: u32) -> Result<PeerCred, PeerError> {
-        Ok(PeerCred {
-            pid,
-            uid: sesa_platform::user::current_uid(),
-            gid: 0,
-            pidfd: None,
-        })
+        Ok(PeerCred { pid, uid: sesa_platform::user::current_uid(), gid: 0, pidfd: None })
     }
 }
 
@@ -598,11 +541,7 @@ mod tests {
         let r = AnchorRule::defaults();
         let c = vec![
             p(3, "/usr/bin/sesa", &["sesa"]),
-            p(
-                2,
-                "/usr/bin/python3.12",
-                &["python3", "/x/aider-wrapper.py"],
-            ),
+            p(2, "/usr/bin/python3.12", &["python3", "/x/aider-wrapper.py"]),
         ];
         assert_eq!(find_anchor(&c, &r), Some(1));
         let c = vec![
@@ -628,23 +567,13 @@ mod tests {
             p(2, "/usr/bin/sshd-session", &["sshd-session: u@pts/0"]),
         ];
         assert_eq!(find_anchor(&c, &r), None); // sshd-session is not sshd
-        let c = vec![
-            p(3, "/bin/bash", &["bash"]),
-            p(2, "/usr/sbin/sshd", &["sshd: u@pts/0"]),
-        ];
+        let c = vec![p(3, "/bin/bash", &["bash"]), p(2, "/usr/sbin/sshd", &["sshd: u@pts/0"])];
+        assert_eq!(find_anchor(&c, &r), Some(0));
+        let c = vec![p(3, "/bin/bash", &["bash"]), p(2, "/usr/bin/tmux", &["tmux: server"])];
         assert_eq!(find_anchor(&c, &r), Some(0));
         let c = vec![
             p(3, "/bin/bash", &["bash"]),
-            p(2, "/usr/bin/tmux", &["tmux: server"]),
-        ];
-        assert_eq!(find_anchor(&c, &r), Some(0));
-        let c = vec![
-            p(3, "/bin/bash", &["bash"]),
-            p(
-                2,
-                "/usr/bin/gnome-terminal-server",
-                &["gnome-terminal-server"],
-            ),
+            p(2, "/usr/bin/gnome-terminal-server", &["gnome-terminal-server"]),
         ];
         assert_eq!(find_anchor(&c, &r), Some(0));
     }
@@ -656,11 +585,7 @@ mod tests {
         let c = vec![
             p(3, "/usr/bin/sesa", &["sesa", "mcp", "--agent", "auto"]),
             p(2, v, &[v, "--resume"]),
-            p(
-                1,
-                "/usr/bin/tmux",
-                &["tmux", "new-session", "-A", "-s", "work"],
-            ),
+            p(1, "/usr/bin/tmux", &["tmux", "new-session", "-A", "-s", "work"]),
         ];
         assert_eq!(find_anchor(&c, &r), Some(1));
         assert_eq!(anchor_label(&c[1], &r).as_deref(), Some("claude"));
@@ -684,11 +609,7 @@ mod tests {
                 r"C:\u\node_modules\@anthropic-ai\claude-code\cli.js",
             ],
         );
-        assert_eq!(
-            anchor_label(&node, &r).as_deref(),
-            Some("script-agent"),
-            "{node:?}"
-        );
+        assert_eq!(anchor_label(&node, &r).as_deref(), Some("script-agent"), "{node:?}");
         // A backslash in a Linux file name stays part of the name.
         let linux = p(2, "/tmp/a\\claude", &["x"]);
         assert_eq!(anchor_label(&linux, &r), None);
@@ -701,11 +622,7 @@ mod tests {
         let sys = |pid, exe: &str| p(pid, &format!(r"C:\Windows\{exe}"), &[exe]);
         let me = sys(9, "sesa.exe");
         // Windows Terminal: the process below it.
-        let c = [
-            me.clone(),
-            sys(8, "pwsh.exe"),
-            sys(7, "WindowsTerminal.exe"),
-        ];
+        let c = [me.clone(), sys(8, "pwsh.exe"), sys(7, "WindowsTerminal.exe")];
         assert_eq!(find_anchor(&c, &r), Some(1));
         // Classic console: conhost is not an ancestor; explorer started the shell.
         let c = [me.clone(), sys(8, "cmd.exe"), sys(7, "explorer.exe")];
@@ -717,12 +634,7 @@ mod tests {
         let c = [me.clone(), sys(8, "cmd.exe"), sys(7, "powershell.exe")];
         assert_eq!(find_anchor(&c, &r), Some(2));
         // An agent wins over everything.
-        let c = [
-            me,
-            sys(8, "cmd.exe"),
-            sys(7, "claude.exe"),
-            sys(6, "explorer.exe"),
-        ];
+        let c = [me, sys(8, "cmd.exe"), sys(7, "claude.exe"), sys(6, "explorer.exe")];
         assert_eq!(find_anchor(&c, &r), Some(2));
     }
 
@@ -741,11 +653,7 @@ mod tests {
         let c = vec![
             p(4, "/usr/bin/sesa", &["sesa"]),
             p(3, "/opt/mytool/run", &["run"]),
-            p(
-                2,
-                "/usr/bin/tmux",
-                &["tmux", "new-session", "-A", "-s", "x"],
-            ),
+            p(2, "/usr/bin/tmux", &["tmux", "new-session", "-A", "-s", "x"]),
         ];
         assert_eq!(find_anchor(&c, &r), Some(1));
     }

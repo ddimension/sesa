@@ -24,39 +24,27 @@ fn alice() -> AccountId {
 
 fn values(r: &Response) -> Vec<(String, String)> {
     match r {
-        Response::AccessGranted { values, .. } => values
-            .iter()
-            .map(|(t, v)| (t.clone(), v.expose().to_owned()))
-            .collect(),
+        Response::AccessGranted { values, .. } => {
+            values.iter().map(|(t, v)| (t.clone(), v.expose().to_owned())).collect()
+        }
         other => panic!("expected access_granted, got {other:?}"),
     }
 }
 
 async fn grants(ap: &mut Client) -> Vec<sesa_core::model::Grant> {
-    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else {
-        panic!()
-    };
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
     grants
 }
 
 async fn set_policy(ap: &mut Client, item: &str, confirm: ConfirmMode) -> Response {
-    ap.call(Request::SetItemPolicy {
-        item: item.into(),
-        confirm,
-    })
-    .await
+    ap.call(Request::SetItemPolicy { item: item.into(), confirm }).await
 }
 
 /// The pending request the agent's last call created.
 async fn pending_confirm(ap: &mut Client, id: RequestId) -> ConfirmUseInfo {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     let p = requests.iter().find(|p| p.id == id).expect("pending");
-    let PendingKind::Access {
-        why, confirm_use, ..
-    } = &p.kind
-    else {
+    let PendingKind::Access { why, confirm_use, .. } = &p.kind else {
         panic!("not an access request")
     };
     assert_eq!(*why, ApprovalReason::ConfirmUse);
@@ -71,9 +59,7 @@ async fn expect_pending(r: Response) -> RequestId {
 }
 
 async fn agent_id(ap: &mut Client) -> sesa_core::ids::AgentId {
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     agents[0].id
 }
 
@@ -83,29 +69,16 @@ async fn item_policy_confirm_allow_and_deny() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     // normal approval creates the grant and serves at once
-    let first = agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await;
+    let first = agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
     assert_eq!(values(&first).len(), 2);
     // covered: served without a question
     assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
 
     let r = set_policy(&mut ap, LOGIN, ConfirmMode::Always).await;
-    assert!(
-        matches!(
-            r,
-            Response::ItemPolicy {
-                confirm: ConfirmMode::Always,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::ItemPolicy { confirm: ConfirmMode::Always, .. }), "{r:?}");
     let b = h.factory.backend(&alice()).unwrap();
     let item = b.resolve(&LOGIN.parse().unwrap()).await.unwrap().id;
-    let raw = b
-        .custom_value(item, "sesa_policy")
-        .expect("stored in the item");
+    let raw = b.custom_value(item, "sesa_policy").expect("stored in the item");
     assert_eq!(raw, "format: sesa/1\nconfirm: always");
 
     // the grant still covers, but this use needs a confirmation
@@ -133,14 +106,9 @@ async fn item_policy_confirm_allow_and_deny() {
     // wait=true blocks until the confirmation (the way run / helpers use it)
     let mut ap2 = h.approver().await;
     let t = tokio::spawn(async move { agent.access(LOGIN, MAP, true).await });
-    let ev = ap2
-        .event_where(|e| matches!(e, Event::NewApprovalRequest { .. }))
-        .await;
-    let Event::NewApprovalRequest { pending } = ev else {
-        unreachable!()
-    };
-    ap2.decide(pending.id, true, GrantDuration::Once, None)
-        .await;
+    let ev = ap2.event_where(|e| matches!(e, Event::NewApprovalRequest { .. })).await;
+    let Event::NewApprovalRequest { pending } = ev else { unreachable!() };
+    ap2.decide(pending.id, true, GrantDuration::Once, None).await;
     assert_eq!(values(&t.await.unwrap()).len(), 2);
 
     // audit
@@ -156,49 +124,27 @@ async fn policy_set_in_the_vault_and_removed() {
     let b = h.factory.backend(&alice()).unwrap();
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, LOGIN, MAP, GrantDuration::For(3600)).await;
     let item = b.resolve(&LOGIN.parse().unwrap()).await.unwrap().id;
     // the user edits the item in Vaultwarden; unknown lines survive a later change
-    b.external_set_field(
-        item,
-        "sesa_policy",
-        Some("format: sesa/1\nconfirm: always\nnote: mine"),
-    );
+    b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always\nnote: mine"));
     expect_pending(agent.access(LOGIN, MAP, false).await).await;
     // an unreadable newer format version is ignored (and never rewritten)
     b.external_set_field(item, "sesa_policy", Some("format: sesa/9\nconfirm: always"));
     assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
     let r = set_policy(&mut ap, LOGIN, ConfirmMode::Off).await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::Conflict,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::Conflict, .. }), "{r:?}");
     assert_eq!(
         b.custom_value(item, "sesa_policy").as_deref(),
         Some("format: sesa/9\nconfirm: always")
     );
     // known format: `off` keeps unknown lines
-    b.external_set_field(
-        item,
-        "sesa_policy",
-        Some("format: sesa/1\nconfirm: always\nnote: mine"),
-    );
+    b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always\nnote: mine"));
     assert!(matches!(
         set_policy(&mut ap, LOGIN, ConfirmMode::Off).await,
         Response::ItemPolicy { .. }
     ));
-    assert_eq!(
-        b.custom_value(item, "sesa_policy").as_deref(),
-        Some("format: sesa/1\nnote: mine")
-    );
+    assert_eq!(b.custom_value(item, "sesa_policy").as_deref(), Some("format: sesa/1\nnote: mine"));
     assert_eq!(values(&agent.access(LOGIN, MAP, false).await).len(), 2);
     // nothing but the format line left: the field is removed
     b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
@@ -229,18 +175,13 @@ async fn once_grant_is_consumed_only_when_confirmed() {
             claims: Vec::new(),
         })
         .await;
-    let Response::GrantCreated { grant } = created else {
-        panic!("{created:?}")
-    };
+    let Response::GrantCreated { grant } = created else { panic!("{created:?}") };
     assert!(grant.confirm_each_use);
     let gid = grant.id;
 
     // deny: the once grant stays
     let id = expect_pending(agent.access(LOGIN, MAP, false).await).await;
-    assert_eq!(
-        pending_confirm(&mut ap, id).await.reason,
-        ConfirmReason::GrantFlag
-    );
+    assert_eq!(pending_confirm(&mut ap, id).await.reason, ConfirmReason::GrantFlag);
     ap.decide(id, false, GrantDuration::Once, None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id: id }).await,
@@ -260,16 +201,9 @@ async fn once_grant_is_consumed_only_when_confirmed() {
     let Response::AccessPending { request_id } = agent.access(LOGIN, MAP, false).await else {
         panic!()
     };
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     let kind = &requests.iter().find(|p| p.id == request_id).unwrap().kind;
-    let PendingKind::Access {
-        why, confirm_use, ..
-    } = kind
-    else {
-        panic!()
-    };
+    let PendingKind::Access { why, confirm_use, .. } = kind else { panic!() };
     assert_eq!(*why, ApprovalReason::NoGrant);
     assert!(confirm_use.is_none());
 }
@@ -305,10 +239,7 @@ async fn grant_flag_edit_and_dry_run() {
         .await;
     assert_eq!(r, Response::Ok);
     // the approval itself served this use
-    assert_eq!(
-        values(&agent.call(Request::WaitDecision { request_id }).await).len(),
-        2
-    );
+    assert_eq!(values(&agent.call(Request::WaitDecision { request_id }).await).len(), 2);
     let g = grants(&mut ap).await.remove(0);
     assert!(g.confirm_each_use);
 
@@ -322,10 +253,7 @@ async fn grant_flag_edit_and_dry_run() {
     let r = ap
         .call(Request::UpdateGrant {
             grant_id: g.id,
-            changes: GrantChanges {
-                confirm_each_use: Some(false),
-                ..Default::default()
-            },
+            changes: GrantChanges { confirm_each_use: Some(false), ..Default::default() },
         })
         .await;
     assert!(matches!(r, Response::GrantUpdated { .. }), "{r:?}");
@@ -342,44 +270,23 @@ async fn agents_cannot_see_or_set_the_policy_field() {
     b.external_set_field(item, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
     // not selectable, not readable
     let r = agent.access(LOGIN, "P=field:sesa_policy", false).await;
-    assert!(
-        matches!(r, Response::Error { .. } | Response::AccessDenied { .. }),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { .. } | Response::AccessDenied { .. }), "{r:?}");
     // approver-only request
     let r = set_policy(&mut agent, LOGIN, ConfirmMode::Off).await;
-    assert!(
-        matches!(
-            r,
-            Response::Error {
-                code: ErrorCode::Forbidden,
-                ..
-            }
-        ),
-        "{r:?}"
-    );
+    assert!(matches!(r, Response::Error { code: ErrorCode::Forbidden, .. }), "{r:?}");
     assert_eq!(
         b.custom_value(item, "sesa_policy").as_deref(),
         Some("format: sesa/1\nconfirm: always")
     );
     // never in the listed fields
-    let Response::Items { items } = ap
-        .call(Request::ListItems {
-            account: None,
-            scope_of: None,
-        })
-        .await
+    let Response::Items { items } =
+        ap.call(Request::ListItems { account: None, scope_of: None }).await
     else {
         panic!()
     };
     let li = items.iter().find(|i| i.item.id == item).unwrap();
     assert!(li.confirm_always);
-    assert!(
-        li.item
-            .fields
-            .iter()
-            .all(|f| !f.selector.to_string().contains("sesa_policy"))
-    );
+    assert!(li.item.fields.iter().all(|f| !f.selector.to_string().contains("sesa_policy")));
 }
 
 #[tokio::test]
@@ -402,11 +309,8 @@ async fn verify_honours_the_policy() {
         reason: "drift check".into(),
         wait: false,
     };
-    let Response::AccessPending { request_id } = agent.call(req()).await else {
-        panic!()
-    };
-    ap.decide(request_id, true, GrantDuration::For(3600), None)
-        .await;
+    let Response::AccessPending { request_id } = agent.call(req()).await else { panic!() };
+    ap.decide(request_id, true, GrantDuration::For(3600), None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id }).await,
         Response::Verified { .. }
@@ -414,10 +318,7 @@ async fn verify_honours_the_policy() {
     assert!(matches!(agent.call(req()).await, Response::Verified { .. }));
     b.external_set_field(id, "sesa_policy", Some("format: sesa/1\nconfirm: always"));
     let rid = expect_pending(agent.call(req()).await).await;
-    assert_eq!(
-        pending_confirm(&mut ap, rid).await.reason,
-        ConfirmReason::ItemPolicy
-    );
+    assert_eq!(pending_confirm(&mut ap, rid).await.reason, ConfirmReason::ItemPolicy);
     ap.decide(rid, true, GrantDuration::Once, None).await;
     assert!(matches!(
         agent.call(Request::WaitDecision { request_id: rid }).await,

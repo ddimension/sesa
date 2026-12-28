@@ -81,11 +81,7 @@ impl ConnGuard {
                 e.reported_desktop = reported_desktop;
             }
         }
-        Self {
-            inner: inner.clone(),
-            agent,
-            relay,
-        }
+        Self { inner: inner.clone(), agent, relay }
     }
 }
 

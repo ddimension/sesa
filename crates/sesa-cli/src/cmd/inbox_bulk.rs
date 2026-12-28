@@ -151,11 +151,7 @@ pub struct Row {
 }
 
 fn merged_hints(e: &InboxEntry) -> sesa_core::secret::PlacementHints {
-    let mut h = e
-        .proposal
-        .as_ref()
-        .map(|p| p.hints.clone())
-        .unwrap_or_default();
+    let mut h = e.proposal.as_ref().map(|p| p.hints.clone()).unwrap_or_default();
     let o = &e.hints;
     if o.account.is_some() {
         h.account = o.account.clone();
@@ -207,17 +203,14 @@ pub fn resolve_placement(
     }
     if p.org.is_some() && p.collections.is_empty() && p.new_collections.is_empty() {
         return Err(
-            "organization without collection (give --collection or --new-collection)".into(),
+            "organization without collection (give --collection or --new-collection)".into()
         );
     }
     Ok(p)
 }
 
 fn target_text(p: &Placement) -> String {
-    let acc = p
-        .account
-        .as_ref()
-        .map_or("(inbox account)".to_owned(), ToString::to_string);
+    let acc = p.account.as_ref().map_or("(inbox account)".to_owned(), ToString::to_string);
     let vault = match &p.org {
         Some(o) => {
             let mut cols: Vec<String> = p.collections.clone();
@@ -227,10 +220,7 @@ fn target_text(p: &Placement) -> String {
         None => "personal".to_owned(),
     };
     let folder = p.folder.as_deref().map_or(String::new(), |f| {
-        format!(
-            " / folder {f}{}",
-            if p.create_folder { " (create)" } else { "" }
-        )
+        format!(" / folder {f}{}", if p.create_folder { " (create)" } else { "" })
     });
     format!("{acc} / {vault}{folder}")
 }
@@ -261,44 +251,24 @@ pub fn build_rows(
             };
             match e.kind {
                 InboxKind::New => {
-                    let name = e
-                        .proposal
-                        .as_ref()
-                        .map_or(e.secret.item_name.clone(), |p| p.name.clone());
-                    let change = format!(
-                        "new item, secret in `{}`",
-                        selector_label(&e.secret.selector)
-                    );
+                    let name =
+                        e.proposal.as_ref().map_or(e.secret.item_name.clone(), |p| p.name.clone());
+                    let change =
+                        format!("new item, secret in `{}`", selector_label(&e.secret.selector));
                     match resolve_placement(e, common, use_hints) {
-                        Ok(p) => Row {
-                            name,
-                            target: target_text(&p),
-                            change,
-                            placement: p,
-                            ..base
-                        },
-                        Err(msg) => Row {
-                            name,
-                            change,
-                            error: Some(msg),
-                            ..base
-                        },
+                        Ok(p) => {
+                            Row { name, target: target_text(&p), change, placement: p, ..base }
+                        }
+                        Err(msg) => Row { name, change, error: Some(msg), ..base },
                     }
                 }
                 InboxKind::Existing => {
                     let field =
                         selector_label(e.target_field.as_deref().unwrap_or(&e.secret.selector));
-                    let id = e
-                        .target_item
-                        .as_deref()
-                        .map(|t| t.rsplit('/').next().unwrap_or(t));
+                    let id = e.target_item.as_deref().map(|t| t.rsplit('/').next().unwrap_or(t));
                     let li = id.and_then(|id| items.iter().find(|i| i.item.id.to_string() == id));
                     let name = li.map_or_else(
-                        || {
-                            e.target
-                                .clone()
-                                .unwrap_or_else(|| e.secret.item_name.clone())
-                        },
+                        || e.target.clone().unwrap_or_else(|| e.secret.item_name.clone()),
                         |i| i.item.name.clone(),
                     );
                     let (change, overwrite) = match li {
@@ -312,20 +282,11 @@ pub fn build_rows(
                             (format!("replaces `{field}`"), true)
                         }
                         Some(_) => (format!("adds field `{field}`"), false),
-                        None => (
-                            format!("writes field `{field}` (target not readable)"),
-                            false,
-                        ),
+                        None => (format!("writes field `{field}` (target not readable)"), false),
                     };
                     let target =
                         li.map_or_else(|| "(unknown)".to_owned(), |li| li.account.to_string());
-                    Row {
-                        name,
-                        target,
-                        change,
-                        overwrite,
-                        ..base
-                    }
+                    Row { name, target, change, overwrite, ..base }
                 }
             }
         })
@@ -372,9 +333,7 @@ pub fn render_review(rows: &[Row]) -> String {
             origin_label(r.origin),
             r.name.clone(),
             r.change.clone(),
-            r.error
-                .as_ref()
-                .map_or(r.target.clone(), |e| format!("ERROR: {e}")),
+            r.error.as_ref().map_or(r.target.clone(), |e| format!("ERROR: {e}")),
         ]);
     }
     table(&t)
@@ -436,22 +395,14 @@ async fn select<'a>(
         c.list_agents()
             .await?
             .into_iter()
-            .filter_map(|a| {
-                a.project
-                    .map(|p| (a.id.to_string(), p.display().to_string()))
-            })
+            .filter_map(|a| a.project.map(|p| (a.id.to_string(), p.display().to_string())))
             .collect()
     } else {
         HashMap::new()
     };
-    let project_of = |e: &InboxEntry| {
-        e.agent_id
-            .and_then(|i| projects.get(&i.to_string()).cloned())
-    };
-    Ok(entries
-        .iter()
-        .filter(|e| f.matches(e, &project_of))
-        .collect())
+    let project_of =
+        |e: &InboxEntry| e.agent_id.and_then(|i| projects.get(&i.to_string()).cloned());
+    Ok(entries.iter().filter(|e| f.matches(e, &project_of)).collect())
 }
 
 fn ask(prompt: &str) -> Res<bool> {
@@ -491,14 +442,8 @@ pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> R
                 } else {
                     format!(
                         "keep{}{}",
-                        x.expires_in
-                            .map(|d| format!(", expires {d}"))
-                            .unwrap_or_default(),
-                        if x.confirm_each_use {
-                            ", confirm each use"
-                        } else {
-                            ""
-                        }
+                        x.expires_in.map(|d| format!(", expires {d}")).unwrap_or_default(),
+                        if x.confirm_each_use { ", confirm each use" } else { "" }
                     )
                 }
             ));
@@ -546,11 +491,7 @@ pub async fn place(ctx: &Ctx, a: InboxPlaceArgs, common: Option<Placement>) -> R
                 Err(e) => eprintln!("{} FAILED: {e}", r.id),
             }
         }
-        out.push(Outcome {
-            id: r.id,
-            name: r.name.clone(),
-            result: res,
-        });
+        out.push(Outcome { id: r.id, name: r.name.clone(), result: res });
     }
     finish(ctx, &out)
 }
@@ -600,11 +541,7 @@ pub async fn discard(ctx: &Ctx, all: bool, filter: Option<&str>, yes: bool) -> R
                 Err(x) => eprintln!("{} FAILED: {x}", e.secret.secret_id),
             }
         }
-        out.push(Outcome {
-            id: e.secret.secret_id,
-            name,
-            result: res,
-        });
+        out.push(Outcome { id: e.secret.secret_id, name, result: res });
     }
     finish(ctx, &out)
 }
@@ -716,15 +653,9 @@ mod tests {
 
     #[test]
     fn confirmation_rules() {
-        assert_eq!(
-            confirmation(true, false, false).unwrap(),
-            Confirmation::Skip
-        );
+        assert_eq!(confirmation(true, false, false).unwrap(), Confirmation::Skip);
         assert_eq!(confirmation(false, false, true).unwrap(), Confirmation::Ask);
-        assert_eq!(
-            confirmation(false, true, false).unwrap(),
-            Confirmation::Skip
-        );
+        assert_eq!(confirmation(false, true, false).unwrap(), Confirmation::Skip);
         let e = confirmation(false, false, false).unwrap_err();
         assert!(e.hint.unwrap().contains("--yes"));
     }
@@ -757,17 +688,11 @@ mod tests {
         // hints fill nothing when the entry has none: common applies
         let plain = entry("x", "Claude", SecretOrigin::Generated);
         assert_eq!(
-            resolve_placement(&plain, Some(&common), true)
-                .unwrap()
-                .org
-                .as_deref(),
+            resolve_placement(&plain, Some(&common), true).unwrap().org.as_deref(),
             Some("Dev")
         );
         // org without collection
-        let bad = Placement {
-            org: Some("Dev".into()),
-            ..Default::default()
-        };
+        let bad = Placement { org: Some("Dev".into()), ..Default::default() };
         assert!(resolve_placement(&plain, Some(&bad), true).is_err());
     }
 
@@ -789,23 +714,11 @@ mod tests {
 
     #[test]
     fn exit_code_on_partial_failure() {
-        let ok = Outcome {
-            id: SecretId::new(),
-            name: "a".into(),
-            result: Ok("x".into()),
-        };
-        let bad = Outcome {
-            id: SecretId::new(),
-            name: "b".into(),
-            result: Err("locked".into()),
-        };
+        let ok = Outcome { id: SecretId::new(), name: "a".into(), result: Ok("x".into()) };
+        let bad = Outcome { id: SecretId::new(), name: "b".into(), result: Err("locked".into()) };
         let (t, code) = summarize(&[ok]);
         assert_eq!((t.as_str(), code), ("1 done, 0 failed\n", EXIT_OK));
-        let ok = Outcome {
-            id: SecretId::new(),
-            name: "a".into(),
-            result: Ok("x".into()),
-        };
+        let ok = Outcome { id: SecretId::new(), name: "a".into(), result: Ok("x".into()) };
         let (t, code) = summarize(&[ok, bad]);
         assert_eq!(code, EXIT_ERROR);
         assert!(t.starts_with("1 done, 1 failed") && t.contains("FAILED") && t.contains("locked"));

@@ -78,10 +78,7 @@ pub fn pipe_secret() -> io::Result<String> {
     if let Some(s) = SECRET.get() {
         return Ok(s.clone());
     }
-    let dir = crate::windows::profile_directory()?
-        .join("AppData")
-        .join("Local")
-        .join("sesa");
+    let dir = crate::windows::profile_directory()?.join("AppData").join("Local").join("sesa");
     let secret = secret_in(&dir)?;
     Ok(SECRET.get_or_init(|| secret).clone())
 }
@@ -123,9 +120,7 @@ pub fn short_hash(s: &str) -> String {
 }
 
 fn fnv1a(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, c| {
-        (h ^ u64::from(*c)).wrapping_mul(0x0100_0000_01b3)
-    })
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ u64::from(*c)).wrapping_mul(0x0100_0000_01b3))
 }
 
 /// Stable id of this machine: `/etc/machine-id` on Unix, `MachineGuid` on Windows.

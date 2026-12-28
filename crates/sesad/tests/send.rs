@@ -78,35 +78,23 @@ async fn pending(agent: &mut Client, r: Request) -> RequestId {
 }
 
 async fn pending_send(ap: &mut Client, id: RequestId) -> PendingKind {
-    let Response::Pending { requests } = ap.call(Request::ListPending).await else {
-        panic!()
-    };
+    let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
     requests.into_iter().find(|p| p.id == id).unwrap().kind
 }
 
 async fn decide(ap: &mut Client, id: RequestId, d: SendDecision) -> Response {
-    ap.call(Request::DecideSend {
-        request_id: id,
-        decision: d,
-    })
-    .await
+    ap.call(Request::DecideSend { request_id: id, decision: d }).await
 }
 
 fn created(r: Response) -> (SendInfo, SecretValue, Option<SecretValue>) {
     match r {
-        Response::SendCreated {
-            send,
-            url,
-            password,
-        } => (send, url, password),
+        Response::SendCreated { send, url, password } => (send, url, password),
         other => panic!("expected send_created: {other:?}"),
     }
 }
 
 async fn audit_json(ap: &mut Client) -> String {
-    let Response::Audit { events } = ap.call(Request::AuditTail { n: 500 }).await else {
-        panic!()
-    };
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 500 }).await else { panic!() };
     serde_json::to_string(&events).unwrap()
 }
 
@@ -121,9 +109,7 @@ async fn disabled_by_default_names_the_switch() {
         }
         other => panic!("{other:?}"),
     }
-    let Response::Audit { events } = ap.call(Request::AuditTail { n: 50 }).await else {
-        panic!()
-    };
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 50 }).await else { panic!() };
     assert!(events.iter().any(|e| e.kind == AuditKind::AccessDenied));
 }
 
@@ -132,9 +118,7 @@ async fn needs_approval_even_with_a_covering_grant_and_creates_no_grant() {
     let h = harness(&cfg("allowed = true")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    agent
-        .access_approved(&mut ap, ITEM, "PW=password", GrantDuration::For(3600))
-        .await;
+    agent.access_approved(&mut ap, ITEM, "PW=password", GrantDuration::For(3600)).await;
     let grants = |r: Response| match r {
         Response::AllGrants { grants } => grants,
         o => panic!("{o:?}"),
@@ -151,10 +135,7 @@ async fn needs_approval_even_with_a_covering_grant_and_creates_no_grant() {
 
 #[tokio::test]
 async fn limits_are_clamped_and_defaults_apply() {
-    let h = harness(&cfg(
-        "allowed = true\nmax_expiry = \"2d\"\nmax_access_count = 3",
-    ))
-    .await;
+    let h = harness(&cfg("allowed = true\nmax_expiry = \"2d\"\nmax_access_count = 3")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     // request 100 accesses / 30 days -> 3 / 2 days
@@ -197,19 +178,9 @@ async fn limits_are_clamped_and_defaults_apply() {
     // lowering works; zero is an error
     let id2 = pending(&mut agent, share(&["password"], None)).await;
     assert!(matches!(
-        decide(
-            &mut ap,
-            id2,
-            SendDecision {
-                max_access_count: Some(0),
-                ..Default::default()
-            }
-        )
-        .await,
-        Response::Error {
-            code: ErrorCode::BadRequest,
-            ..
-        }
+        decide(&mut ap, id2, SendDecision { max_access_count: Some(0), ..Default::default() })
+            .await,
+        Response::Error { code: ErrorCode::BadRequest, .. }
     ));
     let (info, _, _) = created(
         decide(
@@ -230,13 +201,7 @@ async fn limits_are_clamped_and_defaults_apply() {
         with(share(&["password"], None), |m, _, _, _| *m = Some(0)),
         with(share(&["password"], None), |_, e, _, _| *e = Some(0)),
     ] {
-        assert!(matches!(
-            agent.call(r).await,
-            Response::Error {
-                code: ErrorCode::BadRequest,
-                ..
-            }
-        ));
+        assert!(matches!(agent.call(r).await, Response::Error { code: ErrorCode::BadRequest, .. }));
     }
     // defaults: 1 access, 24 h, deletion = expiry + 1 day, email hidden
     let id3 = pending(&mut agent, share(&["password"], None)).await;
@@ -256,9 +221,7 @@ async fn password_goes_only_to_the_approver() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let r = with(share(&["password"], None), |_, _, p, _| *p = true);
-    let Response::AccessPending { request_id } = agent.call(r).await else {
-        panic!()
-    };
+    let Response::AccessPending { request_id } = agent.call(r).await else { panic!() };
     let pend_json = serde_json::to_string(&pending_send(&mut ap, request_id).await).unwrap();
     let (info, url, password) = created(decide(&mut ap, request_id, SendDecision::default()).await);
     let password = password.expect("password").expose().to_owned();
@@ -273,13 +236,7 @@ async fn password_goes_only_to_the_approver() {
     let shared = agent.call(Request::WaitDecision { request_id }).await;
     let shared_json = serde_json::to_string(&shared).unwrap();
     assert!(!shared_json.contains(&password));
-    let Response::SendShared {
-        url: agent_url,
-        password_protected,
-        deliver,
-        ..
-    } = shared
-    else {
+    let Response::SendShared { url: agent_url, password_protected, deliver, .. } = shared else {
         panic!("{shared:?}")
     };
     assert!(password_protected);
@@ -297,16 +254,10 @@ async fn url_goes_to_the_agent_only_when_policy_and_approver_allow() {
     let h = harness(&cfg("allowed = true")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let r = with(share(&["password"], None), |_, _, _, d| {
-        *d = Some(SendDeliver::Agent)
-    });
+    let r = with(share(&["password"], None), |_, _, _, d| *d = Some(SendDeliver::Agent));
     let id = pending(&mut agent, r).await;
     match pending_send(&mut ap, id).await {
-        PendingKind::Send {
-            deliver,
-            url_to_agent,
-            ..
-        } => {
+        PendingKind::Send { deliver, url_to_agent, .. } => {
             assert_eq!(deliver, SendDeliver::Approver);
             assert!(!url_to_agent);
         }
@@ -344,9 +295,7 @@ async fn url_goes_to_the_agent_only_when_policy_and_approver_allow() {
     let id = pending(&mut agent, share(&["password"], None)).await;
     let (_, url, _) = created(decide(&mut ap, id, SendDecision::default()).await);
     match agent.call(Request::WaitDecision { request_id: id }).await {
-        Response::SendShared {
-            url: u, deliver, ..
-        } => {
+        Response::SendShared { url: u, deliver, .. } => {
             assert_eq!(deliver, SendDeliver::Agent);
             assert_eq!(u.unwrap().expose(), url.expose());
         }
@@ -357,10 +306,7 @@ async fn url_goes_to_the_agent_only_when_policy_and_approver_allow() {
         decide(
             &mut ap,
             id,
-            SendDecision {
-                deliver: Some(SendDeliver::Approver),
-                ..Default::default()
-            },
+            SendDecision { deliver: Some(SendDeliver::Approver), ..Default::default() },
         )
         .await,
     );
@@ -381,13 +327,8 @@ async fn audit_has_the_url_without_key_and_no_values() {
     let id = pending(&mut agent, share(&["password", "field:token"], None)).await;
     let (info, url, _) = created(decide(&mut ap, id, SendDecision::default()).await);
     assert!(url.expose().contains(KEY_FRAGMENT));
-    let Response::Audit { events } = ap.call(Request::AuditTail { n: 100 }).await else {
-        panic!()
-    };
-    let ev = events
-        .iter()
-        .find(|e| e.kind == AuditKind::SendCreated)
-        .expect("send_created");
+    let Response::Audit { events } = ap.call(Request::AuditTail { n: 100 }).await else { panic!() };
+    let ev = events.iter().find(|e| e.kind == AuditKind::SendCreated).expect("send_created");
     let d = ev.detail.clone().unwrap();
     assert!(d.contains(&format!("send={}", info.id)), "{d}");
     assert!(d.contains("https://mock.invalid/"), "{d}");
@@ -429,9 +370,7 @@ async fn attachment_send_and_limits() {
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let id = pending(&mut agent, share(&[], Some("dummy.pem"))).await;
     match pending_send(&mut ap, id).await {
-        PendingKind::Send {
-            attachment, fields, ..
-        } => {
+        PendingKind::Send { attachment, fields, .. } => {
             assert!(fields.is_empty());
             assert_eq!(attachment.unwrap().name, "dummy.pem");
         }
@@ -484,10 +423,7 @@ async fn invalid_requests_are_refused() {
     }
     for f in ["ssh.sign", "field:agent_grants"] {
         let resp = agent.call(share(&[f], None)).await;
-        assert!(
-            matches!(resp, Response::AccessDenied { .. }),
-            "{f}: {resp:?}"
-        );
+        assert!(matches!(resp, Response::AccessDenied { .. }), "{f}: {resp:?}");
     }
     // unknown field, missing reason
     assert!(matches!(
@@ -516,9 +452,7 @@ async fn outside_scope_is_a_warning() {
     let h = harness(&cfg("allowed = true")).await;
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
-    let Response::Agents { agents } = ap.call(Request::ListAgents).await else {
-        panic!()
-    };
+    let Response::Agents { agents } = ap.call(Request::ListAgents).await else { panic!() };
     let r = ap
         .call(Request::SetAgentScope {
             agent_id: agents[0].id,
@@ -532,10 +466,7 @@ async fn outside_scope_is_a_warning() {
     let id = pending(&mut agent, share(&["password"], None)).await;
     assert!(matches!(
         pending_send(&mut ap, id).await,
-        PendingKind::Send {
-            outside_scope: true,
-            ..
-        }
+        PendingKind::Send { outside_scope: true, .. }
     ));
 }
 
@@ -563,38 +494,20 @@ async fn list_refresh_and_revoke() {
     assert_eq!(s.access_count, Some(1));
     assert_eq!(s.state, SendState::Exhausted);
     // revoke
-    assert_eq!(
-        ap.call(Request::RevokeSend {
-            id: info2.id.clone()
-        })
-        .await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::RevokeSend { id: info2.id.clone() }).await, Response::Ok);
     assert!(backend.sends().iter().all(|s| s.id != info2.id));
-    assert_eq!(
-        ap.call(Request::RevokeSend {
-            id: info2.id.clone()
-        })
-        .await,
-        Response::Ok
-    );
+    assert_eq!(ap.call(Request::RevokeSend { id: info2.id.clone() }).await, Response::Ok);
     let sends = list(ap.call(Request::ListSends).await);
     let s = sends.iter().find(|s| s.id == info2.id).unwrap();
     assert_eq!(s.state, SendState::Revoked);
     assert!(matches!(
         ap.call(Request::RevokeSend { id: "nope".into() }).await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
     // gone on the server
     backend.delete_send(&info.id).await.unwrap();
     let sends = list(ap.call(Request::ListSends).await);
-    assert_eq!(
-        sends.iter().find(|s| s.id == info.id).unwrap().state,
-        SendState::Gone
-    );
+    assert_eq!(sends.iter().find(|s| s.id == info.id).unwrap().state, SendState::Gone);
     let all = audit_json(&mut ap).await;
     assert!(all.contains("send_revoked"));
     // the clock moves past the expiry
@@ -602,10 +515,7 @@ async fn list_refresh_and_revoke() {
     let (info3, _, _) = created(decide(&mut ap, id3, SendDecision::default()).await);
     h.clock.advance_secs(2 * 86400);
     let sends = list(ap.call(Request::ListSends).await);
-    assert_eq!(
-        sends.iter().find(|s| s.id == info3.id).unwrap().state,
-        SendState::Expired
-    );
+    assert_eq!(sends.iter().find(|s| s.id == info3.id).unwrap().state, SendState::Expired);
 }
 
 #[tokio::test]
@@ -614,16 +524,13 @@ async fn decide_approve_is_refused_and_deny_creates_nothing() {
     let mut ap = h.approver().await;
     let (mut agent, _) = h.pair(&mut ap, "Claude").await;
     let id = pending(&mut agent, share(&["password"], None)).await;
-    let r = ap
-        .decide_raw(id, true, GrantDuration::For(3600), None, None, None)
-        .await;
+    let r = ap.decide_raw(id, true, GrantDuration::For(3600), None, None, None).await;
     assert!(
         matches!(&r, Response::Error { code: ErrorCode::BadRequest, message } if message.contains("decide_send")),
         "{r:?}"
     );
     assert_eq!(
-        ap.decide_raw(id, false, GrantDuration::For(3600), None, None, None)
-            .await,
+        ap.decide_raw(id, false, GrantDuration::For(3600), None, None, None).await,
         Response::Ok
     );
     match agent.call(Request::WaitDecision { request_id: id }).await {
@@ -634,10 +541,7 @@ async fn decide_approve_is_refused_and_deny_creates_nothing() {
     // a decided request cannot be decided again
     assert!(matches!(
         decide(&mut ap, id, SendDecision::default()).await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
 }
 
@@ -650,18 +554,12 @@ async fn only_the_requesting_agent_may_wait() {
     let id = pending(&mut a1, share(&["password"], None)).await;
     assert!(matches!(
         a2.call(Request::WaitDecision { request_id: id }).await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
     created(decide(&mut ap, id, SendDecision::default()).await);
     assert!(matches!(
         a2.call(Request::WaitDecision { request_id: id }).await,
-        Response::Error {
-            code: ErrorCode::NotFound,
-            ..
-        }
+        Response::Error { code: ErrorCode::NotFound, .. }
     ));
     assert!(matches!(
         a1.call(Request::WaitDecision { request_id: id }).await,
@@ -670,10 +568,7 @@ async fn only_the_requesting_agent_may_wait() {
     // agents cannot use the approver requests
     assert!(matches!(
         a1.call(Request::ListSends).await,
-        Response::Error {
-            code: ErrorCode::Forbidden,
-            ..
-        }
+        Response::Error { code: ErrorCode::Forbidden, .. }
     ));
 }
 
@@ -695,9 +590,7 @@ async fn wait_holds_until_decided() {
             matches!(e, Event::NewApprovalRequest { pending } if matches!(pending.kind, PendingKind::Send { .. }))
         })
         .await;
-    let Event::NewApprovalRequest { pending } = ev else {
-        panic!()
-    };
+    let Event::NewApprovalRequest { pending } = ev else { panic!() };
     created(decide(&mut ap, pending.id, SendDecision::default()).await);
     assert!(matches!(agent.recv(rid).await, Response::SendShared { .. }));
 }

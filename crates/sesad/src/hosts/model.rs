@@ -50,10 +50,8 @@ impl HostKey {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '@' | '.' | '_'));
         let blob = B64.decode(b64).ok()?;
-        (ok_type && !blob.is_empty() && blob.len() <= 16 * 1024).then(|| Self {
-            key_type: key_type.to_owned(),
-            b64: b64.to_owned(),
-        })
+        (ok_type && !blob.is_empty() && blob.len() <= 16 * 1024)
+            .then(|| Self { key_type: key_type.to_owned(), b64: b64.to_owned() })
     }
 
     pub fn blob(&self) -> Vec<u8> {
@@ -66,10 +64,7 @@ impl HostKey {
     }
 
     pub fn info(&self) -> HostKeyInfo {
-        HostKeyInfo {
-            key_type: self.key_type.clone(),
-            fingerprint: self.fingerprint(),
-        }
+        HostKeyInfo { key_type: self.key_type.clone(), fingerprint: self.fingerprint() }
     }
 }
 
@@ -119,24 +114,15 @@ pub struct HostRecord {
 }
 
 fn text(name: &str, value: impl Into<String>) -> CustomFieldSpec {
-    CustomFieldSpec {
-        name: name.to_owned(),
-        value: value.into(),
-        kind: CustomFieldKind::Text,
-    }
+    CustomFieldSpec { name: name.to_owned(), value: value.into(), kind: CustomFieldKind::Text }
 }
 
 fn one_line(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
-        .trim()
-        .to_owned()
+    s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().trim().to_owned()
 }
 
 fn time(t: &Option<DateTime<Utc>>) -> String {
-    t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
-        .unwrap_or_default()
+    t.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).unwrap_or_default()
 }
 
 fn seen_fields(prefix: &str, s: &Option<HostSeen>, out: &mut Vec<CustomFieldSpec>) {
@@ -159,10 +145,7 @@ impl HostRecord {
             text("host", one_line(&self.name)),
             text("hostname", one_line(&self.hostname)),
             text("port", self.port.to_string()),
-            text(
-                "user",
-                self.user.as_deref().map(one_line).unwrap_or_default(),
-            ),
+            text("user", self.user.as_deref().map(one_line).unwrap_or_default()),
             text("via", self.via.as_deref().map(one_line).unwrap_or_default()),
             text(
                 "host_keys",
@@ -180,49 +163,20 @@ impl HostRecord {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            text(
-                "key_item",
-                self.key
-                    .item_name
-                    .as_deref()
-                    .map(one_line)
-                    .unwrap_or_default(),
-            ),
-            text(
-                "key_ref",
-                self.key
-                    .item_ref
-                    .as_deref()
-                    .map(one_line)
-                    .unwrap_or_default(),
-            ),
+            text("key_item", self.key.item_name.as_deref().map(one_line).unwrap_or_default()),
+            text("key_ref", self.key.item_ref.as_deref().map(one_line).unwrap_or_default()),
             text(
                 "key_fingerprint",
-                self.key
-                    .fingerprint
-                    .as_deref()
-                    .map(one_line)
-                    .unwrap_or_default(),
+                self.key.fingerprint.as_deref().map(one_line).unwrap_or_default(),
             ),
-            text(
-                "local_agent",
-                if self.key.local_agent { "true" } else { "" },
-            ),
+            text("local_agent", if self.key.local_agent { "true" } else { "" }),
             text(
                 "password_item",
-                self.password
-                    .item_name
-                    .as_deref()
-                    .map(one_line)
-                    .unwrap_or_default(),
+                self.password.item_name.as_deref().map(one_line).unwrap_or_default(),
             ),
             text(
                 "password_ref",
-                self.password
-                    .item_ref
-                    .as_deref()
-                    .map(one_line)
-                    .unwrap_or_default(),
+                self.password.item_ref.as_deref().map(one_line).unwrap_or_default(),
             ),
         ];
         seen_fields("first_seen", &self.first_seen, &mut f);
@@ -236,13 +190,7 @@ impl HostRecord {
         f.push(text("facts_os_pretty_name", opt(&facts.os_pretty_name)));
         f.push(text("facts_hostname", opt(&facts.hostname)));
         f.push(text("facts_at", time(&facts.collected_at)));
-        f.push(text(
-            "facts_shell",
-            facts
-                .shell
-                .map(|s| s.as_str().to_owned())
-                .unwrap_or_default(),
-        ));
+        f.push(text("facts_shell", facts.shell.map(|s| s.as_str().to_owned()).unwrap_or_default()));
         f.push(text("facts_error", opt(&self.facts_error)));
         f
     }
@@ -275,9 +223,7 @@ impl HostRecord {
             return None;
         }
         let seen = |p: &str| -> Option<HostSeen> {
-            let at = DateTime::parse_from_rfc3339(&get(p)?)
-                .ok()?
-                .with_timezone(&Utc);
+            let at = DateTime::parse_from_rfc3339(&get(p)?).ok()?.with_timezone(&Utc);
             Some(HostSeen {
                 at,
                 agent: get(&format!("{p}_by")).unwrap_or_default(),
@@ -309,10 +255,7 @@ impl HostRecord {
                 fingerprint: get("key_fingerprint"),
                 local_agent: get("local_agent").as_deref() == Some("true"),
             },
-            password: PwLink {
-                item_name: get("password_item"),
-                item_ref: get("password_ref"),
-            },
+            password: PwLink { item_name: get("password_item"), item_ref: get("password_ref") },
             first_seen: seen("first_seen"),
             last_seen: seen("last_seen"),
             forward_agent_used: get("forward_agent_used")
@@ -366,16 +309,10 @@ impl HostRecord {
         hay.extend(self.keys.iter().map(HostKey::fingerprint));
         if let Some(f) = &self.facts {
             hay.extend(
-                [
-                    &f.uname,
-                    &f.os_id,
-                    &f.os_version_id,
-                    &f.os_pretty_name,
-                    &f.hostname,
-                ]
-                .into_iter()
-                .flatten()
-                .cloned(),
+                [&f.uname, &f.os_id, &f.os_version_id, &f.os_pretty_name, &f.hostname]
+                    .into_iter()
+                    .flatten()
+                    .cloned(),
             );
         }
         hay.iter().any(|h| h.to_lowercase().contains(&q))
@@ -387,10 +324,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn key(n: u8) -> HostKey {
-        HostKey {
-            key_type: "ssh-ed25519".into(),
-            b64: B64.encode([n; 32]),
-        }
+        HostKey { key_type: "ssh-ed25519".into(), b64: B64.encode([n; 32]) }
     }
 
     pub(crate) fn record() -> HostRecord {
@@ -399,13 +333,7 @@ pub(crate) mod tests {
             hostname: "web1.example.org".into(),
             port: 2222,
             user: Some("root".into()),
-            keys: vec![
-                key(1),
-                HostKey {
-                    key_type: "ssh-rsa".into(),
-                    b64: B64.encode([2u8; 64]),
-                },
-            ],
+            keys: vec![key(1), HostKey { key_type: "ssh-rsa".into(), b64: B64.encode([2u8; 64]) }],
             via: None,
             key: KeyLink {
                 item_name: Some("deploy key".into()),
@@ -444,9 +372,7 @@ pub(crate) mod tests {
     }
 
     fn as_selectors(f: Vec<CustomFieldSpec>) -> Vec<(FieldSelector, String)> {
-        f.into_iter()
-            .map(|c| (FieldSelector::Custom(c.name), c.value))
-            .collect()
+        f.into_iter().map(|c| (FieldSelector::Custom(c.name), c.value)).collect()
     }
 
     #[test]
@@ -458,19 +384,13 @@ pub(crate) mod tests {
         assert_eq!(back, r);
         // local agent, no facts, a facts error
         let mut r2 = r;
-        r2.key = KeyLink {
-            local_agent: true,
-            ..Default::default()
-        };
+        r2.key = KeyLink { local_agent: true, ..Default::default() };
         r2.facts = None;
         r2.facts_error = Some("timeout".into());
         r2.user = None;
-        let back = HostRecord::from_fields(
-            r2.account.clone(),
-            r2.item_id,
-            &as_selectors(r2.to_fields()),
-        )
-        .unwrap();
+        let back =
+            HostRecord::from_fields(r2.account.clone(), r2.item_id, &as_selectors(r2.to_fields()))
+                .unwrap();
         assert_eq!(back, r2);
     }
 

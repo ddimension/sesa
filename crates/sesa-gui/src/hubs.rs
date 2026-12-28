@@ -21,8 +21,7 @@ type Ctx<'a> = State<'a, Arc<Core>>;
 pub fn valid_hub_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 32
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `[user@]host` without anything an option could start with.
@@ -43,15 +42,8 @@ pub struct Targets {
 
 #[tauri::command]
 pub async fn hub_targets(core: Ctx<'_>) -> Res<Targets> {
-    let (public_key, targets) = core
-        .client()?
-        .hub_targets()
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(Targets {
-        public_key,
-        targets,
-    })
+    let (public_key, targets) = core.client()?.hub_targets().await.map_err(|e| e.to_string())?;
+    Ok(Targets { public_key, targets })
 }
 
 /// Approvals waiting on the attached hubs, by hub name.
@@ -79,12 +71,7 @@ fn attach_args(name: &str, ssh: &str, approver: Option<&str>, extra: &[&str]) ->
     if !valid_destination(ssh) {
         return Err("invalid ssh destination".to_owned());
     }
-    let mut v = vec![
-        "attach".to_owned(),
-        name.to_owned(),
-        "--ssh".to_owned(),
-        ssh.to_owned(),
-    ];
+    let mut v = vec!["attach".to_owned(), name.to_owned(), "--ssh".to_owned(), ssh.to_owned()];
     if let Some(a) = approver.filter(|a| !a.is_empty()) {
         if !valid_hub_name(a) {
             return Err("invalid approver name (letters, digits, `-`, `_`)".to_owned());
@@ -114,11 +101,8 @@ pub async fn hub_attach_plan(
     ssh: String,
     approver: Option<String>,
 ) -> Res<serde_json::Value> {
-    let mut plan = sesa_hub(
-        &core,
-        attach_args(&name, &ssh, approver.as_deref(), &["--dry-run"])?,
-    )
-    .await?;
+    let mut plan =
+        sesa_hub(&core, attach_args(&name, &ssh, approver.as_deref(), &["--dry-run"])?).await?;
     // The child may not ask the daemon for the public key (no presence session).
     if plan["public_key"].is_null()
         && let Ok(c) = core.client()
@@ -145,18 +129,11 @@ pub async fn hub_attach(
     let approver = approver.as_deref();
     // The child probes the hub, the GUI tells the daemon, the child writes the ssh block.
     let plan = sesa_hub(&core, attach_args(&name, &ssh, approver, &["--dry-run"])?).await?;
-    let remote = plan["remote_socket"]
-        .as_str()
-        .ok_or("unexpected output of sesa hub attach")?
-        .to_owned();
+    let remote =
+        plan["remote_socket"].as_str().ok_or("unexpected output of sesa hub attach")?.to_owned();
     let c = core.client()?;
-    let existed = c
-        .hub_targets()
-        .await
-        .map_err(|e| e.to_string())?
-        .1
-        .iter()
-        .any(|t| t.name == name);
+    let existed =
+        c.hub_targets().await.map_err(|e| e.to_string())?.1.iter().any(|t| t.name == name);
     let (target, public_key) = c
         .hub_attach(&name, Some(&ssh), approver, Some(&remote))
         .await
@@ -189,10 +166,7 @@ pub async fn hub_detach(core: Ctx<'_>, name: String) -> Res<()> {
     if !valid_hub_name(&name) {
         return Err("invalid hub name".to_owned());
     }
-    core.client()?
-        .hub_detach(&name)
-        .await
-        .map_err(|e| e.to_string())?;
+    core.client()?.hub_detach(&name).await.map_err(|e| e.to_string())?;
     let args = vec!["detach".to_owned(), name, "--ssh-config-only".to_owned()];
     sesa_hub(&core, args).await.map(|_| ())
 }

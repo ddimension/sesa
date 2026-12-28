@@ -115,11 +115,7 @@ pub(super) fn diff(old: &str, new: &str) -> String {
 
 /// Missing ignore patterns for a `.gitignore` content.
 pub fn missing_ignores(content: &str) -> Vec<&'static str> {
-    IGNORE
-        .iter()
-        .copied()
-        .filter(|p| !content.lines().any(|l| l.trim() == *p))
-        .collect()
+    IGNORE.iter().copied().filter(|p| !content.lines().any(|l| l.trim() == *p)).collect()
 }
 
 fn in_git_repo(dir: &Path) -> bool {
@@ -145,10 +141,7 @@ fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
     }
     let dir: PathBuf = a.dir.clone();
     if !dir.is_dir() {
-        return Err(CliError::err(format!(
-            "{} is not a directory",
-            dir.display()
-        )));
+        return Err(CliError::err(format!("{} is not a directory", dir.display())));
     }
     let tf = dir.join(SNIPPET_FILE);
     let old = std::fs::read_to_string(&tf).ok();
@@ -162,11 +155,7 @@ fn terraform(ctx: &Ctx, a: &TerraformArgs) -> Res<u8> {
     }
     let gi = dir.join(".gitignore");
     let gi_old = std::fs::read_to_string(&gi).unwrap_or_default();
-    let miss = if in_git_repo(&dir) {
-        missing_ignores(&gi_old)
-    } else {
-        Vec::new()
-    };
+    let miss = if in_git_repo(&dir) { missing_ignores(&gi_old) } else { Vec::new() };
     if old.as_deref() == Some(want.as_str()) && miss.is_empty() {
         println!("{} is up to date", tf.display());
         usage(&sock);

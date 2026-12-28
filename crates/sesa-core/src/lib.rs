@@ -57,11 +57,7 @@ pub(crate) use serde_via_str;
 /// a drive letter.
 #[cfg(test)]
 pub(crate) fn host_toml(s: &str) -> std::borrow::Cow<'_, str> {
-    if cfg!(windows) {
-        s.replace("= \"/", "= \"C:/").into()
-    } else {
-        s.into()
-    }
+    if cfg!(windows) { s.replace("= \"/", "= \"C:/").into() } else { s.into() }
 }
 
 #[cfg(test)]

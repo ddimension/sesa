@@ -40,8 +40,7 @@ pub(crate) const REMOTE_LINKS_FILE: &str = "remote-links.json";
 /// only characters no shell interprets.
 pub(crate) fn safe_remote_arg(s: &str) -> bool {
     !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-+@%:".contains(c))
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@%:".contains(c))
         && !s.starts_with('-')
 }
 
@@ -99,10 +98,7 @@ fn link_command(
         c.args(["-o", o]);
     }
     c.arg("--").arg(destination).args(remote);
-    c.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -135,11 +131,8 @@ impl StdioSsh {
 
     /// Ends the process (if it still runs) and describes why the link is over.
     pub(crate) async fn reap(mut self) -> String {
-        let why = if self.link.is_alive() {
-            None
-        } else {
-            Some(self.link.closed().await.to_string())
-        };
+        let why =
+            if self.link.is_alive() { None } else { Some(self.link.closed().await.to_string()) };
         let status = match tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await {
             Ok(s) => s.ok(),
             Err(_) => {
@@ -176,10 +169,7 @@ fn start_error(host: &str, code: Option<i32>, stderr: &str, mux: &str, exit: &st
             ),
         };
     }
-    StartError {
-        update: false,
-        message: format!("{mux}; {exit}"),
-    }
+    StartError { update: false, message: format!("{mux}; {exit}") }
 }
 
 /// Runs `remote` (`sesa link-stdio ...`) on `destination` and performs the handshake.
@@ -191,30 +181,18 @@ pub(crate) async fn start(
     expect: Role,
     acceptor: impl FnOnce(u32) -> Option<Acceptor>,
 ) -> Result<StdioSsh, StartError> {
-    let failed = |message: String| StartError {
-        update: false,
-        message,
-    };
+    let failed = |message: String| StartError { update: false, message };
     let mut command = link_command(program, ssh_config, destination, remote).map_err(failed)?;
     let mut child = sesa_platform::process::spawning(|| command.spawn())
         .map_err(|e| failed(format!("cannot start ssh: {e}")))?;
     let started = Instant::now();
     let err = Arc::new(Mutex::new(String::new()));
-    let reader = child
-        .stderr
-        .take()
-        .map(|e| crate::hublink::collect_stderr(e, err.clone()));
+    let reader = child.stderr.take().map(|e| crate::hublink::collect_stderr(e, err.clone()));
     let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(failed("ssh has no stdin or stdout".into()));
     };
-    let hello = mux::handshake(
-        &mut stdout,
-        &mut stdin,
-        Role::Daemon,
-        expect,
-        HANDSHAKE_TIMEOUT,
-    )
-    .await;
+    let hello =
+        mux::handshake(&mut stdout, &mut stdin, Role::Daemon, expect, HANDSHAKE_TIMEOUT).await;
     if let Err(e) = hello {
         drop(stdin);
         // stdout may still hold output; drain it so that ssh can end
@@ -244,13 +222,7 @@ pub(crate) async fn start(
     }
     let pid = child.id().unwrap_or(0);
     let link = mux::Link::start(stdout, stdin, acceptor(pid), Limits::default());
-    Ok(StdioSsh {
-        child,
-        err,
-        reader,
-        started,
-        link,
-    })
+    Ok(StdioSsh { child, err, reader, started, link })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -322,8 +294,7 @@ fn valid_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && !s.starts_with('-')
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-:".contains(c))
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-:".contains(c))
 }
 
 /// The ssh configuration files the daemon accepts for a remote link: the user's own file and the
@@ -340,9 +311,7 @@ fn allowed_ssh_config(file: &str, home: Option<&Path>) -> bool {
 
 fn home_dir() -> Option<std::path::PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(var)
-        .map(std::path::PathBuf::from)
-        .filter(|p| p.is_absolute())
+    std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// What is wrong with a record (from a request or from the file).
@@ -494,11 +463,7 @@ impl Inner {
                 format!(
                     "Windows Hello confirmation of the remote link failed ({m}); nothing was \
                      changed{}",
-                    if cli_off {
-                        ""
-                    } else {
-                        ". `sesa approver unlock` on a terminal works too"
-                    }
+                    if cli_off { "" } else { ". `sesa approver unlock` on a terminal works too" }
                 ),
             )),
         }
@@ -513,13 +478,7 @@ impl Inner {
         bin_dir: String,
         forward_dir: String,
     ) -> Response {
-        let rec = RemoteRec {
-            name: name.clone(),
-            host,
-            ssh_config,
-            bin_dir,
-            forward_dir,
-        };
+        let rec = RemoteRec { name: name.clone(), host, ssh_config, bin_dir, forward_dir };
         if let Err(e) = check_record(&rec, &self.desktop_id) {
             return bad(e);
         }
@@ -550,9 +509,7 @@ impl Inner {
         ));
         self.audit.record(ev);
         let link = self.remote_link_spawn(rec);
-        Response::RemoteLinks {
-            links: vec![link.info()],
-        }
+        Response::RemoteLinks { links: vec![link.info()] }
     }
 
     pub(crate) async fn remote_link_remove(self: &Arc<Self>, name: String) -> Response {
@@ -577,12 +534,7 @@ impl Inner {
 
     pub(crate) fn remote_links(&self) -> Response {
         Response::RemoteLinks {
-            links: self
-                .hublinks
-                .remote_all()
-                .iter()
-                .map(|l| l.info())
-                .collect(),
+            links: self.hublinks.remote_all().iter().map(|l| l.info()).collect(),
         }
     }
 
@@ -595,12 +547,7 @@ impl Inner {
             Box::pin(async move {
                 let peer = PeerCred::of_child(ssh_pid).map_err(std::io::Error::other)?;
                 let (near, far) = sesa_ipc::transport::pair().await?;
-                tokio::spawn(crate::transport::connection(
-                    inner,
-                    far,
-                    peer,
-                    SockKind::Link,
-                ));
+                tokio::spawn(crate::transport::connection(inner, far, peer, SockKind::Link));
                 Ok(Box::new(near) as Box<dyn Io>)
             })
         })
@@ -651,24 +598,13 @@ async fn supervise_remote(inner: Arc<Inner>, link: Arc<RemoteLink>) {
                 ssh.link.closed().await;
                 ("ssh_down", ssh.reap().await)
             }
-            Err(e) => (
-                if e.update {
-                    "update_needed"
-                } else {
-                    "ssh_down"
-                },
-                e.message,
-            ),
+            Err(e) => (if e.update { "update_needed" } else { "ssh_down" }, e.message),
         };
         link.set(state, Some(message.clone()));
         let mut ev = inner.ev(AuditKind::RemoteLinkFailed);
         ev.detail = Some(format!("name={} error={message}", link.rec.name));
         inner.audit.record(ev);
-        failures = if started.elapsed() >= t.stable_after {
-            0
-        } else {
-            failures.saturating_add(1)
-        };
+        failures = if started.elapsed() >= t.stable_after { 0 } else { failures.saturating_add(1) };
         let delay =
             sesa_core::hub::backoff_delay(failures.min(10), t.backoff_min, t.backoff_max, 0.0);
         tokio::time::sleep(delay).await;
@@ -681,33 +617,17 @@ mod tests {
 
     #[test]
     fn the_link_ssh_forwards_nothing() {
-        let c = link_command(
-            OsStr::new("myssh"),
-            None,
-            "build",
-            &["sesa".into(), "link-stdio".into()],
-        )
-        .unwrap();
-        let args: Vec<String> = c
-            .as_std()
-            .get_args()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        for want in [
-            "BatchMode=yes",
-            "ControlPath=none",
-            "ClearAllForwardings=yes",
-            "ForwardAgent=no",
-        ] {
-            assert!(
-                args.windows(2).any(|w| w == ["-o", want]),
-                "{want}: {args:?}"
-            );
+        let c =
+            link_command(OsStr::new("myssh"), None, "build", &["sesa".into(), "link-stdio".into()])
+                .unwrap();
+        let args: Vec<String> =
+            c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        for want in
+            ["BatchMode=yes", "ControlPath=none", "ClearAllForwardings=yes", "ForwardAgent=no"]
+        {
+            assert!(args.windows(2).any(|w| w == ["-o", want]), "{want}: {args:?}");
         }
-        assert_eq!(
-            &args[args.len() - 4..],
-            ["--", "build", "sesa", "link-stdio"]
-        );
+        assert_eq!(&args[args.len() - 4..], ["--", "build", "sesa", "link-stdio"]);
         assert!(!args.iter().any(|a| a == "-R" || a == "-L"));
     }
 
@@ -719,9 +639,7 @@ mod tests {
         }
         let a = remote_socket("/tmp/sesa-u/", "d1", "build");
         assert!(a.starts_with("/tmp/sesa-u/upstream-") && a.ends_with(".sock"));
-        assert!(sesa_ipc::forward::is_forward_name(
-            a.rsplit('/').next().unwrap()
-        ));
+        assert!(sesa_ipc::forward::is_forward_name(a.rsplit('/').next().unwrap()));
         assert_ne!(a, remote_socket("/tmp/sesa-u", "d2", "build"));
     }
 
@@ -753,11 +671,7 @@ mod tests {
             "closed",
             "exit 2",
         );
-        assert!(
-            e.update && e.message.starts_with("update sesa on h"),
-            "{}",
-            e.message
-        );
+        assert!(e.update && e.message.starts_with("update sesa on h"), "{}", e.message);
         assert!(start_error("h", Some(127), "sh: sesa: not found", "x", "y").update);
         assert!(!start_error("h", Some(255), "Permission denied", "x", "y").update);
     }

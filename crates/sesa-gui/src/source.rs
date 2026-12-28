@@ -33,10 +33,9 @@ impl Source {
 pub fn check_attached(targets: &[HubTargetInfo], name: &str) -> Result<(), String> {
     match targets.iter().find(|t| t.name == name) {
         None => Err(format!("unknown source `{name}`: no such hub is attached")),
-        Some(t) if t.state != "attached" => Err(format!(
-            "hub `{name}` is not reachable right now ({})",
-            t.state.replace('_', " ")
-        )),
+        Some(t) if t.state != "attached" => {
+            Err(format!("hub `{name}` is not reachable right now ({})", t.state.replace('_', " ")))
+        }
         Some(_) => Ok(()),
     }
 }
@@ -185,10 +184,7 @@ mod tests {
         assert_eq!(Source::parse(None), Ok(Source::Local));
         assert_eq!(Source::parse(Some("local")), Ok(Source::Local));
         assert_eq!(Source::parse(Some("")), Ok(Source::Local));
-        assert_eq!(
-            Source::parse(Some("office")),
-            Ok(Source::Hub("office".into()))
-        );
+        assert_eq!(Source::parse(Some("office")), Ok(Source::Hub("office".into())));
         assert!(Source::parse(Some("a b")).is_err());
         assert!(Source::parse(Some("../x")).is_err());
     }
@@ -263,11 +259,7 @@ mod tests {
                 has_source,
                 class == Targetable,
                 "`{name}` is {class:?} but its signature {}",
-                if has_source {
-                    "has a source"
-                } else {
-                    "has no source"
-                }
+                if has_source { "has a source" } else { "has no source" }
             );
         }
         for (name, _) in COMMANDS {
@@ -283,21 +275,13 @@ mod tests {
         let app = include_str!("app.rs");
         let start = app.find("generate_handler![").unwrap();
         let list = &app[start..app[start..].find(']').unwrap() + start];
-        let registered: Vec<&str> = list
-            .lines()
-            .filter_map(|l| l.trim().strip_suffix(',')?.rsplit("::").next())
-            .collect();
+        let registered: Vec<&str> =
+            list.lines().filter_map(|l| l.trim().strip_suffix(',')?.rsplit("::").next()).collect();
         for r in &registered {
-            assert!(
-                COMMANDS.iter().any(|(n, _)| n == r),
-                "`{r}` is registered but not classified"
-            );
+            assert!(COMMANDS.iter().any(|(n, _)| n == r), "`{r}` is registered but not classified");
         }
         for (n, _) in COMMANDS {
-            assert!(
-                registered.contains(n),
-                "`{n}` is classified but not registered"
-            );
+            assert!(registered.contains(n), "`{n}` is classified but not registered");
         }
     }
 }
