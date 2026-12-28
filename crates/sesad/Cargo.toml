@@ -15,49 +15,58 @@ mock = ["sesa-backend/mock"]
 sdk = ["dep:sesa-backend-sdk"]
 
 [dependencies]
-sesa-core.workspace = true
-sesa-backend.workspace = true
-sesa-backend-sdk = { path = "../sesa-backend-sdk", optional = true }
-sesa-ipc = { path = "../sesa-ipc" }
-sesa-platform = { path = "../sesa-platform" }
-thiserror.workspace = true
-serde.workspace = true
-serde_json.workspace = true
-chrono.workspace = true
-uuid.workspace = true
-secrecy.workspace = true
-base64.workspace = true
-rand.workspace = true
+argon2.workspace = true
 async-trait.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "process"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
-rusqlite = { version = "0.41", features = ["bundled"] }
+base64.workspace = true
+chacha20poly1305.workspace = true
+chrono.workspace = true
 ed25519-dalek = "3"
 futures-util.workspace = true
-zeroize.workspace = true
-argon2.workspace = true
-chacha20poly1305.workspace = true
-# ssh-agent (ADR 0012): key parsing, signatures (licenses: MIT / Apache-2.0).
-ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "p256", "p384", "rsa", "encryption", "rand_core", "getrandom"] }
-signature = "2"
 hmac = "0.12"
-sha1 = "0.10"
-ssh-encoding = { version = "0.2", features = ["alloc"] }
-rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
-sha2.workspace = true
-subtle = "2"
-reqwest = { workspace = true, features = ["socks"] }
-url.workspace = true
 # OIDC workload identity (ADR 0029): signature verification only (RustCrypto provider, no PEM,
 # no default features); the claim rules are in sesa-core.
 jsonwebtoken = { version = "11", default-features = false, features = ["rust_crypto"] }
+rand.workspace = true
+reqwest = { workspace = true, features = ["socks"] }
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sesa-backend.workspace = true
+sesa-backend-sdk = { path = "../sesa-backend-sdk", optional = true }
+sesa-core.workspace = true
+sesa-ipc = { path = "../sesa-ipc" }
+sesa-platform = { path = "../sesa-platform" }
+sha1 = "0.10"
+sha2.workspace = true
+signature = "2"
+ssh-encoding = { version = "0.2", features = ["alloc"] }
+# ssh-agent (ADR 0012): key parsing, signatures (licenses: MIT / Apache-2.0).
+ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "p256", "p384", "rsa", "encryption", "rand_core", "getrandom"] }
+subtle = "2"
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "process"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
+url.workspace = true
+uuid.workspace = true
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
+# Windows Hello quick unlock (`quick_hello`): WinRT `UserConsentVerifier`.
+windows = { version = "0.62", features = [
+  "Foundation",
+  "Security_Credentials_UI",
+  "Win32_Foundation",
+  "Win32_System_WinRT",
+] }
+# IAsyncOperation of the `windows` crate.
+windows-future = "0.3"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -72,18 +81,9 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Threading",
   "Win32_UI_WindowsAndMessaging",
 ] }
-# IAsyncOperation of the `windows` crate.
-windows-future = "0.3"
-# Windows Hello quick unlock (`quick_hello`): WinRT `UserConsentVerifier`.
-windows = { version = "0.62", features = [
-  "Foundation",
-  "Security_Credentials_UI",
-  "Win32_Foundation",
-  "Win32_System_WinRT",
-] }
 
 [dev-dependencies]
-tempfile = "3"
 # Test tokens are signed with generated keys (never stored): RS256 (rsa) and ES256 (p256).
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
 sesa-client = { path = "../sesa-client" }
+tempfile = "3"

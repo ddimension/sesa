@@ -8,30 +8,30 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-sesa-core.workspace = true
-sesa-backend.workspace = true
-sesa-ipc = { path = "../sesa-ipc" }
-sesa-render = { path = "../sesa-render" }
-sesa-pty = { path = "../sesa-pty" }
-sesa-platform = { path = "../sesa-platform" }
-thiserror.workspace = true
+aho-corasick = "1"
+base64.workspace = true
+chrono.workspace = true
+ed25519-dalek = "3"
+rand.workspace = true
+regex = "1"
+reqwest.workspace = true
+secrecy.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+serde_yaml = "0.9"
+sesa-backend.workspace = true
+sesa-core.workspace = true
+sesa-ipc = { path = "../sesa-ipc" }
+sesa-platform = { path = "../sesa-platform" }
+sesa-pty = { path = "../sesa-pty" }
+sesa-render = { path = "../sesa-render" }
+sha2.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util", "time", "process", "signal", "io-std"] }
 toml.workspace = true
 toml_edit = "0.23"
-reqwest.workspace = true
-serde_json.workspace = true
-zeroize.workspace = true
-secrecy.workspace = true
 uuid.workspace = true
-chrono.workspace = true
-aho-corasick = "1"
-regex = "1"
-serde_yaml = "0.9"
-base64.workspace = true
-sha2.workspace = true
-rand.workspace = true
-ed25519-dalek = "3"
-tokio = { workspace = true, features = ["rt", "macros", "net", "sync", "io-util", "time", "process", "signal", "io-std"] }
+zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -53,8 +53,8 @@ windows-sys = { version = "0.61", features = [
 sesad = { path = "../sesad" }
 
 [dev-dependencies]
-tempfile = "3"
 ssh-key = { version = "0.6", default-features = false, features = ["std", "alloc", "ed25519", "rand_core", "getrandom"] }
+tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }
 
 [[bench]]

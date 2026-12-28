@@ -12,37 +12,37 @@ name = "sesa"
 path = "src/main.rs"
 
 [dependencies]
-sesa-core.workspace = true
-sesa-client = { path = "../sesa-client" }
-sesa-mcp = { path = "../sesa-mcp" }
-sesa-render = { path = "../sesa-render" }
-sesa-ipc = { path = "../sesa-ipc" }
-sesa-platform = { path = "../sesa-platform" }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+base64.workspace = true
+chrono.workspace = true
+clap = { version = "4", features = ["derive"] }
+console = "0.16"
+dialoguer = { version = "0.12", features = ["fuzzy-select"] }
+reqwest.workspace = true
+secrecy.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
-base64.workspace = true
+sesa-client = { path = "../sesa-client" }
+sesa-core.workspace = true
+sesa-ipc = { path = "../sesa-ipc" }
+sesa-mcp = { path = "../sesa-mcp" }
+sesa-platform = { path = "../sesa-platform" }
+sesa-render = { path = "../sesa-render" }
 sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "time", "io-std", "net", "sync"] }
 toml.workspace = true
 toml_edit = "0.23"
-chrono.workspace = true
-uuid.workspace = true
-secrecy.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 url.workspace = true
-reqwest.workspace = true
-clap = { version = "4", features = ["derive"] }
-dialoguer = { version = "0.12", features = ["fuzzy-select"] }
-console = "0.16"
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "process", "signal", "io-util", "time", "io-std", "net", "sync"] }
+uuid.workspace = true
 
 # The integration tests (`tests/`) run a real `sesad` over Unix sockets.
 [target.'cfg(unix)'.dev-dependencies]
-sesad = { path = "../sesad" }
 async-trait.workspace = true
 libc = "0.2"
+sesad = { path = "../sesad" }
 
 [dev-dependencies]
+serde_json.workspace = true
 sesa-backend = { workspace = true, features = ["mock"] }
 tempfile = "3"
-serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
