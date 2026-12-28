@@ -1,5 +1,13 @@
 //! Ed25519 proof-of-possession handshake, v1 compatibility and auto-lock.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::sync::Arc;
@@ -106,7 +114,7 @@ async fn wrong_key_and_unknown_agent_rejected() {
     assert!(matches!(unknown, HelloReply::Rejected { .. }));
     // bearer agents cannot use the key path
     let (_c, token) = h.pair(&mut ap, "bearer").await;
-    assert!(!token.is_empty());
+    assert_ne!(token, "");
 }
 
 #[tokio::test]

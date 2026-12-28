@@ -34,11 +34,14 @@ pub enum SessionEvent {
 
 /// Cause recorded in the audit log.
 pub const CAUSE_SCREEN_LOCK: &str = "screen-lock";
+/// Audit cause for suspend.
 pub const CAUSE_SLEEP: &str = "sleep";
+/// Audit cause for the idle timeout.
 pub const CAUSE_IDLE: &str = "idle";
 
 /// Whether `ev` triggers a lock under `cfg`; returns the cause.
-pub fn decide(cfg: &LockConfig, ev: SessionEvent) -> Option<&'static str> {
+#[must_use]
+pub const fn decide(cfg: &LockConfig, ev: SessionEvent) -> Option<&'static str> {
     match ev {
         SessionEvent::SessionLock
         | SessionEvent::LockedHint(true)
@@ -53,6 +56,7 @@ pub fn decide(cfg: &LockConfig, ev: SessionEvent) -> Option<&'static str> {
 }
 
 /// Whether the idle lock is due after `idle` without access.
+#[must_use]
 pub fn idle_due(cfg: &LockConfig, idle: Duration) -> bool {
     cfg.idle_lock_secs > 0 && idle >= Duration::from_secs(cfg.idle_lock_secs)
 }
@@ -60,13 +64,22 @@ pub fn idle_due(cfg: &LockConfig, idle: Duration) -> bool {
 /// Producer of [`SessionEvent`]s. `run` returns only on failure (or when the receiver is gone).
 #[async_trait]
 pub trait EventSource: Send + Sync {
+    /// Sends events into `tx` until the source ends.
     async fn run(&self, tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String>;
 }
 
 /// Source fed from a channel (tests, embedding).
 pub struct ChannelSource(std::sync::Mutex<Option<mpsc::UnboundedReceiver<SessionEvent>>>);
 
+impl std::fmt::Debug for ChannelSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelSource").finish_non_exhaustive()
+    }
+}
+
 impl ChannelSource {
+    /// A source and the sender that feeds it.
+    #[must_use]
     pub fn new() -> (Self, mpsc::UnboundedSender<SessionEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Self(std::sync::Mutex::new(Some(rx))), tx)
@@ -76,7 +89,7 @@ impl ChannelSource {
 #[async_trait]
 impl EventSource for ChannelSource {
     async fn run(&self, tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
-        let rx = self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let rx = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
         let Some(mut rx) = rx else {
             return Err("already running".into());
         };
@@ -90,6 +103,7 @@ impl EventSource for ChannelSource {
 }
 
 /// The event source of this system.
+#[must_use]
 pub fn system_source() -> Arc<dyn EventSource> {
     #[cfg(unix)]
     return Arc::new(DbusSource);
@@ -104,6 +118,7 @@ mod windows;
 pub use windows::WtsSource;
 
 /// D-Bus based source (Linux).
+#[derive(Debug)]
 #[cfg(unix)]
 pub struct DbusSource;
 
@@ -117,11 +132,13 @@ impl EventSource for DbusSource {
     }
 }
 
+/// Logs that one auto-lock event source is unavailable.
 #[cfg(unix)]
 fn warn_once(what: &str, e: &str) {
     tracing::warn!("auto-lock: {what} unavailable ({e}); continuing without it");
 }
 
+/// Forwards logind events until the source ends or fails.
 #[cfg(unix)]
 async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     match logind_inner(tx).await {
@@ -133,6 +150,7 @@ async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     }
 }
 
+/// Subscribes to the sleep and session lock signals of logind.
 #[cfg(unix)]
 async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<()> {
     use futures_util::StreamExt;
@@ -173,6 +191,7 @@ async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<(
     }
 }
 
+/// Forwards screen saver lock signals from the session bus.
 #[cfg(unix)]
 async fn screensavers(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     let conn = match zbus::Connection::session().await {
@@ -240,7 +259,7 @@ pub async fn run(inner: Arc<Inner>, source: Option<Arc<dyn EventSource>>) {
             },
             _ = tick.tick() => {
                 let cfg = inner.cfg().lock.clone();
-                let last = *inner.last_activity.lock().unwrap_or_else(|e| e.into_inner());
+                let last = *inner.last_activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if idle_fired_at.is_some_and(|f| last > f) {
                     idle_fired_at = None;
                 }

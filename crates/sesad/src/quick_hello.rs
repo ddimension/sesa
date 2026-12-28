@@ -35,6 +35,7 @@ use crate::quick::{AuthFail, map_hello_result};
 /// Same limit as for the polkit / fingerprint helpers.
 const TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Wraps a failure as "Windows Hello cannot be used".
 fn unavailable(e: impl std::fmt::Display) -> AuthFail {
     AuthFail::Unavailable(format!("Windows Hello cannot be used: {e}"))
 }
@@ -50,6 +51,7 @@ fn thread<T: Send + 'static>(
 }
 
 /// Whether the user can be asked (Hello configured, not disabled by policy).
+#[expect(clippy::redundant_pub_crate, reason = "states the intended visibility")]
 pub(crate) fn check_available() -> Result<(), String> {
     match availability() {
         Availability::Available => Ok(()),
@@ -58,6 +60,7 @@ pub(crate) fn check_available() -> Result<(), String> {
 }
 
 /// [`check_available`], telling apart "there is no Hello" from "not right now".
+#[expect(clippy::redundant_pub_crate, reason = "states the intended visibility")]
 pub(crate) fn availability() -> Availability {
     let query = || -> windows::core::Result<UserConsentVerifierAvailability> {
         UserConsentVerifier::CheckAvailabilityAsync()?.join()
@@ -90,6 +93,7 @@ pub(crate) fn availability() -> Availability {
 struct Owner(HWND);
 
 impl Owner {
+    /// A small visible topmost window that owns the Hello dialog.
     fn new() -> std::io::Result<Self> {
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let title: Vec<u16> = "sesa\0".encode_utf16().collect();
@@ -120,6 +124,9 @@ impl Owner {
         Ok(Self(hwnd))
     }
 
+    /// Dispatches the pending window messages of this thread.
+    #[expect(clippy::borrow_as_ptr, reason = "plain pointers to a local message struct")]
+    #[expect(clippy::unused_self, reason = "only meaningful while the window exists")]
     fn pump(&self) {
         // SAFETY: zero is valid for this plain struct; messages of this thread only.
         unsafe {
@@ -138,6 +145,7 @@ impl Drop for Owner {
     }
 }
 
+/// Shows the Hello dialog with `message` and waits for the result, a cancel or the timeout.
 fn ask(message: &str, cancel: &AtomicBool) -> Result<(), AuthFail> {
     let owner = Owner::new().map_err(unavailable)?;
     let interop: IUserConsentVerifierInterop =
@@ -173,11 +181,13 @@ impl Drop for CancelOnDrop {
 }
 
 /// Asks the user to verify with Windows Hello. `Ok` only for a verification the system reports.
+#[expect(clippy::redundant_pub_crate, reason = "states the intended visibility")]
 pub(crate) async fn verify(account: &AccountId) -> Result<(), AuthFail> {
     request(format!("sesa: unlock the vault account `{account}`")).await
 }
 
 /// Windows Hello as the verifier of approvals (`[approver] hello_confirm`).
+#[expect(clippy::redundant_pub_crate, reason = "states the intended visibility")]
 pub(crate) struct HelloConsent;
 
 #[async_trait::async_trait]
@@ -197,6 +207,7 @@ impl ConsentVerifier for HelloConsent {
     }
 }
 
+/// Runs the Hello dialog on its own thread; dropping the future cancels it.
 async fn request(message: String) -> Result<(), AuthFail> {
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());

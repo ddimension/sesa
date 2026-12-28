@@ -28,7 +28,7 @@ pub fn refusal(host: &str, max_secs: u64) -> String {
 }
 
 /// True if `d` is allowed for a shared relay with limit `max_secs`.
-pub fn duration_ok(d: GrantDuration, max_secs: u64) -> bool {
+pub const fn duration_ok(d: GrantDuration, max_secs: u64) -> bool {
     match d {
         GrantDuration::Once => true,
         GrantDuration::For(s) => s <= max_secs,

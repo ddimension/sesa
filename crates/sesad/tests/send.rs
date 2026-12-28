@@ -1,6 +1,14 @@
 //! `share_via_send` (P2.12, ADR 0015) against the mock backend: approval always required,
 //! policy clamping, delivery rules, password handling, content, management. Dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;
@@ -225,7 +233,7 @@ async fn password_goes_only_to_the_approver() {
     let pend_json = serde_json::to_string(&pending_send(&mut ap, request_id).await).unwrap();
     let (info, url, password) = created(decide(&mut ap, request_id, SendDecision::default()).await);
     let password = password.expect("password").expose().to_owned();
-    assert!(!password.is_empty());
+    assert_ne!(password, "");
     assert!(info.password_protected);
     let sends = h.factory.backend(&alice()).unwrap().sends();
     assert_eq!(
@@ -371,7 +379,7 @@ async fn attachment_send_and_limits() {
     let id = pending(&mut agent, share(&[], Some("dummy.pem"))).await;
     match pending_send(&mut ap, id).await {
         PendingKind::Send { attachment, fields, .. } => {
-            assert!(fields.is_empty());
+            assert_eq!(fields, [] as [std::string::String; 0]);
             assert_eq!(attachment.unwrap().name, "dummy.pem");
         }
         o => panic!("{o:?}"),

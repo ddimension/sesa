@@ -1,6 +1,18 @@
 //! Agent search scope (ADR 0011): `search_items`, scope editing, `restrict_requests_to_scope`,
 //! pairing with a proposed scope, audit. Mock backend, dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "short names for daemon, client and approver fixtures"
+)]
+
 mod common;
 
 use common::*;
@@ -157,7 +169,7 @@ async fn scoped_listing_is_metadata_only() {
     assert!(hit.fields.iter().any(|f| f == "api-key"));
     assert!(!hit.fields.iter().any(|f| f.starts_with("agent_")));
     assert_eq!(hit.attachments[0].name, "config.bak");
-    assert!(hit.uri_hosts.is_empty());
+    assert_eq!(hit.uri_hosts, [] as [std::string::String; 0]);
     // this_level_only excludes Infra/Switches
     let e = w.resolve("collection:alice/Org/Infra", true).await;
     w.set(vec![e]).await;
@@ -232,7 +244,7 @@ async fn uri_hosts_only_with_option() {
     // The host is searchable only while enabled.
     assert_eq!(names(&w.search(Some("sw1.example")).await), ["switch-core"]);
     w.opts(Some(false), None).await;
-    assert!(names(&w.search(Some("sw1.example")).await).is_empty());
+    assert_eq!(names(&w.search(Some("sw1.example")).await), [] as [std::string::String; 0]);
 }
 
 #[tokio::test]
@@ -297,7 +309,7 @@ async fn search_result_ref_is_usable_in_request_access() {
     let Response::SearchResults { items: all, .. } = w.search(Some("unfiled")).await else {
         panic!()
     };
-    assert!(!items.is_empty());
+    assert_ne!(items, [] as [sesa_ipc::proto::SearchHit; 0]);
     let r = w.agent.access(&all[0].item_ref, "X=password", false).await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
 }

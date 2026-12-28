@@ -15,6 +15,7 @@ use crate::Inner;
 pub const PSEUDO_TYPES: [&str; 3] = ["ssh-client", "docker-client", "git-client"];
 
 /// True for the built-in pseudo agents.
+#[must_use]
 pub fn is_pseudo(a: &Agent) -> bool {
     a.agent_type.as_deref().is_some_and(|t| PSEUDO_TYPES.contains(&t))
 }
@@ -75,7 +76,7 @@ impl Inner {
             auth: AgentAuthKind::BearerToken,
             project: None,
             agent_type: Some(agent_type.to_owned()),
-            scope: Default::default(),
+            scope: sesa_core::scope::SearchScope::default(),
             relay: None,
             remote_trust: None,
         };

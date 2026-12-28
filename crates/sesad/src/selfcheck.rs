@@ -10,7 +10,7 @@ use crate::Inner;
 use crate::transport::Conn;
 
 /// Splits a `readlink` of `/proc/<pid>/exe` into the path and whether the file was replaced.
-pub(crate) fn split_deleted(link: &str) -> (String, bool) {
+pub fn split_deleted(link: &str) -> (String, bool) {
     match link.strip_suffix(" (deleted)") {
         Some(p) => (p.to_owned(), true),
         None => (link.to_owned(), false),
@@ -18,7 +18,11 @@ pub(crate) fn split_deleted(link: &str) -> (String, bool) {
 }
 
 /// The systemd unit (`sesad.service`) of a `/proc/<pid>/cgroup` text; `None` outside a unit.
-pub(crate) fn unit_from_cgroup(text: &str) -> Option<String> {
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "systemd unit suffixes are case sensitive"
+)]
+pub fn unit_from_cgroup(text: &str) -> Option<String> {
     text.lines()
         .filter_map(|l| l.rsplit(':').next())
         .flat_map(|path| path.rsplit('/'))
@@ -29,7 +33,7 @@ pub(crate) fn unit_from_cgroup(text: &str) -> Option<String> {
 
 /// Checks that the daemon can inspect the process `pid` the way the presence and GUI trust
 /// checks do. `Err` carries the reason.
-pub(crate) fn inspect_peer(pid: u32) -> Result<(), String> {
+pub fn inspect_peer(pid: u32) -> Result<(), String> {
     if pid == 0 {
         return Err("the peer pid is unknown".to_owned());
     }
@@ -55,6 +59,7 @@ pub(crate) fn inspect_peer(pid: u32) -> Result<(), String> {
 }
 
 impl Inner {
+    /// Collects the self-check facts.
     pub(crate) async fn self_check(self: &Arc<Self>, conn: &Arc<Conn>) -> Response {
         let cfg = self.cfg();
         let pid = std::process::id();
@@ -92,7 +97,7 @@ impl Inner {
                 hub: hub.is_some(),
                 hub_desktop: hub.as_ref().is_some_and(|h| h.desktop),
                 approver_socket: hub.as_ref().and_then(|h| h.approver_socket.clone()),
-                approvers: hub.map(|h| h.approvers).unwrap_or_default(),
+                approvers: hub.map_or_default(|h| h.approvers),
                 held_keys: guard.pending_keys,
                 hub_targets,
                 hub_versions,

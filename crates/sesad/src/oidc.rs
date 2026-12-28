@@ -46,38 +46,60 @@ const MIN_RSA_BYTES: usize = 256;
 /// One key of a JWKS (only the members sesa uses).
 #[derive(Debug, Clone, Deserialize)]
 struct Jwk {
+    /// Key type.
     kty: String,
+    /// Key id.
     #[serde(default)]
     kid: Option<String>,
+    /// Algorithm.
     #[serde(default)]
     alg: Option<String>,
+    /// Intended use (`use`).
     #[serde(default, rename = "use")]
     use_: Option<String>,
+    /// RSA modulus, base64url.
     #[serde(default)]
     n: Option<String>,
+    /// RSA exponent, base64url.
     #[serde(default)]
     e: Option<String>,
+    /// EC curve.
     #[serde(default)]
     crv: Option<String>,
+    /// EC x coordinate.
     #[serde(default)]
     x: Option<String>,
+    /// EC y coordinate.
     #[serde(default)]
     y: Option<String>,
 }
 
+/// Cached key set of an issuer.
 struct JwksSet {
+    /// Usable keys.
     keys: Vec<Jwk>,
+    /// Last successful fetch.
     fetched_at: DateTime<Utc>,
+    /// Last fetch attempt, for the cooldown.
     last_attempt: DateTime<Utc>,
 }
 
 /// OIDC state of the daemon: key sets and the replay cache. Nothing here is persisted.
 #[derive(Default)]
 pub struct OidcState {
+    /// Key sets by issuer name.
     jwks: tokio::sync::Mutex<HashMap<String, JwksSet>>,
+    /// Seen `jti` values with their expiry.
     jti: Mutex<HashMap<String, DateTime<Utc>>>,
 }
 
+impl std::fmt::Debug for OidcState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcState").finish_non_exhaustive()
+    }
+}
+
+/// Supported signature algorithms; no HMAC or `none`.
 fn algorithm(alg: &str) -> Option<Algorithm> {
     Some(match alg {
         "RS256" => Algorithm::RS256,
@@ -92,10 +114,12 @@ fn algorithm(alg: &str) -> Option<Algorithm> {
     })
 }
 
+/// RSA signature families.
 fn is_rsa_alg(alg: &str) -> bool {
     alg.starts_with("RS") || alg.starts_with("PS")
 }
 
+/// Decoded length of a base64url value.
 fn b64url_len(s: &str) -> Option<usize> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(s.trim_end_matches('='))
@@ -138,8 +162,9 @@ fn select_key(keys: &[Jwk], kid: Option<&str>, alg: &str) -> Option<DecodingKey>
     }
 }
 
+/// Whether the URL points to this machine.
 fn is_loopback_url(u: &str) -> bool {
-    url::Url::parse(u).ok().is_some_and(|u| match u.host() {
+    url::Url::parse(u).is_ok_and(|u| match u.host() {
         Some(url::Host::Domain(d)) => d == "localhost",
         Some(url::Host::Ipv4(a)) => a.is_loopback(),
         Some(url::Host::Ipv6(a)) => a.is_loopback(),
@@ -188,22 +213,20 @@ async fn fetch_json(url: &str) -> Result<Value, OidcError> {
 
 /// Fetches and parses the key set of an issuer (discovery unless `jwks_url` is set).
 async fn fetch_jwks(cfg: &OidcIssuerConfig) -> Result<Vec<Jwk>, OidcError> {
-    let url = match &cfg.jwks_url {
-        Some(u) => u.clone(),
-        None => {
-            let disc =
-                format!("{}/.well-known/openid-configuration", cfg.issuer.trim_end_matches('/'));
-            let doc = fetch_json(&disc).await?;
-            if doc.get("issuer").and_then(Value::as_str) != Some(cfg.issuer.as_str()) {
-                return Err(OidcError::Jwks("the discovery document names another issuer".into()));
-            }
-            let u = doc
-                .get("jwks_uri")
-                .and_then(Value::as_str)
-                .ok_or_else(|| OidcError::Jwks("the discovery document has no jwks_uri".into()))?;
-            sesa_core::oidc::check_url(u).map_err(|m| OidcError::Jwks(format!("jwks_uri: {m}")))?;
-            u.to_owned()
+    let url = if let Some(u) = &cfg.jwks_url {
+        u.clone()
+    } else {
+        let disc = format!("{}/.well-known/openid-configuration", cfg.issuer.trim_end_matches('/'));
+        let doc = fetch_json(&disc).await?;
+        if doc.get("issuer").and_then(Value::as_str) != Some(cfg.issuer.as_str()) {
+            return Err(OidcError::Jwks("the discovery document names another issuer".into()));
         }
+        let u = doc
+            .get("jwks_uri")
+            .and_then(Value::as_str)
+            .ok_or_else(|| OidcError::Jwks("the discovery document has no jwks_uri".into()))?;
+        sesa_core::oidc::check_url(u).map_err(|m| OidcError::Jwks(format!("jwks_uri: {m}")))?;
+        u.to_owned()
     };
     let doc = fetch_json(&url).await?;
     let list = doc
@@ -288,7 +311,7 @@ impl OidcState {
     ) -> Result<bool, OidcError> {
         use sha2::{Digest, Sha256};
         let key = hex(&Sha256::digest(format!("{issuer}\0{jti}")));
-        let mut m = self.jti.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.jti.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if m.len() >= MAX_JTI {
             m.retain(|_, u| *u > now);
             if m.len() >= MAX_JTI {
@@ -303,6 +326,7 @@ impl OidcState {
     }
 }
 
+/// Lowercase hex.
 fn hex(b: &[u8]) -> String {
     use std::fmt::Write as _;
     b.iter().fold(String::new(), |mut s, x| {
@@ -392,7 +416,7 @@ impl Inner {
         who: &OidcCaller,
         caller: &CallerContext,
     ) -> Result<AgentId, (ErrorCode, String)> {
-        let find = |inner: &Inner| {
+        let find = |inner: &Self| {
             inner.store.agents().ok().and_then(|v| {
                 v.into_iter().find(|a| {
                     a.relay.is_none()
@@ -406,42 +430,36 @@ impl Inner {
         }
         let mut caller = caller.clone();
         caller.oidc = Some(who.clone());
-        let id = match self.broker.pending_workload(&who.issuer, &who.identity) {
-            Some(id) => id,
-            None => {
-                if self.broker.pending_pairings() >= crate::handler::MAX_PENDING_PAIRINGS {
+        let id = if let Some(id) = self.broker.pending_workload(&who.issuer, &who.identity) {
+            id
+        } else {
+            if self.broker.pending_pairings() >= crate::handler::MAX_PENDING_PAIRINGS {
+                return Err((ErrorCode::RateLimited, "too many pending pairing requests".into()));
+            }
+            {
+                // One new identity per interval and uid, like `pair_start`.
+                let mut lim =
+                    self.pair_limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let min = self.opts.pairing_min_interval;
+                if lim.get(&caller.uid).is_some_and(|t| t.elapsed() < min) {
                     return Err((
                         ErrorCode::RateLimited,
-                        "too many pending pairing requests".into(),
+                        "pairing requests are rate limited".into(),
                     ));
                 }
-                {
-                    // One new identity per interval and uid, like `pair_start`.
-                    let mut lim = self.pair_limiter.lock().unwrap_or_else(|e| e.into_inner());
-                    let min = self.opts.pairing_min_interval;
-                    if lim.get(&caller.uid).is_some_and(|t| t.elapsed() < min) {
-                        return Err((
-                            ErrorCode::RateLimited,
-                            "pairing requests are rate limited".into(),
-                        ));
-                    }
-                    lim.insert(caller.uid, std::time::Instant::now());
-                }
-                let (id, _code) = self.submit_pairing(
-                    who.agent_name(),
-                    None,
-                    None,
-                    Some("ci".to_owned()),
-                    (Vec::new(), Vec::new()),
-                    None,
-                    Some(WorkloadInfo {
-                        issuer: who.issuer.clone(),
-                        identity: who.identity.clone(),
-                    }),
-                    caller.clone(),
-                );
-                id
+                lim.insert(caller.uid, std::time::Instant::now());
             }
+            let (id, _code) = self.submit_pairing(
+                who.agent_name(),
+                None,
+                None,
+                Some("ci".to_owned()),
+                (Vec::new(), Vec::new()),
+                None,
+                Some(WorkloadInfo { issuer: who.issuer.clone(), identity: who.identity.clone() }),
+                caller.clone(),
+            );
+            id
         };
         let Some(rx) = self.broker.subscribe(id, None) else {
             return Err((ErrorCode::NotFound, "pairing request vanished".into()));

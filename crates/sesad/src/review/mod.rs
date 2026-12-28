@@ -35,6 +35,7 @@ pub struct ReviewInput<'a> {
     pub item_hosts: &'a [String],
     /// Names of the environment variables of the mapping (or the item-less targets).
     pub env_names: &'a [String],
+    /// Reveal or exec.
     pub mode: Option<AccessMode>,
     /// Command patterns of the live `ssh` / `ssh-su` grants of the requesting agent (S1b): an
     /// `ssh-su` request from an agent that can log in to the same account itself is a finding.
@@ -43,16 +44,19 @@ pub struct ReviewInput<'a> {
 
 /// Runs the rules; the result is ordered by severity (high first) and has at most one finding
 /// per code. Pure and cheap.
+#[must_use]
 pub fn assess(input: &ReviewInput<'_>) -> Vec<ReviewFinding> {
     rules::assess(input)
 }
 
 /// Finding codes for the audit log (`a,b`), never the messages.
+#[must_use]
 pub fn codes(findings: &[ReviewFinding]) -> String {
     findings.iter().map(|f| f.code.as_str()).collect::<Vec<_>>().join(",")
 }
 
 /// `; review=a,b` for an audit detail, empty without findings.
+#[must_use]
 pub fn audit_note(findings: &[ReviewFinding]) -> String {
     if findings.is_empty() { String::new() } else { format!("; review={}", codes(findings)) }
 }
@@ -60,12 +64,13 @@ pub fn audit_note(findings: &[ReviewFinding]) -> String {
 /// Invisible Unicode format characters that can hide or reorder text: zero-width and
 /// direction marks (U+200B-200F), bidi embeddings and overrides (U+202A-202E), word joiner,
 /// invisible operators and bidi isolates (U+2060-2069) and the byte order mark (U+FEFF).
-pub(crate) fn is_invisible_format(c: char) -> bool {
+pub(crate) const fn is_invisible_format(c: char) -> bool {
     matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Makes agent-controlled text safe to quote: control characters and double quotes are
 /// removed, whitespace runs collapse, and the result is cut at `max` characters.
+#[must_use]
 pub fn excerpt(s: &str, max: usize) -> String {
     let mut out = String::new();
     let mut n = 0usize;
@@ -95,6 +100,7 @@ pub fn excerpt(s: &str, max: usize) -> String {
 
 /// Like [`excerpt`], but for a single token (path, host): characters outside a conservative
 /// set become `?`, so that a sentence cannot be smuggled in as a "file name".
+#[must_use]
 pub fn token_excerpt(s: &str, max: usize) -> String {
     excerpt(s, max)
         .chars()
@@ -102,6 +108,7 @@ pub fn token_excerpt(s: &str, max: usize) -> String {
         .collect()
 }
 
+/// Builds a finding.
 pub(crate) fn finding(
     severity: ReviewSeverity,
     code: &str,

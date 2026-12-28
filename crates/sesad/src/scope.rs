@@ -20,34 +20,49 @@ use uuid::Uuid;
 
 use crate::{Inner, bad, err, internal};
 
+/// Error text of a search by an agent without a scope.
 pub const NO_SCOPE_MESSAGE: &str = "no search scope assigned; ask the user to assign one, or \
     request access without an item so the user picks it";
+/// Search results when the request names no limit.
 const DEFAULT_LIMIT: usize = 50;
+/// Upper bound of the requested limit.
 const MAX_LIMIT: usize = 200;
+/// Upper bound of items listed in a scope preview.
 const PREVIEW_LIMIT: usize = 100;
 
 /// Current vault data of one unlocked account.
 pub(crate) struct Snapshot {
+    /// Account the data belongs to.
     pub account: AccountId,
+    /// Instance of the account.
     pub instance: InstanceId,
+    /// Organization ids with their names.
     pub org_names: Vec<NamedId>,
+    /// Folders and collections.
     pub cat: VaultCatalog,
+    /// Folder metadata as the backend reports it.
     pub folders_info: Vec<sesa_backend::FolderInfo>,
+    /// Organization metadata as the backend reports it.
     pub orgs_info: Vec<sesa_backend::OrgInfo>,
+    /// Collection metadata as the backend reports it.
     pub colls_info: Vec<sesa_backend::CollectionInfo>,
+    /// Item metadata, without values.
     pub items: Vec<ItemMeta>,
 }
 
 impl Snapshot {
+    /// Organization name, or the id if unknown.
     fn org_name(&self, id: Uuid) -> String {
         self.org_names
             .iter()
             .find(|o| o.id == id)
             .map_or_else(|| id.to_string(), |o| o.name.clone())
     }
+    /// Collection name, if known.
     fn coll_name(&self, id: Uuid) -> Option<&str> {
         self.cat.collections.iter().find(|c| c.id == id).map(|c| c.name.as_str())
     }
+    /// Folder name, if known.
     fn folder_name(&self, id: Uuid) -> Option<&str> {
         self.cat.folders.iter().find(|f| f.id == id).map(|f| f.name.as_str())
     }
@@ -78,6 +93,7 @@ impl Snapshot {
         p
     }
 
+    /// Reference of the item by id.
     fn item_ref(&self, m: &ItemMeta) -> ItemRef {
         let scope = match m.org {
             None => VaultScope::Personal,
@@ -100,6 +116,7 @@ impl Snapshot {
     }
 }
 
+/// The ids that decide where an item sits.
 fn placement(m: &ItemMeta) -> ItemPlacement {
     ItemPlacement { id: m.id, folder: m.folder, org: m.org, collections: m.collections.clone() }
 }
@@ -118,6 +135,7 @@ pub fn uri_host(uri: &str) -> Option<String> {
     (!host.is_empty() && !host.contains(char::is_whitespace)).then_some(host)
 }
 
+/// Sorted unique hosts of the item's login URIs.
 fn hosts_of(m: &ItemMeta) -> Vec<String> {
     let mut v: Vec<String> = m.uris.iter().filter_map(|u| uri_host(&u.uri)).collect();
     v.sort();
@@ -125,6 +143,7 @@ fn hosts_of(m: &ItemMeta) -> Vec<String> {
     v
 }
 
+/// True if the characters of `needle` occur in order in `hay`.
 fn subsequence(needle: &str, hay: &str) -> bool {
     let mut it = hay.chars();
     needle.chars().all(|c| it.any(|h| h == c))
@@ -146,6 +165,7 @@ fn rank(query: &str, name: &str, hosts: &[String]) -> Option<u8> {
     hay.iter().any(|h| subsequence(&compact, h)).then_some(1)
 }
 
+/// Item kind from agent input; accepts aliases.
 fn parse_kind(s: &str) -> Option<ItemKind> {
     match s.trim().to_lowercase().replace(['-', ' '], "_").as_str() {
         "login" => Some(ItemKind::Login),
@@ -157,16 +177,23 @@ fn parse_kind(s: &str) -> Option<ItemKind> {
     }
 }
 
+/// Parameters of an agent item search.
 pub(crate) struct SearchArgs {
+    /// Free-text query.
     pub query: Option<String>,
+    /// Item kind filter.
     pub kind: Option<String>,
+    /// Folder or collection name filter.
     pub path: Option<String>,
     /// URL or host: only items with a matching login URI (ADR 0013).
     pub uri: Option<String>,
+    /// Requested page size.
     pub limit: Option<usize>,
+    /// Continuation cursor of the previous page.
     pub cursor: Option<String>,
 }
 
+/// Removes control characters from agent input and truncates it to `max` characters.
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
@@ -252,6 +279,7 @@ impl Inner {
         ScopeEntryInfo { entry: e.clone(), display, stale }
     }
 
+    /// [`Self::entry_info`] for several entries.
     pub(crate) async fn entry_infos(&self, entries: &[ScopeEntry]) -> Vec<ScopeEntryInfo> {
         if entries.is_empty() {
             return Vec::new();
@@ -351,6 +379,7 @@ impl Inner {
 
     // ---- approver requests ----
 
+    /// Answers a request to resolve a scope reference to its entry.
     pub(crate) async fn scope_resolve(&self, spec: String, level: bool) -> Response {
         match self.resolve_scope_ref(&spec, level).await {
             Ok(e) => {
@@ -361,6 +390,7 @@ impl Inner {
         }
     }
 
+    /// Approver request: organizations, collections and folders to choose from.
     pub(crate) async fn scope_catalog(&self) -> Response {
         let mut accounts = Vec::new();
         let snaps = self.snapshots(None).await;
@@ -400,6 +430,7 @@ impl Inner {
         Response::ScopeCatalog { accounts }
     }
 
+    /// Approver request: items the entries would cover.
     pub(crate) async fn scope_preview(
         &self,
         entries: Vec<ScopeEntry>,
@@ -427,6 +458,7 @@ impl Inner {
         }
     }
 
+    /// Approver request: set or clear an agent's scope.
     pub(crate) async fn set_agent_scope(
         &self,
         agent_id: AgentId,
@@ -484,6 +516,11 @@ impl Inner {
 
     // ---- agent request ----
 
+    /// Agent request: search the items inside the agent's scope.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear flow; splitting would scatter its checks"
+    )]
     pub(crate) async fn search_items(
         &self,
         agent_id: AgentId,
@@ -517,7 +554,7 @@ impl Inner {
         if snaps.is_empty() {
             return err(ErrorCode::Locked, self.none_unlocked_text().await);
         }
-        let query = a.query.as_deref().map(|q| clean(q, 200)).unwrap_or_default();
+        let query = a.query.as_deref().map_or_default(|q| clean(q, 200));
         let path = a
             .path
             .as_deref()
@@ -629,7 +666,7 @@ impl Inner {
     ) -> std::collections::HashSet<Uuid> {
         let snaps = self.snapshots(Some(account)).await;
         let Some(s) = snaps.first() else {
-            return Default::default();
+            return std::collections::HashSet::default();
         };
         let r = agent.scope.resolve(&s.cat);
         s.items.iter().filter(|m| r.contains(&placement(m))).map(|m| m.id).collect()
@@ -669,6 +706,7 @@ pub(crate) fn stable_ref(instance: &InstanceId, account: &AccountId, id: Uuid) -
     .unwrap_or_default()
 }
 
+/// Organization id by id or name (exact match first, then ignoring case).
 fn find_org(s: &Snapshot, org: &str) -> Result<Uuid, String> {
     let id = Uuid::parse_str(org).ok();
     s.org_names
@@ -679,6 +717,7 @@ fn find_org(s: &Snapshot, org: &str) -> Result<Uuid, String> {
         .ok_or_else(|| format!("no organization `{org}`"))
 }
 
+/// Reads the metadata of one account.
 async fn snapshot_of(
     account: &AccountId,
     instance: &InstanceId,

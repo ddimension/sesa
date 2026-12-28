@@ -32,6 +32,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::{EventSource, SessionEvent};
 
 /// Session notifications of Windows.
+#[derive(Debug)]
 pub struct WtsSource;
 
 /// The event a window message stands for, like the logind signals.
@@ -53,10 +54,12 @@ fn translate(msg: u32, wparam: WPARAM) -> Option<SessionEvent> {
     }
 }
 
+/// Channel the session events go to.
 type Sender = mpsc::UnboundedSender<SessionEvent>;
 
 /// What the window procedure knows about its window.
 struct State {
+    /// Receiver of the translated events.
     events: Sender,
     /// Set by [`Window::close`]; no message can set it.
     closing: Arc<AtomicBool>,
@@ -65,6 +68,7 @@ struct State {
 /// Time before a watch that ended on its own is started again.
 const RESTART_DELAY: Duration = Duration::from_secs(1);
 
+/// Window procedure: forwards session and power messages as events.
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -96,6 +100,7 @@ unsafe extern "system" fn window_proc(
 }
 
 /// Creates the window, reports its handle, and runs until the message loop ends.
+#[expect(clippy::borrow_as_ptr, reason = "plain pointers to local Win32 structs")]
 fn message_loop(state: State, ready: oneshot::Sender<io::Result<usize>>) {
     let class: Vec<u16> = "sesad-session-watch\0".encode_utf16().collect();
     // SAFETY: the handle of this executable.
@@ -162,7 +167,9 @@ fn message_loop(state: State, ready: oneshot::Sender<io::Result<usize>>) {
 
 /// A running watch.
 struct Window {
+    /// Window handle.
     handle: usize,
+    /// Marks the close as intended.
     closing: Arc<AtomicBool>,
     /// Completes when the window thread has ended.
     ended: oneshot::Receiver<()>,
@@ -250,6 +257,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(clippy::borrow_as_ptr, reason = "plain out-parameter of the Win32 call")]
     async fn the_window_delivers_events_and_closes() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let window = start(tx).await.unwrap();

@@ -34,10 +34,19 @@ use crate::{Inner, bad, err};
 /// confirmation marker).
 pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
 
+/// Final result of a pending request.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    Approved { grant_id: Option<GrantId>, agent_id: Option<AgentId> },
+    /// Approved, possibly creating a grant or agent.
+    Approved {
+        /// Grant that serves the request.
+        grant_id: Option<GrantId>,
+        /// Agent created by a pairing.
+        agent_id: Option<AgentId>,
+    },
+    /// The approver refused.
     Denied,
+    /// Nobody decided in time.
     TimedOut,
 }
 
@@ -47,7 +56,9 @@ pub(crate) const MAX_COMMAND_PATTERN: usize = 512;
 /// Approver-chosen restrictions of a new grant.
 #[derive(Debug, Clone, Default)]
 pub struct ApproverGrantOpts {
+    /// Output restriction of the grant.
     pub output_mode: sesa_core::model::OutputMode,
+    /// Commands the grant is limited to.
     pub command_pattern: Option<String>,
     /// Extend this existing grant instead of creating a new one.
     pub extend_grant: Option<GrantId>,
@@ -73,9 +84,9 @@ pub struct ApproverGrantOpts {
 /// relay host of a remote request (ADR 0016).
 fn new_bindings(b: Option<Bindings>, opts: &ApproverGrantOpts) -> Bindings {
     let mut b = b.unwrap_or_default();
-    b.container = b.container.and_then(|c| c.normalized());
+    b.container = b.container.and_then(sesa_core::container::ContainerBinding::normalized);
     if b.host.is_none() {
-        b.host = opts.remote_host.clone();
+        b.host.clone_from(&opts.remote_host);
     }
     b
 }
@@ -97,7 +108,11 @@ pub(crate) fn suggested_bindings(
         container: if caller.remote {
             None
         } else {
-            caller.container.as_ref().filter(|k| !k.reported).and_then(|k| k.suggested_binding())
+            caller
+                .container
+                .as_ref()
+                .filter(|k| !k.reported)
+                .and_then(sesa_core::container::ContainerInfo::suggested_binding)
         },
         ..Bindings::default()
     };
@@ -107,11 +122,17 @@ pub(crate) fn suggested_bindings(
 /// What the broker remembers about an access request.
 #[derive(Debug, Clone)]
 pub struct AccessCtx {
+    /// Input of the policy evaluation.
     pub req: AccessRequest,
+    /// Account holding the item.
     pub account: AccountId,
+    /// Backend id of the item.
     pub item_id: Uuid,
+    /// Full reference to the item.
     pub resolved: ItemRef,
+    /// Item name shown to the approver and audited.
     pub display: String,
+    /// The item requires a master password re-prompt.
     pub reprompt: bool,
     /// Dry run: serve no values and count no use.
     pub dry_run: bool,
@@ -138,19 +159,31 @@ pub struct AccessCtx {
 /// What the broker remembers about an item-less request until the approver picked the item.
 #[derive(Debug, Clone)]
 pub struct PickCtx {
+    /// Id of the pending request.
     pub id: RequestId,
+    /// Requesting agent.
     pub agent_id: AgentId,
+    /// Names the picked fields must fill.
     pub targets: Vec<TargetSpec>,
+    /// Search term prefilled in the picker.
     pub hint: Option<String>,
     /// `uri:` request with several matches: the URI and the items the approver may pick.
     pub uri: Option<String>,
+    /// Items the approver may pick for it, as `(account, item id)`.
     pub candidates: Vec<(AccountId, Uuid)>,
+    /// Reason given by the agent.
     pub reason: String,
+    /// Reveal or exec.
     pub mode: AccessMode,
+    /// Who sent the request.
     pub caller: CallerContext,
+    /// Command of an exec request.
     pub command: Option<String>,
+    /// Create the grant but serve no values.
     pub dry_run: bool,
+    /// Time of the request.
     pub created_at: DateTime<Utc>,
+    /// Template names of files to render.
     pub renders: Vec<String>,
     /// Set for docker / git credential-helper requests (ADR 0017).
     pub helper: Option<Box<sesa_ipc::proto::HelperInfo>>,
@@ -168,77 +201,109 @@ pub struct PickCtx {
 /// What a login pick decides.
 #[derive(Debug, Clone)]
 pub struct LoginPick {
+    /// Target host.
     pub hostname: String,
+    /// Target port.
     pub port: u16,
+    /// Key or password login.
     pub kind: crate::sshagent::LoginKind,
 }
 
 /// One part of a multi-part request.
 #[derive(Debug, Clone)]
 pub struct MultiPart {
+    /// Resolved access of this part.
     pub ctx: AccessCtx,
     /// `Some`: already covered by this live grant; `None`: needs approval for `why`.
     pub covered: Option<GrantId>,
+    /// Why it needs approval.
     pub why: ApprovalReason,
 }
 
 /// What the broker remembers about a multi-part request until it is decided.
 #[derive(Debug, Clone)]
 pub struct MultiCtx {
+    /// Id of the pending request.
     pub id: RequestId,
+    /// Requesting agent.
     pub agent_id: AgentId,
+    /// Who sent the request.
     pub caller: CallerContext,
+    /// Reason given by the agent.
     pub reason: String,
+    /// Reveal or exec.
     pub mode: AccessMode,
+    /// Command of an exec request.
     pub command: Option<String>,
+    /// Create grants but serve no values.
     pub dry_run: bool,
+    /// Time of the request.
     pub created_at: DateTime<Utc>,
+    /// Template names of files to render.
     pub renders: Vec<String>,
+    /// The individual accesses.
     pub parts: Vec<MultiPart>,
     /// Merged item-less part (targets of all item-less parts), if any.
     pub pick: Option<PickCtx>,
 }
 
+/// What a pending request is, with the state needed to decide it.
 #[derive(Debug, Clone)]
 #[allow(clippy::large_enum_variant)] // pairings are rare and short-lived
 pub enum EntryKind {
+    /// Access to a known item.
     Access {
+        /// The resolved request.
         ctx: Box<AccessCtx>,
+        /// Why it needs approval.
         why: ApprovalReason,
     },
     /// Item-less request waiting for the approver's item and mapping.
     PickItem {
+        /// The request so far.
         ctx: Box<PickCtx>,
     },
     /// Combined request with several parts.
     Multi {
+        /// All its parts.
         ctx: Box<MultiCtx>,
     },
     /// An approved multi-part request: every part with the grant that serves it
     /// (`None`: re-check the handle at serve time).
     MultiApproved {
+        /// Requesting agent.
         agent_id: AgentId,
+        /// Parts and their grants.
         parts: Vec<(AccessCtx, Option<GrantId>)>,
     },
     /// Capture-only command waiting for approval (no secret access).
     CaptureCommand {
+        /// Requesting agent.
         agent_id: AgentId,
+        /// Command line to approve.
         command: String,
     },
     /// A Send share request waiting for the approver (ADR 0015); never covered by a grant.
     Send {
+        /// What to share.
         ctx: Box<crate::send::SendCtx>,
     },
     /// An approved Send share request: what the agent may collect (once).
     SendDone {
+        /// Requesting agent.
         agent_id: AgentId,
+        /// Result to hand out.
         done: Box<crate::send::SendDone>,
     },
+    /// A new agent, relay or workload asks to register.
     Pairing {
+        /// Name proposed by the client.
         display_name: String,
         /// Base64 Ed25519 public key (validated); `None` = bearer token pairing.
         public_key: Option<String>,
+        /// Project directory of the agent.
         project: Option<std::path::PathBuf>,
+        /// Self-declared kind of agent.
         agent_type: Option<String>,
         /// Resolved scope proposal of the agent.
         proposed_scope: Vec<sesa_core::scope::ScopeEntry>,
@@ -250,12 +315,19 @@ pub enum EntryKind {
     },
 }
 
+/// One pending or recently resolved request.
 struct Entry {
+    /// What approvers see.
     pending: PendingApproval,
+    /// State needed to decide it.
     kind: EntryKind,
+    /// Publishes the outcome to waiters.
     tx: watch::Sender<Option<Outcome>>,
+    /// Bearer token of a pairing until it is collected once.
     token: Option<SecretString>,
+    /// An approved decision has already been delivered.
     claimed: bool,
+    /// When it was decided; `None` while open.
     resolved_at: Option<DateTime<Utc>>,
     /// Text for the agent when the request was denied automatically (request review).
     deny_reason: Option<String>,
@@ -263,16 +335,26 @@ struct Entry {
     llm_req: Option<crate::review::llm::LlmRequest>,
 }
 
+/// Pending requests in memory.
 #[derive(Default)]
 pub struct Broker {
+    /// Entries by request id.
     entries: Mutex<HashMap<RequestId, Entry>>,
 }
 
+impl std::fmt::Debug for Broker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Broker").finish_non_exhaustive()
+    }
+}
+
 impl Broker {
+    /// Locks the entries despite poisoning.
     fn m(&self) -> std::sync::MutexGuard<'_, HashMap<RequestId, Entry>> {
-        self.entries.lock().unwrap_or_else(|e| e.into_inner())
+        self.entries.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Registers a new open request.
     pub(crate) fn insert(&self, pending: PendingApproval, kind: EntryKind) {
         let (tx, _) = watch::channel(None);
         self.m().insert(
@@ -334,10 +416,12 @@ impl Broker {
         }
     }
 
+    /// Text of an automatic denial.
     pub(crate) fn deny_reason(&self, id: RequestId) -> Option<String> {
         self.m().get(&id).and_then(|e| e.deny_reason.clone())
     }
 
+    /// Open requests.
     pub fn list(&self) -> Vec<PendingApproval> {
         let mut v: Vec<_> = self
             .m()
@@ -362,6 +446,7 @@ impl Broker {
             .map(|(id, _)| *id)
     }
 
+    /// Number of open pairing requests.
     pub fn pending_pairings(&self) -> usize {
         self.m()
             .values()
@@ -369,6 +454,7 @@ impl Broker {
             .count()
     }
 
+    /// Kind and view of an open request.
     pub(crate) fn open_kind(&self, id: RequestId) -> Option<(EntryKind, PendingApproval)> {
         self.m()
             .get(&id)
@@ -454,15 +540,18 @@ impl Broker {
         Some(e.kind.clone())
     }
 
+    /// Hands out a pairing token once.
     fn take_token(&self, id: RequestId) -> Option<SecretString> {
         self.m().get_mut(&id).and_then(|e| e.token.take())
     }
 
+    /// Drops requests resolved longer than `keep` ago.
     pub fn prune(&self, now: DateTime<Utc>, keep: chrono::Duration) {
         self.m().retain(|_, e| e.resolved_at.is_none_or(|t| now - t < keep));
     }
 }
 
+/// Waits until the request is decided.
 pub(crate) async fn wait_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Outcome {
     loop {
         let cur = rx.borrow().clone();
@@ -475,7 +564,8 @@ pub(crate) async fn wait_outcome(mut rx: watch::Receiver<Option<Outcome>>) -> Ou
     }
 }
 
-fn reason_text(why: ApprovalReason) -> &'static str {
+/// Audit and prompt text for an approval reason.
+const fn reason_text(why: ApprovalReason) -> &'static str {
     match why {
         ApprovalReason::LeaseExpired => "lease expired",
         ApprovalReason::GrantExpired => "grant expired",
@@ -502,6 +592,7 @@ fn kind_agent_id(kind: &EntryKind) -> Option<AgentId> {
     }
 }
 
+/// Copies the agent and item of a request into an audit event.
 pub(crate) fn audit_subject(ev: &mut sesa_core::model::AuditEvent, kind: &EntryKind) {
     match kind {
         EntryKind::Access { ctx, .. } => {
@@ -528,6 +619,7 @@ fn render_note(renders: &[String]) -> String {
     if renders.is_empty() { String::new() } else { format!("; renders={}", renders.join(",")) }
 }
 
+/// Union of two mappings, without duplicates.
 fn merge_mappings(old: &Mapping, new: &Mapping) -> Mapping {
     let mut entries = old.entries().to_vec();
     for e in new.entries() {
@@ -539,6 +631,7 @@ fn merge_mappings(old: &Mapping, new: &Mapping) -> Mapping {
 }
 
 impl Inner {
+    /// Denies the request after `approval_timeout_secs`.
     pub(crate) fn schedule_timeout(self: &Arc<Self>, id: RequestId) {
         let secs = self.cfg().policy.approval_timeout_secs;
         let me = self.clone();
@@ -548,6 +641,7 @@ impl Inner {
         });
     }
 
+    /// Times out a request that is still open.
     fn expire_request(&self, id: RequestId) {
         let Some((kind, _)) = self.broker.open_kind(id) else {
             return;
@@ -632,6 +726,7 @@ impl Inner {
     }
 
     /// Registers an access approval request and notifies approvers.
+    #[expect(clippy::too_many_lines, reason = "builds one pending request")]
     pub fn submit_access(
         self: &Arc<Self>,
         ctx: AccessCtx,
@@ -722,7 +817,7 @@ impl Inner {
             review_state: llm_state,
             review: None,
             deep_available: self.deep_available(llm_req.is_some()),
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -806,7 +901,7 @@ impl Inner {
             review_state: llm_state,
             review: None,
             deep_available: self.deep_available(llm_req.is_some()),
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -844,6 +939,7 @@ impl Inner {
     }
 
     /// Registers an item-less request and notifies approvers.
+    #[expect(clippy::too_many_lines, reason = "builds one pending request")]
     pub fn submit_pick(self: &Arc<Self>, ctx: PickCtx, agent_name: &str) -> RequestId {
         let now = self.clock.now();
         let id = ctx.id;
@@ -905,11 +1001,8 @@ impl Inner {
                     .candidates
                     .iter()
                     .map(|(a, i)| {
-                        let inst = self
-                            .accounts
-                            .get(a)
-                            .map(|e| e.instance.id.to_string())
-                            .unwrap_or_default();
+                        let inst =
+                            self.accounts.get(a).map_or_default(|e| e.instance.id.to_string());
                         format!("vw://{}/{}/{i}", encode_segment(&inst), encode_segment(a.as_str()))
                     })
                     .collect(),
@@ -928,7 +1021,7 @@ impl Inner {
             review_state: llm_state,
             review: None,
             deep_available: self.deep_available(llm_req.is_some()),
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -957,6 +1050,7 @@ impl Inner {
     }
 
     /// Registers a combined multi-part request and notifies approvers.
+    #[expect(clippy::too_many_lines, reason = "builds one pending request")]
     pub fn submit_multi(self: &Arc<Self>, ctx: MultiCtx, agent_name: &str) -> RequestId {
         let now = self.clock.now();
         let id = ctx.id;
@@ -1051,7 +1145,7 @@ impl Inner {
             review_state: llm_state,
             review: None,
             deep_available: self.deep_available(llm_req.is_some()),
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -1062,13 +1156,10 @@ impl Inner {
             ctx.parts.len() + usize::from(ctx.pick.is_some()),
             ctx.parts.iter().filter(|p| p.covered.is_none()).count()
                 + usize::from(ctx.pick.is_some()),
-            ctx.pick
-                .as_ref()
-                .map(|p| format!(
-                    ", item-less targets={}",
-                    p.targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(",")
-                ))
-                .unwrap_or_default(),
+            ctx.pick.as_ref().map_or_default(|p| format!(
+                ", item-less targets={}",
+                p.targets.iter().map(|t| t.target.as_str()).collect::<Vec<_>>().join(",")
+            )),
             render_note(&ctx.renders),
             crate::review::audit_note(&findings)
         ));
@@ -1122,10 +1213,10 @@ impl Inner {
                 workload: workload.clone(),
             },
             findings: Vec::new(),
-            review_state: Default::default(),
+            review_state: sesa_ipc::proto::ReviewState::default(),
             review: None,
             deep_available: false,
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         self.broker.insert(
@@ -1199,6 +1290,7 @@ impl Inner {
         }
     }
 
+    /// Waits for a pairing decision and hands out the token once.
     pub async fn pair_wait(self: &Arc<Self>, id: RequestId) -> Response {
         let Some(rx) = self.broker.subscribe(id, None) else {
             return err(ErrorCode::NotFound, "unknown pairing request");
@@ -1224,6 +1316,7 @@ impl Inner {
 
     /// Approver decision on a pending request.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "one dispatch over all request kinds")]
     pub async fn decide(
         self: &Arc<Self>,
         id: RequestId,
@@ -1328,7 +1421,7 @@ impl Inner {
                         let mut b = new_bindings(bindings, &opts);
                         // Agent-level project binding: the agent works only below its project.
                         if b.cwd_prefix.is_none() {
-                            b.cwd_prefix = project.clone();
+                            b.cwd_prefix.clone_from(project);
                         }
                         // A workload is not tied to the host of its first job (runners come
                         // and go): its grants are bound to hosts and claims instead.
@@ -1382,15 +1475,13 @@ impl Inner {
                         agent
                             .project
                             .as_ref()
-                            .map(|p| format!(" project={}", p.display()))
-                            .unwrap_or_default(),
-                        hub_gateway.map(|g| format!(" hub_gateway={g}")).unwrap_or_default()
+                            .map_or_default(|p| format!(" project={}", p.display())),
+                        hub_gateway.map_or_default(|g| format!(" hub_gateway={g}"))
                     ) + &agent
                         .relay
                         .as_ref()
                         .and_then(|r| r.trust)
-                        .map(|t| format!(" relay_trust={t}"))
-                        .unwrap_or_default(),
+                        .map_or_default(|t| format!(" relay_trust={t}")),
                 );
                 self.audit.record(ev);
                 let bearer = if public_key.is_some() || workload.is_some() {
@@ -1607,6 +1698,7 @@ impl Inner {
     /// Approves a capture-only command: once (no grant) or remembered as an `exec` grant
     /// with a command pattern. Never grants access to a secret.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::needless_pass_by_value, reason = "takes over the approver's decision inputs")]
     fn approve_capture_command(
         &self,
         request_id: RequestId,
@@ -1705,7 +1797,10 @@ impl Inner {
         Ok(Outcome::Approved { grant_id, agent_id: None })
     }
 
+    /// Applies an approved access decision: creates or extends the grant.
     #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_lines, reason = "one approval transaction")]
+    #[expect(clippy::needless_pass_by_value, reason = "takes over the approver's decision inputs")]
     fn approve_access(
         &self,
         ctx: &AccessCtx,
@@ -1870,7 +1965,13 @@ impl Inner {
             self.audit.record(ev);
         }
         let mut grant_id = None;
-        if !renewing {
+        if renewing {
+            let mut ev = self.ev(AuditKind::ApprovalGranted);
+            ev.agent_id = Some(agent.id);
+            ev.item = Some(ctx.display.clone());
+            ev.detail = Some("lease renewed".to_owned());
+            self.audit.record(ev);
+        } else {
             // By default an approval creates a new, independent grant; only an explicit
             // choice of the approver extends one of the agent's existing grants.
             let existing = match opts.extend_grant {
@@ -1899,7 +2000,7 @@ impl Inner {
                     // The approver changes the grant: a new generation (ADR 0039).
                     g.rev += 1;
                     g.mapping = merge_mappings(&g.mapping, &new_mapping);
-                    g.reason = ctx.req.reason.clone();
+                    g.reason.clone_from(&ctx.req.reason);
                     g.once = once;
                     g.expires_at = expires_at;
                     if let Some(b) = bindings {
@@ -1913,7 +2014,9 @@ impl Inner {
                         if b.host.is_some() {
                             g.bindings.host = b.host;
                         }
-                        if let Some(c) = b.container.and_then(|c| c.normalized()) {
+                        if let Some(c) =
+                            b.container.and_then(sesa_core::container::ContainerBinding::normalized)
+                        {
                             g.bindings.container = Some(c);
                         }
                         if !b.claims.is_empty() {
@@ -1922,7 +2025,7 @@ impl Inner {
                     }
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
-                    g.command_pattern = command_pattern.clone();
+                    g.command_pattern.clone_from(&command_pattern);
                     // An extension never clears the flag; it can only be set here.
                     g.confirm_each_use = g.confirm_each_use || opts.confirm_each_use;
                     g.status = GrantStatus::Active;
@@ -2001,12 +2104,6 @@ impl Inner {
             let _ =
                 self.events.send(Event::GrantChanged { grant_id: grant.id, status: grant.status });
             grant_id = Some(grant.id);
-        } else {
-            let mut ev = self.ev(AuditKind::ApprovalGranted);
-            ev.agent_id = Some(agent.id);
-            ev.item = Some(ctx.display.clone());
-            ev.detail = Some("lease renewed".to_owned());
-            self.audit.record(ev);
         }
         Ok(Outcome::Approved { grant_id, agent_id: None })
     }
@@ -2183,6 +2280,7 @@ impl Inner {
     }
 }
 
+/// Six characters without look-alikes, shown to compare the pairing on both sides.
 fn pairing_code() -> String {
     use rand::RngExt;
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

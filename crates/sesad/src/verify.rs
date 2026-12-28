@@ -40,7 +40,9 @@ const RATE_WINDOW: chrono::Duration = chrono::Duration::hours(1);
 pub struct VerifyCtx {
     /// The candidate bytes (text as UTF-8). Held in memory only; never logged or audited.
     pub candidate: Arc<Zeroizing<Vec<u8>>>,
+    /// Field to compare with.
     pub selector: FieldSelector,
+    /// Where the candidate came from.
     pub source: VerifySource,
     /// More compares than allowed within the hour: the approver sees a warning.
     pub many_compares: bool,
@@ -55,12 +57,14 @@ impl std::fmt::Debug for VerifyCtx {
     }
 }
 
+/// Removes control characters, caps the length and trims.
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>().trim().to_owned()
 }
 
 impl VerifyCtx {
     /// What the approver sees (no candidate).
+    #[must_use]
     pub fn info(&self, why: ApprovalReason) -> VerifyInfo {
         let source = match &self.source {
             VerifySource::File { path } => VerifySource::File { path: clean(path, 300) },
@@ -77,6 +81,7 @@ impl VerifyCtx {
     }
 
     /// Audit text: source kind and field (never the candidate).
+    #[must_use]
     pub fn audit_label(&self) -> String {
         format!("field={} source={}", self.selector, self.source.label())
     }
@@ -84,43 +89,74 @@ impl VerifyCtx {
 
 /// Parameters of [`Inner::verify_secret`].
 pub struct VerifyArgs {
+    /// Item reference.
     pub item: Option<String>,
+    /// Grant to use.
     pub grant: Option<GrantId>,
+    /// Field name.
     pub field: String,
+    /// Value to compare; never logged.
     pub candidate: SecretValue,
+    /// The candidate is base64 binary.
     pub binary: bool,
+    /// Where the candidate came from.
     pub source: VerifySource,
+    /// Reason shown to the approver.
     pub reason: String,
+    /// Block until decided.
     pub wait: bool,
+}
+
+impl std::fmt::Debug for VerifyArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyArgs")
+            .field("item", &self.item)
+            .field("grant", &self.grant)
+            .field("field", &self.field)
+            .field("binary", &self.binary)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Compares per agent, item and field within the last hour (in memory; a restart resets it).
 #[derive(Default)]
 pub struct VerifyLog(Mutex<HashMap<String, Vec<DateTime<Utc>>>>);
 
-impl VerifyLog {
-    fn m(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<DateTime<Utc>>>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+impl std::fmt::Debug for VerifyLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VerifyLog").finish_non_exhaustive()
     }
+}
+
+impl VerifyLog {
+    /// A poisoned lock is still used.
+    fn m(&self) -> std::sync::MutexGuard<'_, HashMap<String, Vec<DateTime<Utc>>>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+    /// Rate limit key.
     fn key(agent: AgentId, account: &AccountId, item: Uuid, sel: &FieldSelector) -> String {
         format!("{agent}/{account}/{item}/{sel}")
     }
+    /// Number of compares within the window; drops older ones.
     fn count(&self, key: &str, now: DateTime<Utc>) -> usize {
         let mut m = self.m();
         let Some(v) = m.get_mut(key) else { return 0 };
         v.retain(|t| now - *t < RATE_WINDOW);
         v.len()
     }
+    /// Counts a compare.
     fn record(&self, key: String, now: DateTime<Utc>) {
         let mut m = self.m();
         m.retain(|_, v| v.last().is_some_and(|t| now - *t < RATE_WINDOW));
         m.entry(key).or_default().push(now);
     }
+    /// Restarts the window.
     fn clear(&self, key: &str) {
         self.m().remove(key);
     }
 }
 
+/// Random per-process key, so tags are useless outside this process.
 fn mac_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
@@ -131,10 +167,12 @@ fn mac_key() -> &'static [u8; 32] {
     })
 }
 
+/// Tag under the process key.
 fn tag(bytes: &[u8]) -> [u8; 32] {
     tag_with(mac_key(), bytes)
 }
 
+/// HMAC-SHA256 of `bytes` under `key`.
 fn tag_with(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
     let mut m = Hmac::<Sha256>::new_from_slice(key).unwrap_or_else(|_| unreachable!());
     m.update(bytes);
@@ -148,6 +186,10 @@ pub(crate) fn equal_ct(a: &[u8], b: &[u8]) -> bool {
 
 impl Inner {
     /// `verify_secret`: covered by a live grant, otherwise a compare-only approval.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub async fn verify_secret(
         self: &Arc<Self>,
         agent_id: AgentId,

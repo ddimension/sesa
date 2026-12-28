@@ -2,6 +2,13 @@
 //! daemon. The verifier is injected, so the logic runs on every platform. Mock backend, dummy
 //! data only.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::sync::{Arc, Mutex};

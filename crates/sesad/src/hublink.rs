@@ -56,6 +56,7 @@ const RETRY_MAX: Duration = Duration::from_secs(30);
 /// One attached hub (the record on disk).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attach {
+    /// Local name of the hub.
     pub name: String,
     /// ssh destination; `None` = the user keeps the forward up himself.
     #[serde(default)]
@@ -69,12 +70,15 @@ pub struct Attach {
     pub hub_id: Option<String>,
 }
 
+/// Content of the records file.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Records {
+    /// Attached hubs.
     #[serde(default)]
     hubs: Vec<Attach>,
 }
 
+/// Replaces `path` through a temporary file that is private to the user.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let tmp = path.with_extension("tmp");
@@ -90,9 +94,12 @@ pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// Reference to the vault item that holds the approver key. Never the key itself.
 pub const REF_FILE: &str = "hub-approver.ref";
 
+/// Where the approver key lives.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct KeyRef {
+    /// Account holding the item.
     account: String,
+    /// Vault item id.
     item_id: uuid::Uuid,
     /// Public key line (not secret): shown while the vault is locked.
     public_key: String,
@@ -105,10 +112,12 @@ pub enum KeyErr {
     Locked(String),
     /// No key exists yet and none was asked for.
     NoKey,
+    /// Any other failure.
     Other(String),
 }
 
 impl KeyErr {
+    /// Message for the user.
     pub(crate) fn text(&self) -> String {
         match self {
             Self::Locked(a) => format!(
@@ -120,6 +129,7 @@ impl KeyErr {
     }
 }
 
+/// Ed25519 seed of an OpenSSH private key.
 fn seed_of(pem: &str) -> Result<[u8; 32], String> {
     let k = ssh_key::PrivateKey::from_openssh(pem.trim())
         .map_err(|_| "the approver key item is not an OpenSSH private key".to_owned())?;
@@ -150,6 +160,7 @@ fn item_for(key: &SigningKey, desktop_id: &str) -> Result<sesa_backend::CreateIt
 }
 
 /// `ssh-ed25519 AAAA... sesa-approver@<comment>` of the key.
+#[must_use]
 pub fn public_line(key: &SigningKey, comment: &str) -> String {
     core_hub::ed25519_line(key.verifying_key().as_bytes(), comment)
 }
@@ -157,20 +168,29 @@ pub fn public_line(key: &SigningKey, comment: &str) -> String {
 // ---------------------------------------------------------------------------------------------
 // State of the links
 
+/// Connection state of one hub link, as reported in the status.
 #[derive(Debug, Clone)]
 struct LinkState {
+    /// `connecting`, `attached` and so on.
     state: &'static str,
+    /// When the state began.
     since: DateTime<Utc>,
+    /// Last failure.
     last_error: Option<String>,
+    /// This desktop may unlock the hub.
     can_unlock: bool,
+    /// Whether the hub is locked, if known.
     locked: Option<bool>,
+    /// Pending approvals on the hub.
     pending: u32,
+    /// Id the hub reported.
     hub_id: Option<String>,
     /// Build version the hub reported in its handshake (`sesa doctor`).
     hub_version: Option<String>,
 }
 
 impl LinkState {
+    /// Initial connecting state.
     fn new() -> Self {
         Self {
             state: "connecting",
@@ -185,24 +205,33 @@ impl LinkState {
     }
 }
 
+/// Requests awaiting responses, by id.
 type PendingMap = Mutex<BTreeMap<u64, mpsc::UnboundedSender<Response>>>;
 
 /// The live connection to a hub.
 pub(crate) struct HubConn {
+    /// Write half of the connection; the lock keeps frames whole.
     wr: tokio::sync::Mutex<LocalWriteHalf>,
+    /// Id of the next request.
     next: AtomicU64,
+    /// Calls in flight.
     pending: PendingMap,
+    /// Set when the connection is gone.
     closed: AtomicBool,
 }
 
 /// Responses of one request to the hub.
 pub(crate) struct HubStream {
+    /// Request id.
     id: u64,
+    /// Its responses.
     rx: mpsc::UnboundedReceiver<Response>,
+    /// Connection it runs on.
     conn: Arc<HubConn>,
 }
 
 impl HubStream {
+    /// Next response; `None` when closed.
     pub(crate) async fn next(&mut self) -> Option<Response> {
         self.rx.recv().await
     }
@@ -210,18 +239,23 @@ impl HubStream {
 
 impl Drop for HubStream {
     fn drop(&mut self) {
-        self.conn.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.id);
+        self.conn
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.id);
     }
 }
 
 impl HubConn {
+    /// Sends a request and returns its response stream.
     async fn call_stream(self: &Arc<Self>, body: Request) -> Result<HubStream, String> {
         if self.closed.load(Ordering::SeqCst) {
             return Err("the connection to the hub is closed".into());
         }
         let id = self.next.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = mpsc::unbounded_channel();
-        self.pending.lock().unwrap_or_else(|e| e.into_inner()).insert(id, tx);
+        self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, tx);
         let stream = HubStream { id, rx, conn: self.clone() };
         let mut wr = self.wr.lock().await;
         write_frame(&mut *wr, &RequestEnvelope { id, body })
@@ -230,6 +264,7 @@ impl HubConn {
         Ok(stream)
     }
 
+    /// Sends a request and awaits the first response.
     async fn call(self: &Arc<Self>, body: Request) -> Result<Response, String> {
         let mut s = self.call_stream(body).await?;
         s.next().await.ok_or_else(|| "the hub closed the connection".to_owned())
@@ -238,24 +273,31 @@ impl HubConn {
 
 /// One attached hub: its record, state and supervisor task.
 pub(crate) struct Link {
+    /// Attach record.
     pub rec: Attach,
+    /// Local end of the forward.
     socket: PathBuf,
     /// Carried over `sesa link-stdio` (else the ssh forward, or one the user manages).
     stdio: bool,
+    /// State reported in the status.
     state: Mutex<LinkState>,
+    /// Current connection.
     conn: Mutex<Option<Arc<HubConn>>>,
     /// Id of the hub, pinned at the first accepted handshake (this process lifetime and file).
     pinned: Mutex<Option<String>>,
     /// Wakes the supervisor (retry now).
     retry: Notify,
+    /// Supervision task.
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Link {
+    /// Locks the state despite poisoning.
     fn st(&self) -> std::sync::MutexGuard<'_, LinkState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// View for clients.
     fn info(&self) -> HubTargetInfo {
         let s = self.st().clone();
         HubTargetInfo {
@@ -274,33 +316,45 @@ impl Link {
         }
     }
 
+    /// Current connection.
     fn live(&self) -> Option<Arc<HubConn>> {
-        self.conn.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 }
 
 /// All links of the daemon.
 #[derive(Default)]
 pub struct HubLinks {
+    /// Links by name.
     links: Mutex<BTreeMap<String, Arc<Link>>>,
     /// The approver key, only while the account that holds it is unlocked (dropped on lock).
     key: Mutex<Option<SigningKey>>,
     /// Serializes loading/creating/migrating the key.
     key_lock: tokio::sync::Mutex<()>,
+    /// Task following vault events.
     watch: Mutex<Option<JoinHandle<()>>>,
     /// The stdio links to `sesa remote` hosts ([`crate::stdiolink`]).
     remote: Mutex<BTreeMap<String, Arc<RemoteLink>>>,
 }
 
+impl std::fmt::Debug for HubLinks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HubLinks").finish_non_exhaustive()
+    }
+}
+
 impl HubLinks {
+    /// Locks the links despite poisoning.
     fn m(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<Link>>> {
-        self.links.lock().unwrap_or_else(|e| e.into_inner())
+        self.links.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// The `sesa remote` links; a poisoned lock is still used.
     fn rm(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Arc<RemoteLink>>> {
-        self.remote.lock().unwrap_or_else(|e| e.into_inner())
+        self.remote.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Stores a remote link and returns the one it replaces.
     pub(crate) fn remote_insert(
         &self,
         name: &str,
@@ -309,26 +363,33 @@ impl HubLinks {
         self.rm().insert(name.to_owned(), link)
     }
 
+    /// Removes and returns the remote link of that name.
     pub(crate) fn remote_remove(&self, name: &str) -> Option<Arc<RemoteLink>> {
         self.rm().remove(name)
     }
 
+    /// All remote links.
     pub(crate) fn remote_all(&self) -> Vec<Arc<RemoteLink>> {
         self.rm().values().cloned().collect()
     }
 
+    /// Marks an item as reserved by the daemon.
+    #[expect(clippy::unused_self, reason = "kept as a method of the links")]
     fn reserved_add(&self, id: uuid::Uuid, accounts: &crate::AccountManager) {
         accounts.reserved().add(id);
     }
 
+    /// Whether the key is in memory.
     pub(crate) fn has_key(&self) -> bool {
-        self.key.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+        self.key.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
     }
 
+    /// Drops the key.
     fn clear_key(&self) {
-        *self.key.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.key.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
+    /// One link.
     fn get(&self, name: &str) -> Option<Arc<Link>> {
         self.m().get(name).cloned()
     }
@@ -336,24 +397,28 @@ impl HubLinks {
     /// Stops every link (daemon shutdown).
     pub fn stop(&self) {
         self.clear_key();
-        if let Some(t) = self.watch.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(t) = self.watch.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
             t.abort();
         }
         for (_, l) in std::mem::take(&mut *self.rm()) {
             l.stop();
         }
         for (_, l) in std::mem::take(&mut *self.m()) {
-            if let Some(t) = l.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            if let Some(t) = l.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+            {
                 t.abort();
             }
         }
     }
 }
 
+/// No control characters, at most `max`.
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
+/// Host name claimed toward hubs.
 fn local_hostname(inner: &Inner) -> String {
     let h: String = inner
         .hostname
@@ -367,18 +432,20 @@ fn local_hostname(inner: &Inner) -> String {
 }
 
 impl Inner {
+    /// Path of the records file.
     fn hub_records_path(&self) -> PathBuf {
         self.state_dir.join(RECORDS_FILE)
     }
 
+    /// Attach records; empty if unreadable.
     fn read_records(&self) -> Vec<Attach> {
         std::fs::read_to_string(self.hub_records_path())
             .ok()
             .and_then(|t| serde_json::from_str::<Records>(&t).ok())
-            .map(|r| r.hubs)
-            .unwrap_or_default()
+            .map_or_default(|r| r.hubs)
     }
 
+    /// Saves the records.
     fn write_records(&self, hubs: Vec<Attach>) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(&Records { hubs }).unwrap_or_default();
         write_private(&self.hub_records_path(), text.as_bytes())
@@ -393,6 +460,7 @@ impl Inner {
             .join(format!("{name}.sock"))
     }
 
+    /// Stored reference to the key item.
     fn key_ref(&self) -> Option<KeyRef> {
         std::fs::read_to_string(self.state_dir.join(REF_FILE))
             .ok()
@@ -402,9 +470,15 @@ impl Inner {
     /// The approver key: from memory, else from the vault item while its account is unlocked.
     /// `create` makes a new key (and the item) when there is none; a legacy `hub-approver.key`
     /// file is imported into the vault and deleted (ADR 0028).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "load, create and migrate share one lock and one flow"
+    )]
     pub(crate) async fn approver_key(&self, create: bool) -> Result<SigningKey, KeyErr> {
         let _g = self.hublinks.key_lock.lock().await;
-        if let Some(k) = self.hublinks.key.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if let Some(k) =
+            self.hublinks.key.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        {
             return Ok(k);
         }
         let rf = self.key_ref();
@@ -501,10 +575,12 @@ impl Inner {
             key = Some(k);
         }
         let k = key.ok_or(KeyErr::NoKey)?;
-        *self.hublinks.key.lock().unwrap_or_else(|e| e.into_inner()) = Some(k.clone());
+        *self.hublinks.key.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(k.clone());
         Ok(k)
     }
 
+    /// Sends the link state to approvers.
     fn emit_hub_state(&self, link: &Link) {
         let _ = self.events.send(Event::HubState { target: link.info() });
     }
@@ -523,7 +599,7 @@ impl Inner {
                 let Event::LockStateChanged { account, status } = ev else {
                     continue;
                 };
-                let holds = me.key_ref().map(|r| r.account == account.to_string()).unwrap_or(true);
+                let holds = me.key_ref().is_none_or(|r| r.account == account.to_string());
                 if !holds {
                     continue;
                 }
@@ -541,9 +617,10 @@ impl Inner {
                 }
             }
         });
-        self.hublinks.watch.lock().unwrap_or_else(|e| e.into_inner()).replace(task);
+        self.hublinks.watch.lock().unwrap_or_else(std::sync::PoisonError::into_inner).replace(task);
     }
 
+    /// Starts the supervisor of a link.
     fn hub_link_spawn(self: &Arc<Self>, rec: Attach) {
         let stdio = self.stdio_links() && rec.ssh.is_some();
         if cfg!(windows) && !stdio {
@@ -562,14 +639,16 @@ impl Inner {
             task: Mutex::new(None),
         });
         let task = tokio::spawn(supervise(self.clone(), link.clone()));
-        *link.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        *link.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
         if let Some(old) = self.hublinks.m().insert(link.rec.name.clone(), link)
-            && let Some(t) = old.task.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Some(t) =
+                old.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
         {
             t.abort();
         }
     }
 
+    /// Whether links are carried over `sesa link-stdio` instead of an ssh forward.
     fn stdio_links(&self) -> bool {
         self.cfg().ssh_forward.link.effective() == LinkMode::Stdio
     }
@@ -605,6 +684,7 @@ impl Inner {
         (targets, versions)
     }
 
+    /// Lists attached hubs.
     pub(crate) fn hub_targets(&self) -> Response {
         // Public part only: known while the vault is locked, from the reference record.
         let public_key = self.key_ref().map(|r| r.public_key);
@@ -612,6 +692,7 @@ impl Inner {
         Response::HubTargets { public_key, targets }
     }
 
+    /// Attaches a hub.
     pub(crate) async fn hub_attach(
         self: &Arc<Self>,
         name: String,
@@ -691,6 +772,7 @@ impl Inner {
         }
     }
 
+    /// Detaches a hub.
     pub(crate) async fn hub_detach(self: &Arc<Self>, name: String) -> Response {
         let _g = self.op_lock.lock().await;
         let mut recs = self.read_records();
@@ -703,7 +785,7 @@ impl Inner {
             return internal(&e);
         }
         if let Some(l) = self.hublinks.m().remove(&name)
-            && let Some(t) = l.task.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Some(t) = l.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
         {
             t.abort();
         }
@@ -786,7 +868,7 @@ impl Inner {
                 format!(
                     "hub `{hub}` is not connected ({}{})",
                     s.state,
-                    s.last_error.map(|e| format!(": {e}")).unwrap_or_default()
+                    s.last_error.map_or_default(|e| format!(": {e}"))
                 ),
             );
         };
@@ -828,7 +910,7 @@ fn version_triple(v: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// The first sesad version that knows `req` (the proxy does not send it to an older hub).
-fn request_min_version(req: &Request) -> Option<(&'static str, (u32, u32, u32))> {
+const fn request_min_version(req: &Request) -> Option<(&'static str, (u32, u32, u32))> {
     // Only approver requests get here (`hub_proxy` rejects agent requests such as ssh_exec
     // before this check), so those are the only ones listed.
     match req {
@@ -899,12 +981,14 @@ fn ssh_command(program: &OsString, alias: &str) -> tokio::process::Command {
 }
 
 /// Name of the managed ssh host block of hub `name`.
+#[must_use]
 pub fn ssh_alias(name: &str) -> String {
     format!("sesa-hub-{name}")
 }
 
 /// Most bytes of ssh stderr kept per process, and most characters of the reported error.
 const STDERR_KEEP: usize = 2048;
+/// Longest reported error.
 const ERROR_MAX: usize = 2000;
 
 /// The last lines of an ssh error output (printable, at most [`ERROR_MAX`] characters, oldest
@@ -965,7 +1049,7 @@ pub(crate) fn collect_stderr(
             if n == 0 {
                 break;
             }
-            let mut g = buf.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = buf.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             g.push_str(&String::from_utf8_lossy(&b[..n]));
             if g.len() > 2 * STDERR_KEEP {
                 let cut = g.len() - STDERR_KEEP;
@@ -984,26 +1068,29 @@ fn forward_hint(stderr: &str) -> Option<&'static str> {
 
 /// The supervised ssh process and what it printed.
 struct SshProc {
+    /// ssh process.
     child: tokio::process::Child,
+    /// Stderr tail.
     err: Arc<Mutex<String>>,
+    /// Task reading stderr.
     reader: Option<JoinHandle<()>>,
+    /// Start time.
     started: std::time::Instant,
 }
 
 impl SshProc {
     /// The process ended (or is killed here): its status and complete stderr tail.
     async fn reap(mut self) -> String {
-        let status = match self.child.try_wait() {
-            Ok(Some(s)) => Some(s),
-            _ => {
-                let _ = self.child.kill().await;
-                self.child.wait().await.ok()
-            }
+        let status = if let Ok(Some(s)) = self.child.try_wait() {
+            Some(s)
+        } else {
+            let _ = self.child.kill().await;
+            self.child.wait().await.ok()
         };
         if let Some(r) = self.reader.take() {
             let _ = tokio::time::timeout(Duration::from_millis(500), r).await;
         }
-        let text = self.err.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let text = self.err.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         quick_exit_text(status, &text, self.started.elapsed())
     }
 }
@@ -1018,6 +1105,7 @@ impl Inner {
     }
 }
 
+/// Keeps one hub link connected until its task is aborted, waiting longer after each failure.
 async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
     if link.stdio {
         return supervise_stdio(inner, link).await;
@@ -1063,39 +1151,36 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
         // Wait for the forward socket (ssh creates it when the connection is up).
         let mut stream = None;
         for _ in 0..40 {
-            match LocalStream::connect(&link.socket).await {
-                Ok(s) => {
-                    stream = Some(s);
-                    break;
-                }
-                Err(_) => {
-                    if let Some(p) = ssh.as_mut()
-                        && p.child.try_wait().ok().flatten().is_some()
-                    {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(250)).await;
-                }
+            if let Ok(s) = LocalStream::connect(&link.socket).await {
+                stream = Some(s);
+                break;
             }
+            if let Some(p) = ssh.as_mut()
+                && p.child.try_wait().ok().flatten().is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let session_started = std::time::Instant::now();
-        let outcome = match stream {
-            Some(s) => session(&inner, &link, s).await,
-            None => {
-                // ssh ended before the forward came up: report its status and last lines.
-                if let Some(p) = ssh.take_if(|p| p.child.try_wait().ok().flatten().is_some()) {
-                    let msg = p.reap().await;
-                    inner.link_failed(&link, &msg);
-                }
-                Err(("ssh_down", {
-                    link.st()
-                        .last_error
-                        .clone()
-                        .unwrap_or_else(|| format!("no connection to {}", link.socket.display()))
-                }))
+        let outcome = if let Some(s) = stream {
+            session(&inner, &link, s).await
+        } else {
+            // ssh ended before the forward came up: report its status and last lines.
+            if let Some(p) = ssh.take_if(|p| p.child.try_wait().ok().flatten().is_some()) {
+                let msg = p.reap().await;
+                inner.link_failed(&link, &msg);
             }
+            Err(("ssh_down", {
+                link.st()
+                    .last_error
+                    .clone()
+                    .unwrap_or_else(|| format!("no connection to {}", link.socket.display()))
+            }))
         };
-        let printed = ssh.as_ref().map(|p| p.err.lock().unwrap_or_else(|e| e.into_inner()).clone());
+        let printed = ssh
+            .as_ref()
+            .map(|p| p.err.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
         let delay = after_session(
             &inner,
             &link,
@@ -1118,7 +1203,7 @@ fn after_session(
     failures: &mut u32,
 ) -> Duration {
     let t = &inner.hub.tunables;
-    *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *link.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     let ended_after_attach = match outcome {
         Ok(()) => {
             // Attached for a while and the connection ended.
@@ -1152,6 +1237,7 @@ fn after_session(
     delay
 }
 
+/// Waits for the delay; an explicit retry ends the wait and resets the failure count.
 async fn wait_retry(link: &Link, delay: Duration, failures: &mut u32) {
     tokio::select! {
         () = tokio::time::sleep(delay) => {}
@@ -1230,6 +1316,8 @@ async fn supervise_stdio(inner: Arc<Inner>, link: Arc<Link>) {
 }
 
 /// One authenticated connection until it ends. `Err((state, message))`: it never got attached.
+#[expect(clippy::too_many_lines, reason = "one connection from handshake to end, in order")]
+#[expect(clippy::assigning_clones, reason = "a plain assignment is clearer, once per connection")]
 async fn session(
     inner: &Arc<Inner>,
     link: &Arc<Link>,
@@ -1250,6 +1338,10 @@ async fn session(
         },
         hints: None,
     };
+    #[expect(
+        clippy::items_after_statements,
+        reason = "the helper is only used by the lines below it"
+    )]
     fn io(e: impl std::fmt::Display) -> (&'static str, String) {
         ("ssh_down", format!("connection to the hub failed: {e}"))
     }
@@ -1262,7 +1354,8 @@ async fn session(
         HelloReply::Challenge { challenge, hub_id } => {
             let hub_id =
                 hub_id.ok_or(("refused", "the hub sent no id (not a sesa hub?)".to_owned()))?;
-            let pinned = link.pinned.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let pinned =
+                link.pinned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             if let Some(p) = &pinned
                 && *p != hub_id
             {
@@ -1289,7 +1382,8 @@ async fn session(
             if matches!(r, HelloReply::Accepted(_)) {
                 link.st().hub_id = Some(hub_id.clone());
                 if pinned.is_none() {
-                    *link.pinned.lock().unwrap_or_else(|e| e.into_inner()) = Some(hub_id.clone());
+                    *link.pinned.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some(hub_id.clone());
                     inner.pin_hub_id(&link.rec.name, &hub_id);
                 }
             }
@@ -1329,7 +1423,8 @@ async fn session(
             while let Ok(m) = read_frame::<_, ServerMessage>(&mut rd).await {
                 match m {
                     ServerMessage::Response(r) => {
-                        let mut p = hc.pending.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut p =
+                            hc.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         if let Some(tx) = p.get(&r.id)
                             && tx.send(r.body).is_err()
                         {
@@ -1354,11 +1449,11 @@ async fn session(
                 }
             }
             hc.closed.store(true, Ordering::SeqCst);
-            hc.pending.lock().unwrap_or_else(|e| e.into_inner()).clear();
+            hc.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
             let _ = done_tx.send(());
         })
     };
-    *link.conn.lock().unwrap_or_else(|e| e.into_inner()) = Some(hc.clone());
+    *link.conn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hc.clone());
     // Subscribe first, then read the state: no event is lost in between. The link counts as
     // attached once its facts (lock state, pending approvals, unlock right) are known.
     let _ = hc.call(Request::Subscribe).await;
@@ -1466,8 +1561,10 @@ mod link_tests {
         assert!(version_triple("0.2.14").unwrap() >= min);
         assert!(version_triple("0.10.0").unwrap() >= min);
         assert!(request_min_version(&Request::Status).is_none());
-        let (name, min) =
-            request_min_version(&Request::ReviewDeep { request_id: Default::default() }).unwrap();
+        let (name, min) = request_min_version(&Request::ReviewDeep {
+            request_id: sesa_core::ids::RequestId::default(),
+        })
+        .unwrap();
         assert_eq!(name, "0.2.15");
         assert!(version_triple("0.2.14").unwrap() < min);
     }

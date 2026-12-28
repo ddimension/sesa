@@ -1,6 +1,14 @@
 //! Compare without reveal (`verify_secret`), stable secret ids and the picker for items that
 //! are not found (ADR 0019). Mock backend, dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;

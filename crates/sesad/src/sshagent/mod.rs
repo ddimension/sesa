@@ -43,15 +43,18 @@ use wire::{DataKind, Message};
 /// `Agent::agent_type` of the built-in pseudo identity for ssh clients that match no
 /// registered agent.
 pub const SSH_CLIENT_TYPE: &str = "ssh-client";
+/// Display name of the pseudo identity.
 const SSH_CLIENT_NAME: &str = "ssh client";
 /// One unlock notice per account and this long.
 const NOTICE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Mapping of every ssh signature request / grant.
+#[must_use]
 pub fn sign_mapping() -> Mapping {
     "SSH_SIGN=ssh.sign".parse().unwrap_or_else(|_| unreachable!("constant mapping"))
 }
 
+/// Makes a value one word of a command string, so it cannot add words.
 fn word_or_dash(s: Option<&str>) -> String {
     s.map(|s| {
         s.chars().filter(|c| !c.is_control() && !c.is_whitespace()).take(255).collect::<String>()
@@ -61,6 +64,7 @@ fn word_or_dash(s: Option<&str>) -> String {
 }
 
 /// Command string a remembered grant's `command_pattern` is matched against.
+#[must_use]
 pub fn sign_command(host: Option<&str>, host_key: Option<&str>) -> String {
     format!("ssh-sign {} {}", word_or_dash(host), word_or_dash(host_key))
 }
@@ -69,6 +73,7 @@ pub fn sign_command(host: Option<&str>, host_key: Option<&str>) -> String {
 /// `forward_agent` (ADR 0038, F1): `ssh-sign-fwd <via> <host> <hostkey>`, `via` being the
 /// destination the agent was forwarded to. No pattern or grant for the local `ssh-sign` string
 /// covers it, and no `ssh_exec` grant either.
+#[must_use]
 pub fn forwarded_sign_command(via: &str, host: Option<&str>, host_key: Option<&str>) -> String {
     format!(
         "{} {} {} {}",
@@ -79,22 +84,32 @@ pub fn forwarded_sign_command(via: &str, host: Option<&str>, host_key: Option<&s
     )
 }
 
+/// The running listener.
 struct Listening {
+    /// Socket path.
     socket: PathBuf,
+    /// Accept loop.
     task: JoinHandle<()>,
 }
 
+/// Public key cached per item.
 struct CachedKey {
+    /// Item revision the key was read at.
     revision: chrono::DateTime<chrono::Utc>,
+    /// Public key metadata.
     info: PubInfo,
 }
 
 /// ssh-agent state of the daemon.
 #[derive(Default)]
 pub struct SshState {
+    /// Listener, if enabled.
     listening: Mutex<Option<Listening>>,
+    /// Public keys by (account, item).
     cache: Mutex<HashMap<(AccountId, Uuid), CachedKey>>,
+    /// Last unlock notice per account.
     notices: Mutex<HashMap<AccountId, Instant>>,
+    /// Serializes creation of the pseudo agents.
     pub(crate) pseudo: tokio::sync::Mutex<()>,
     /// Announced `ssh_exec` executions and their one-shot sockets (ADR 0038).
     exec: Mutex<oneshot::ExecState>,
@@ -103,14 +118,27 @@ pub struct SshState {
     pub(crate) su_client: std::sync::OnceLock<PathBuf>,
 }
 
+impl std::fmt::Debug for SshState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshState").finish_non_exhaustive()
+    }
+}
+
 impl SshState {
+    /// Path of the listening socket, if any.
     pub fn socket(&self) -> Option<PathBuf> {
-        self.listening.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.socket.clone())
+        self.listening
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map(|l| l.socket.clone())
     }
 
     /// Stops the listener and removes the socket.
     pub fn stop(&self) {
-        if let Some(l) = self.listening.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(l) =
+            self.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
             l.task.abort();
             let _ = std::fs::remove_file(&l.socket);
         }
@@ -119,18 +147,27 @@ impl SshState {
 
 /// One identity the agent can list and sign with.
 struct Identity {
+    /// Account holding the key.
     account: AccountId,
+    /// Backend to read the private key from.
     backend: Arc<dyn VaultBackend>,
+    /// The SSH-key item.
     summary: ItemSummary,
+    /// Item reference for grants.
     resolved: ItemRef,
+    /// Public key.
     info: PubInfo,
 }
 
 /// A verified `session-bind` of this connection.
 struct Bind {
+    /// SSH session the binding is for.
     session_id: Vec<u8>,
+    /// Host key blob.
     host_key: Vec<u8>,
+    /// Its fingerprint.
     host_key_fp: String,
+    /// The binding was made through agent forwarding.
     forwarded: bool,
 }
 
@@ -151,9 +188,13 @@ struct FwdCtx {
     route: Option<String>,
 }
 
+/// State of one client connection.
 struct Conn {
+    /// Who is connected.
     caller: CallerContext,
+    /// Process chain of the peer.
     chain: Vec<ProcessInfo>,
+    /// Verified session bindings.
     binds: Vec<Bind>,
     /// `Some`: a connection to a forward socket, not to the user's ssh-agent socket.
     fwd: Option<FwdCtx>,
@@ -189,13 +230,14 @@ impl Inner {
         };
         let me = self.clone();
         let task = tokio::spawn(serve(me, listener));
-        *self.ssh.listening.lock().unwrap_or_else(|e| e.into_inner()) =
+        *self.ssh.listening.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             Some(Listening { socket: path.clone(), task });
         tracing::info!(socket = %path.display(), "ssh-agent listening");
     }
 
     // ---------------------------------------------------------------- identities
 
+    /// Public key of an SSH item, cached per item revision.
     async fn ssh_pub(
         &self,
         account: &AccountId,
@@ -203,7 +245,7 @@ impl Inner {
         it: &ItemSummary,
     ) -> Option<PubInfo> {
         {
-            let c = self.ssh.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let c = self.ssh.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(k) = c.get(&(account.clone(), it.id))
                 && k.revision == it.revision
             {
@@ -213,7 +255,7 @@ impl Inner {
         let vals = backend.read_fields(it.id, &[FieldSelector::SshPublicKey]).await.ok()?;
         let text = secrecy::ExposeSecret::expose_secret(&vals.first()?.1);
         let info = keys::parse_public(text).ok()?;
-        self.ssh.cache.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        self.ssh.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(
             (account.clone(), it.id),
             CachedKey { revision: it.revision, info: info.clone() },
         );
@@ -278,7 +320,9 @@ impl Inner {
             let in_scope = match (mode, attributed) {
                 // A registered agent without a search scope sees no keys ("no scope = nothing");
                 // only unattributed clients (the user's own ssh) see every key in this mode.
-                (SshExpose::AllInScope, Some(a)) if a.scope.is_empty() => Some(Default::default()),
+                (SshExpose::AllInScope, Some(a)) if a.scope.is_empty() => {
+                    Some(std::collections::HashSet::default())
+                }
                 (SshExpose::AllInScope, Some(a)) => Some(self.scope_allowed_ids(a, &id).await),
                 _ => None,
             };
@@ -324,7 +368,7 @@ impl Inner {
     /// Emits "unlock needed" at most once per minute and account when a locked account would
     /// have contributed identities.
     pub(crate) fn ssh_unlock_notice(&self, account: &AccountId, why: &str) {
-        let mut n = self.ssh.notices.lock().unwrap_or_else(|e| e.into_inner());
+        let mut n = self.ssh.notices.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         if n.get(account).is_some_and(|t| now.saturating_duration_since(*t) < NOTICE_INTERVAL) {
             return;
@@ -339,7 +383,7 @@ impl Inner {
     /// Accounts that are locked and would contribute identities (cached keys or `list` mode).
     fn ssh_notice_locked(&self, locked: &[AccountId], why: &str) {
         let list_mode = self.cfg().ssh_agent.expose == SshExpose::List;
-        let cache = self.ssh.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = self.ssh.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let relevant: Vec<AccountId> = locked
             .iter()
             .filter(|a| list_mode || cache.keys().any(|(acc, _)| acc == *a))
@@ -372,6 +416,7 @@ impl Inner {
         self.ssh_identities(None, true).await.0.len()
     }
 
+    /// Answers the ssh-agent status request.
     pub(crate) async fn ssh_agent_info(self: &Arc<Self>) -> Response {
         let cfg = self.cfg();
         let (ids, _) = self.ssh_identities(None, true).await;
@@ -400,6 +445,7 @@ impl Inner {
 
     // ---------------------------------------------------------------- sign
 
+    /// Writes the audit record of a signature request.
     fn ssh_audit(
         &self,
         agent: Option<AgentId>,
@@ -421,24 +467,22 @@ impl Inner {
                 i.host.as_deref().unwrap_or("-"),
                 i.host_key.as_deref().unwrap_or("-"),
                 i.data_kind,
-                i.namespace.as_deref().map(|n| format!(" namespace={n}")).unwrap_or_default(),
+                i.namespace.as_deref().map_or_default(|n| format!(" namespace={n}")),
                 i.forwarded_via
                     .as_deref()
-                    .map(|v| format!(" forwarded=true via={}", word_or_dash(Some(v))))
-                    .unwrap_or_default(),
-                i.remote
-                    .as_deref()
-                    .map(|r| format!(
-                        " remote={r}{}",
-                        if i.host_reported { " host_reported=true" } else { "" }
-                    ))
-                    .unwrap_or_default()
+                    .map_or_default(|v| format!(" forwarded=true via={}", word_or_dash(Some(v)))),
+                i.remote.as_deref().map_or_default(|r| format!(
+                    " remote={r}{}",
+                    if i.host_reported { " host_reported=true" } else { "" }
+                ))
             ),
             None => format!("outcome={outcome}"),
         });
         self.audit.record(ev);
     }
 
+    /// Handles one sign request: checks the key, the grant or approval and the binding, then signs.
+    #[expect(clippy::too_many_lines, reason = "every check before a signature stays in one place")]
     async fn ssh_sign(
         self: &Arc<Self>,
         conn: &Conn,
@@ -492,7 +536,7 @@ impl Inner {
         let cmd_candidates = if conn.fwd.is_some() {
             Vec::new()
         } else {
-            conn.chain.first().map(|p| known_hosts::candidates(&p.cmdline)).unwrap_or_default()
+            conn.chain.first().map_or_default(|p| known_hosts::candidates(&p.cmdline))
         };
         let mut host = host_key.as_ref().and_then(|hk| {
             let files = if cfg.ssh_agent.known_hosts.is_empty() {
@@ -657,6 +701,7 @@ impl Inner {
         }
     }
 
+    /// Signs once the approval is granted.
     #[allow(clippy::too_many_arguments)]
     async fn ssh_after_approval(
         self: &Arc<Self>,
@@ -702,17 +747,16 @@ impl Inner {
             .flatten()
             .ok_or_else(|| "agent no longer registered".to_owned())?;
         let now = self.clock.now();
-        let gid = match grant_id {
-            Some(g) => match self.store.grant(g) {
+        let gid = if let Some(g) = grant_id {
+            match self.store.grant(g) {
                 Ok(Some(gr)) if crate::store::is_live(&gr, now) => g,
                 _ => return Err("grant is no longer valid".into()),
-            },
-            None => {
-                let grants = self.store.grants_for_agent(agent.id).unwrap_or_default();
-                match self.cfg().policy.evaluate(now, true, &agent, &grants, req, &ident.resolved) {
-                    Decision::Allow { grant_id } => grant_id,
-                    _ => return Err("not allowed after approval".into()),
-                }
+            }
+        } else {
+            let grants = self.store.grants_for_agent(agent.id).unwrap_or_default();
+            match self.cfg().policy.evaluate(now, true, &agent, &grants, req, &ident.resolved) {
+                Decision::Allow { grant_id } => grant_id,
+                _ => return Err("not allowed after approval".into()),
             }
         };
         self.ssh_finish(ident, agent, gid, data, flags, req, info).await
@@ -747,6 +791,7 @@ impl Inner {
             self.ssh_unlock_notice(&ident.account, "an ssh client asked to sign");
             return fail(self, "account is locked");
         }
+        #[expect(clippy::manual_let_else, reason = "the match stays readable with its error arm")]
         let vals = match ident
             .backend
             .read_fields(ident.summary.id, &[FieldSelector::SshPrivateKey])
@@ -799,6 +844,7 @@ impl Inner {
 
 // -------------------------------------------------------------------- server
 
+/// Accepts ssh-agent connections and serves each in its own task.
 async fn serve(inner: Arc<Inner>, listener: LocalListener) {
     loop {
         match listener.accept().await {
@@ -816,6 +862,7 @@ async fn serve(inner: Arc<Inner>, listener: LocalListener) {
     }
 }
 
+/// Serves one connection; peers of another uid are refused.
 async fn connection(inner: Arc<Inner>, mut stream: LocalStream, peer: PeerCred) {
     if !crate::hardening::peer_allowed(&peer, inner.own_uid) {
         inner.reject_other_uid(&peer, "ssh-agent");
@@ -836,6 +883,7 @@ pub(crate) async fn serve_relayed(
     run_connection(&inner, &mut stream, caller, chain, None).await;
 }
 
+/// Request loop shared by local and relayed clients.
 async fn run_connection(
     inner: &Arc<Inner>,
     stream: &mut LocalStream,
@@ -845,6 +893,7 @@ async fn run_connection(
 ) {
     let mut conn = Conn { caller, chain, binds: Vec::new(), fwd };
     loop {
+        #[expect(clippy::manual_let_else, reason = "the match stays readable with its end arms")]
         let frame = match wire::read_frame(stream).await {
             Ok(Some(f)) => f,
             _ => return,
@@ -860,6 +909,7 @@ async fn run_connection(
     }
 }
 
+/// Answers one agent message.
 async fn handle(inner: &Arc<Inner>, conn: &mut Conn, frame: &[u8]) -> Vec<u8> {
     let failure = vec![wire::FAILURE];
     let Ok(msg) = wire::parse(frame) else {

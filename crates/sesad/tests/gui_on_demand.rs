@@ -1,5 +1,13 @@
 //! GUI on demand wired into the daemon, with a fake launcher (no GUI is ever started).
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::sync::Arc;

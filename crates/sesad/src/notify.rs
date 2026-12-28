@@ -37,6 +37,7 @@ fn item_of(p: &PendingApproval) -> NotifyItem {
     NotifyItem { agent: p.agent_name.clone(), item }
 }
 
+/// Reads the first line of the token file, per message.
 fn token(n: &HubNotify) -> Result<Option<String>, String> {
     let Some(f) = &n.token_file else {
         return Ok(None);
@@ -54,6 +55,7 @@ fn ascii(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_graphic() || c == ' ' { c } else { '?' }).collect()
 }
 
+/// Posts one message to a channel.
 #[allow(clippy::too_many_arguments)]
 async fn post(
     client: &reqwest::Client,
@@ -181,6 +183,7 @@ async fn send_now(inner: &Arc<Inner>) -> bool {
     true
 }
 
+/// Collects events and sends debounced notifications.
 async fn run(inner: Arc<Inner>) {
     let t = &inner.hub.tunables;
     let mut deb = Debounce::new(t.notify_window, t.notify_min_interval);
@@ -209,7 +212,7 @@ impl Inner {
     pub(crate) fn notifier_reconcile(self: &Arc<Self>) {
         let cfg = self.cfg();
         let on = (self.hub.flag || cfg.is_hub()) && cfg.hub_notify().is_some();
-        let mut g = self.hub.notifier.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.hub.notifier.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match (on, g.is_some()) {
             (true, false) => *g = Some(tokio::spawn(run(self.clone()))),
             (false, true) => {

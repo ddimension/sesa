@@ -1,6 +1,13 @@
 //! The automatic grant of an agent-created secret (ADR 0032): `[inbox] auto_grant` modes,
 //! inherited bindings, adjustment while placing, failed placement, bulk placement and discard.
 //! Mock backend, dummy data only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Some tests are Unix only (relay side, shell scripts, file modes).
 #![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
@@ -90,7 +97,7 @@ async fn place(ap: &mut Client, id: SecretId, p: Placement) -> Response {
     ap.call(Request::InboxPlace { secret_id: id, placement: p }).await
 }
 
-fn is_placed(r: &Response) -> bool {
+const fn is_placed(r: &Response) -> bool {
     matches!(r, Response::Placed { .. })
 }
 
@@ -179,7 +186,7 @@ async fn off_creates_no_grant_and_says_so() {
     let Response::SecretCreated { hint, .. } = r else { panic!() };
     let hint = hint.expect("hint");
     assert!(hint.contains("request access") && hint.contains(&sid.to_string()));
-    assert!(grants(&mut ap).await.is_empty());
+    assert_eq!(grants(&mut ap).await, [] as [sesa_core::model::Grant; 0]);
     let e = inbox(&mut ap).await.remove(0);
     assert!(e.auto_grant.is_none());
     assert_eq!(e.auto_grant_setting.unwrap().mode, AutoGrant::Off);
@@ -189,7 +196,7 @@ async fn off_creates_no_grant_and_says_so() {
     );
     // placing works and does not invent a grant
     assert!(is_placed(&place(&mut ap, sid, Placement::default()).await));
-    assert!(grants(&mut ap).await.is_empty());
+    assert_eq!(grants(&mut ap).await, [] as [sesa_core::model::Grant; 0]);
 }
 
 #[tokio::test]
@@ -338,6 +345,7 @@ JSON\n",
 
 #[cfg(unix)]
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn bindings_of_a_container_caller_are_inherited() {
     let proc = tempfile::tempdir().unwrap();
     let tools = tempfile::tempdir().unwrap();

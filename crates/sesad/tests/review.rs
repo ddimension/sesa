@@ -1,5 +1,17 @@
 //! Request review (ADR 0037): findings on pending requests, the audit codes, the config switch.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+#![expect(
+    clippy::many_single_char_names,
+    reason = "short names for daemon, client and approver fixtures"
+)]
+
 mod common;
 
 use common::*;
@@ -33,8 +45,8 @@ async fn submit(
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await;
     assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
@@ -245,7 +257,7 @@ fn llm_config(endpoint: &str, extra: &str) -> String {
     )
 }
 
-fn is_updated(e: &Event) -> bool {
+const fn is_updated(e: &Event) -> bool {
     matches!(e, Event::ApprovalUpdated { .. })
 }
 
@@ -460,8 +472,8 @@ async fn auto_deny_high_from_the_model_denies_with_the_review_approver() {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await;
     let Response::AccessDenied { reason } = r else { panic!("{r:?}") };
@@ -491,8 +503,8 @@ async fn auto_deny_high_from_the_rules_denies_at_once_and_skips_the_model() {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await;
     let Response::AccessDenied { reason } = r else { panic!("{r:?}") };

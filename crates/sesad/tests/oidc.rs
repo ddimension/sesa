@@ -2,6 +2,13 @@
 //! test time with generated keys (RS256 and ES256), workload pairing, claim-bound grants, the
 //! Vault API jwt login, the relay path, always-confirm and the guarded configuration.
 //! Mock backend, dummy data only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Some tests are Unix only (relay side, shell scripts, file modes).
 #![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
@@ -128,7 +135,7 @@ impl Tok {
         self.kid = k.into();
         self
     }
-    fn es256(mut self) -> Self {
+    const fn es256(mut self) -> Self {
         self.alg = Alg::Es256;
         self
     }
@@ -156,6 +163,7 @@ struct Stub {
 }
 
 impl Stub {
+    #[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
     async fn start() -> Self {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", l.local_addr().unwrap());
@@ -276,7 +284,7 @@ async fn decide(
         command_pattern: None,
         extend_grant: None,
         item: None,
-        groups: Default::default(),
+        groups: Vec::default(),
         scope: None,
         relay_trust: None,
         confirm_each_use,
@@ -310,7 +318,7 @@ async fn pair(h: &H, ap: &mut Client, jwt: String) -> Client {
     pair_on(h.daemon.socket_path(), ap, jwt).await.0
 }
 
-fn granted(r: &Response) -> bool {
+const fn granted(r: &Response) -> bool {
     matches!(r, Response::AccessGranted { .. })
 }
 
@@ -322,6 +330,7 @@ fn no_token_in_audit(h: &H, jwt: &str) {
 // ---------------------------------------------------------------------------------- tests
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn workload_pairing_shows_the_claims_and_creates_a_workload_agent() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "").await;
@@ -341,6 +350,7 @@ async fn workload_pairing_shows_the_claims_and_creates_a_workload_agent() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn access_is_bound_to_the_claims_and_a_mismatch_asks_again() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "").await;
@@ -397,6 +407,7 @@ async fn access_is_bound_to_the_claims_and_a_mismatch_asks_again() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn approver_can_edit_the_constraints_and_grants_edit_changes_them() {
     let stub = Stub::start().await;
     let (h, mut ap) = start(&stub, "").await;
@@ -617,6 +628,7 @@ async fn adding_an_issuer_is_a_guarded_config_change() {
 struct Http(LocalStream);
 
 impl Http {
+    #[expect(clippy::format_push_string, reason = "test setup, readability over an allocation")]
     async fn req(
         &mut self,
         method: &str,
@@ -833,6 +845,12 @@ async fn workloads_work_through_a_shared_relay_with_the_oidc_grant_limit() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[expect(clippy::items_after_statements, reason = "the helper belongs to this one test")]
+#[expect(
+    clippy::too_many_lines,
+    clippy::many_single_char_names,
+    reason = "one scenario with short fixture names"
+)]
 async fn jobs_sockets_serve_oidc_job_tokens_only() {
     use std::os::unix::fs::PermissionsExt;
     let stub = Stub::start().await;
@@ -966,6 +984,7 @@ async fn jobs_sockets_serve_oidc_job_tokens_only() {
 
 #[cfg(unix)]
 #[tokio::test]
+#[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
 async fn jobs_socket_needs_its_own_directory() {
     let dir = tempfile::tempdir().unwrap();
     let mut opts = RelayOptions::new(

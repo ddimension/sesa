@@ -2,6 +2,13 @@
 //! with an unlocked vault, loaded while unlocked, dropped on lock, imported from the legacy
 //! file, and invisible to every agent-facing path.
 #![cfg_attr(windows, allow(unused_imports, dead_code))]
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 
 mod common;
 

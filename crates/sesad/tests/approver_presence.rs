@@ -3,6 +3,14 @@
 //! The test process is a same-uid client without a controlling terminal: exactly what an agent
 //! talking to the socket directly looks like.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;
@@ -46,7 +54,7 @@ async fn raw_approver(h: &H) -> Client {
     c
 }
 
-fn code(r: &Response) -> Option<ErrorCode> {
+const fn code(r: &Response) -> Option<ErrorCode> {
     match r {
         Response::Error { code, .. } => Some(*code),
         _ => None,
@@ -169,6 +177,13 @@ async fn presence_off_works_and_is_reported() {
 /// Windows accepts the running test binary as the installed GUI only from a directory that
 /// nobody else can write, which build directories of CI runners are not. There the test `name`
 /// runs again from a private copy of the binary; returns true when that is done.
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "not const on Windows: copies and runs the test binary"
+    )
+)]
 fn ran_from_a_private_copy(name: &str) -> bool {
     #[cfg(windows)]
     {

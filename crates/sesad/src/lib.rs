@@ -83,10 +83,12 @@ use crate::audit::Audit;
 use crate::broker::Broker;
 use crate::store::Store;
 
+/// Builds an error response.
 pub(crate) fn err(code: ErrorCode, message: impl Into<String>) -> Response {
     Response::Error { code, message: message.into() }
 }
 
+/// Builds a `BadRequest` error response.
 pub(crate) fn bad(message: impl Into<String>) -> Response {
     err(ErrorCode::BadRequest, message)
 }
@@ -100,6 +102,7 @@ pub(crate) fn store_err(e: &Error) -> Response {
     }
 }
 
+/// Logs the detail and returns a generic internal error, so nothing leaks to the client.
 pub(crate) fn internal(e: &dyn std::fmt::Display) -> Response {
     tracing::error!("internal error: {e}");
     err(ErrorCode::Internal, "internal error")
@@ -107,12 +110,17 @@ pub(crate) fn internal(e: &dyn std::fmt::Display) -> Response {
 
 /// Startup options of the daemon.
 pub struct DaemonOptions {
+    /// Start configuration.
     pub config: Config,
     /// File re-read by `reload_config` (SIGHUP). `None` disables reloading.
     pub config_path: Option<PathBuf>,
+    /// Directory of the database and other daemon state.
     pub state_dir: PathBuf,
+    /// Path of the IPC socket (a named pipe on Windows).
     pub socket: PathBuf,
+    /// Time source, replaceable in tests.
     pub clock: Arc<dyn Clock>,
+    /// Creates the account backends.
     pub factory: Arc<dyn BackendFactory>,
     /// Minimum time between two new pairing requests of one uid.
     pub pairing_min_interval: Duration,
@@ -151,7 +159,17 @@ pub struct DaemonOptions {
     pub su_client_exe: Option<PathBuf>,
 }
 
+impl std::fmt::Debug for DaemonOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonOptions")
+            .field("state_dir", &self.state_dir)
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
 impl DaemonOptions {
+    /// Options with production defaults.
     pub fn new(
         config: Config,
         state_dir: PathBuf,
@@ -183,31 +201,49 @@ impl DaemonOptions {
     }
 }
 
+/// Timing options kept after startup.
 pub(crate) struct Tunables {
+    /// See [`DaemonOptions::pairing_min_interval`].
     pub pairing_min_interval: Duration,
+    /// See [`DaemonOptions::login_timeout`].
     pub login_timeout: Duration,
 }
 
 /// Shared daemon state; methods live in the feature modules.
 pub struct Inner {
+    /// Time source.
     pub(crate) clock: Arc<dyn Clock>,
+    /// Active configuration; replaced on reload.
     config: RwLock<Arc<Config>>,
+    /// File of the configuration, if reloading is enabled.
     config_path: Option<PathBuf>,
+    /// Directory of the daemon state.
     pub(crate) state_dir: PathBuf,
+    /// Database of agents and grants.
     pub(crate) store: Store,
+    /// Index of agent secrets.
     pub(crate) secrets: secrets::SecretIndex,
+    /// Audit log.
     pub(crate) audit: Audit,
+    /// Configured accounts and their backends.
     pub(crate) accounts: AccountManager,
+    /// Creates backends for new accounts.
     factory: Arc<dyn BackendFactory>,
+    /// Pending approval requests.
     pub(crate) broker: Broker,
+    /// Events for subscribed approvers.
     pub(crate) events: broadcast::Sender<Event>,
     /// Signing keys of the grant store (ADR 0039).
     pub(crate) grantkeys: grantkeys::GrantKeys,
+    /// Hash of the approver token.
     pub(crate) approver_hash: TokenHash,
+    /// Timing options.
     pub(crate) opts: Tunables,
     /// Serializes policy evaluation + state changes (never held while waiting for approvals).
     pub(crate) op_lock: tokio::sync::Mutex<()>,
+    /// Login prompts waiting for input.
     pub(crate) login_sessions: Mutex<HashMap<Uuid, login::Session>>,
+    /// Quick unlock state.
     pub(crate) quick: quick::QuickState,
     /// Verification of approvals; see [`consent`].
     pub(crate) consent: Option<Arc<dyn consent::ConsentVerifier>>,
@@ -217,20 +253,27 @@ pub struct Inner {
     pub(crate) presence: presence::PresenceState,
     /// Accepted values of the guarded settings and the held change (ADR 0024).
     pub(crate) guard: config_guard::GuardState,
+    /// Last pairing time per uid, for the rate limit.
     pub(crate) pair_limiter: Mutex<HashMap<u32, Instant>>,
     /// Compares per agent, item and field (rate limit, ADR 0019).
     pub(crate) verify_log: verify::VerifyLog,
+    /// Agents whose lease was already logged.
     pub(crate) lease_logged: Mutex<HashSet<AgentId>>,
+    /// Host name of this machine, if known.
     pub(crate) hostname: Option<String>,
     /// Stable id of this daemon for relays (ADR 0018).
     pub(crate) desktop_id: String,
+    /// Uid of the daemon process.
     pub(crate) own_uid: u32,
     /// Inode of the listening socket (bound into the Ed25519 proof).
     pub(crate) socket_inode: u64,
     /// Last request activity (idle lock).
     pub(crate) last_activity: Mutex<Instant>,
+    /// Version reported in the handshake.
     pub(crate) version: String,
+    /// Starts the GUI on demand.
     pub(crate) gui: gui_launch::GuiOnDemand,
+    /// ssh-agent state.
     pub(crate) ssh: sshagent::SshState,
     /// Host inventory of `ssh_exec` (ADR 0038, X2).
     pub(crate) hosts: hosts::HostsState,
@@ -258,13 +301,22 @@ pub struct Inner {
     pub(crate) llm: review::llm::LlmState,
 }
 
+impl std::fmt::Debug for Inner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Inner").finish_non_exhaustive()
+    }
+}
+
 impl Inner {
+    /// Snapshot of the active configuration.
     pub(crate) fn cfg(&self) -> Arc<Config> {
-        self.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.config.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
+    /// Restarts the idle lock timer.
     pub(crate) fn touch_activity(&self) {
-        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *self.last_activity.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Instant::now();
     }
 
     /// Audit event template stamped with the current time.
@@ -290,7 +342,7 @@ impl Inner {
     pub(crate) async fn apply_config(self: &Arc<Self>, cfg: Config) -> ReloadReport {
         let inner = self;
         let cfg = Arc::new(cfg);
-        *inner.config.write().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+        *inner.config.write().unwrap_or_else(std::sync::PoisonError::into_inner) = cfg.clone();
         for w in cfg.deprecation_warnings() {
             tracing::warn!("{w}");
         }
@@ -317,9 +369,7 @@ impl Inner {
         inner
             .store
             .set_exec_account(cfg.accounts.iter().map(|a| a.id.as_str()).min().unwrap_or_default());
-        inner
-            .store
-            .set_default_account(cfg.default_account().map(|a| a.id.as_str()).unwrap_or_default());
+        inner.store.set_default_account(cfg.default_account().map_or_default(|a| a.id.as_str()));
         let rec = inner.accounts.reconcile(&cfg, inner.factory.as_ref(), &inner.state_dir);
         let mut report = ReloadReport::default();
         for (id, backend) in rec.removed {
@@ -364,8 +414,11 @@ impl Inner {
 /// Outcome of a configuration reload.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ReloadReport {
+    /// Accounts created.
     pub added: Vec<String>,
+    /// Accounts removed.
     pub removed: Vec<String>,
+    /// Accounts that could not be created.
     pub failed: Vec<String>,
     /// Keys of the guarded settings whose weakening is held for a confirmation (ADR 0024).
     pub held: Vec<String>,
@@ -376,14 +429,28 @@ const KEEP_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A running daemon.
 pub struct Daemon {
+    /// Shared state.
     inner: Arc<Inner>,
+    /// Socket path, removed on shutdown.
     socket: PathBuf,
+    /// Signals the tasks to stop.
     shutdown_tx: watch::Sender<bool>,
+    /// Background tasks, awaited on shutdown.
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Daemon").field("socket", &self.socket).finish_non_exhaustive()
+    }
 }
 
 impl Daemon {
     /// Prepares the state directory, opens stores, builds the accounts and starts serving.
+    ///
+    /// # Errors
+    ///
+    /// If the state directory, database, keys or socket cannot be set up.
     pub async fn start(mut opts: DaemonOptions) -> Result<Self> {
         os::ensure_private_dir(&opts.state_dir)?;
         // No grant database and no approver key yet: a brand new installation (ADR 0024).
@@ -481,6 +548,7 @@ impl Daemon {
         Ok(d)
     }
 
+    /// Path of the IPC socket.
     pub fn socket_path(&self) -> &Path {
         &self.socket
     }
@@ -488,6 +556,10 @@ impl Daemon {
     /// The hub approver key (ADR 0028) from the vault of the default account; `create` makes
     /// it (and the vault item) when there is none. Needs the account unlocked. Tests and the
     /// attach flow use this; the key never leaves the daemon otherwise.
+    ///
+    /// # Errors
+    ///
+    /// If the key cannot be read or created, with the reason.
     pub async fn approver_key(
         &self,
         create: bool,
@@ -500,18 +572,22 @@ impl Daemon {
         self.inner.hublinks.has_key()
     }
 
+    /// Directory of the daemon state.
     pub fn state_dir(&self) -> &Path {
         &self.inner.state_dir
     }
 
+    /// The grant database.
     pub fn store(&self) -> &Store {
         &self.inner.store
     }
 
+    /// The configured accounts.
     pub fn accounts(&self) -> &AccountManager {
         &self.inner.accounts
     }
 
+    /// Snapshot of the active configuration.
     pub fn config(&self) -> Arc<Config> {
         self.inner.cfg()
     }
@@ -519,6 +595,10 @@ impl Daemon {
     /// Re-reads and validates the configuration file (SIGHUP). Invalid: the old configuration
     /// stays active and the error is returned and logged. Changes that weaken guarded settings
     /// are held until an approver confirms them (ADR 0024); see [`ReloadReport::held`].
+    ///
+    /// # Errors
+    ///
+    /// If there is no configuration file, or the new one cannot be read or is invalid.
     pub async fn reload_config(&self) -> Result<ReloadReport> {
         if self.inner.config_path.is_none() {
             return Err(Error::Other("no configuration file to reload".into()));
@@ -533,6 +613,10 @@ impl Daemon {
 
     /// Accepts or rejects the held change `hash` (what an approver does through the IPC
     /// request `config_decide`).
+    ///
+    /// # Errors
+    ///
+    /// If the daemon rejects the decision, with its message.
     pub async fn config_decide(&self, hash: &str, accept: bool) -> Result<ReloadReport> {
         self.inner.config_decide(hash, accept, config_guard::Actor::Api).await.map_err(
             |r| match r {
@@ -583,7 +667,7 @@ impl Daemon {
     /// the background: the keyring and the server must not delay the start.
     fn resume_kept_sessions(&self) {
         let resume = self.inner.cfg().daemon.restart_token_ttl_secs > 0;
-        let mut tasks = self.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tasks = self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         for (account, entry) in self.inner.accounts.all() {
             let inner = self.inner.clone();
             tasks.push(tokio::spawn(async move {
@@ -621,8 +705,9 @@ impl Daemon {
         self.inner.vault.stop();
         self.inner.hub.stop();
         self.inner.hublinks.stop();
-        let tasks: Vec<_> =
-            std::mem::take(&mut *self.tasks.lock().unwrap_or_else(|e| e.into_inner()));
+        let tasks: Vec<_> = std::mem::take(
+            &mut *self.tasks.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         // Windows: let the answer to `Request::Shutdown` leave before the connections end.
         #[cfg(windows)]
         tokio::time::sleep(Duration::from_millis(50)).await;

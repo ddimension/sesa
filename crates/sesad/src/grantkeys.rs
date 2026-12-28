@@ -51,8 +51,11 @@ use crate::grantsig::{AccountKeys, Invalid, KEY_LEN, SigningKey};
 pub const KEY_ITEM_NAME: &str = GRANT_KEY_ITEM_NAME;
 /// Folder of the key item.
 pub const KEY_FOLDER: &str = "sesa";
+/// Custom field of the current key.
 const F_KEY: &str = "grant_key";
+/// Custom field of a pending rotation key.
 const F_NEXT: &str = "grant_next_key";
+/// Custom field of the previous key.
 const F_PREV: &str = "grant_prev_key";
 /// The older single-field form of the revocation list (still read, removed at the next write).
 const F_REVOKED: &str = "grant_revoked";
@@ -74,7 +77,9 @@ const REVOKED_KEEP_UNLIMITED_DAYS: i64 = 365;
 /// First pause after a failed vault write (flush of the revocation list, key setup); doubled
 /// after each further failure up to `BACKOFF_MAX`.
 const BACKOFF_BASE: Duration = Duration::from_secs(30);
+/// Longest pause between retries.
 const BACKOFF_MAX: Duration = Duration::from_secs(3600);
+/// Notes field of the key item.
 const NOTE_TEXT: &str = "Managed by sesa (ADR 0039). The hidden fields hold the key that signs the grants of this account in the local sesa database. Do not edit or delete: grants signed with a lost key stop working and have to be approved again.";
 /// Pause between two vault items during the migration cleanup.
 const CLEANUP_THROTTLE: Duration = Duration::from_millis(250);
@@ -86,47 +91,58 @@ fn backoff(failures: u32) -> Duration {
     (BACKOFF_BASE * 2u32.pow(n)).min(BACKOFF_MAX)
 }
 
+/// Local meta key: migration done.
 fn migrated_flag(account: &AccountId) -> String {
     format!("grant_store_v2:{account}")
 }
 
+/// Local meta key: items already cleaned.
 fn cleaned_key(account: &AccountId) -> String {
     format!("grant_store_v2_cleaned:{account}")
 }
 
+/// Vault field with this machine's migration state.
 fn marker_field(desktop: &str) -> String {
     format!("grant_store_{desktop}")
 }
 
+/// Local meta key: marker still to be written.
 fn pending_marker_key(account: &AccountId) -> String {
     format!("grant_store_v2_marker_pending:{account}")
 }
 
+/// Local meta key: failed marker writes.
 fn marker_tries_key(account: &AccountId) -> String {
     format!("grant_store_v2_marker_tries:{account}")
 }
 
+/// Local meta key: cleanup still wanted.
 fn cleanup_wanted_key(account: &AccountId) -> String {
     format!("grant_store_v2_cleanup_wanted:{account}")
 }
 
+/// Local meta key: cleanup attempts.
 fn cleanup_tries_key(account: &AccountId) -> String {
     format!("grant_store_v2_cleanup_tries:{account}")
 }
 
+/// Local meta key: grants backup written.
 fn backup_done_key(account: &AccountId) -> String {
     format!("grant_store_v2_backup:{account}")
 }
 
+/// Local meta key: revocation entries not yet in the vault.
 fn revoked_pending_key(account: &AccountId) -> String {
     format!("grant_revoked_pending:{account}")
 }
 
+/// Formats a key as `<key id>:<base64>`.
 fn encode_slot(k: &SigningKey) -> Zeroizing<String> {
     let b = Zeroizing::new(B64.encode(k.bytes()));
     Zeroizing::new(format!("{}:{}", k.id, b.as_str()))
 }
 
+/// Parses a slot; `None` unless the key has [`KEY_LEN`] bytes.
 fn decode_slot(s: &str) -> Option<SigningKey> {
     let (id, b) = s.trim().split_once(':')?;
     let bytes = Zeroizing::new(B64.decode(b).ok()?);
@@ -141,13 +157,23 @@ fn decode_slot(s: &str) -> Option<SigningKey> {
 /// What the daemon knows about the key state of an account.
 #[derive(Debug, Clone)]
 pub enum KeyState {
-    Ready { key_id: String, migrated: bool },
+    /// Keys are installed.
+    Ready {
+        /// Id of the current key.
+        key_id: String,
+        /// The mirror migration is finished.
+        migrated: bool,
+    },
+    /// No usable key, with the reason.
     Unavailable(String),
 }
 
-#[derive(Default)]
+/// Per-account state of the grant keys; holds no key material.
+#[derive(Debug, Default)]
 pub struct GrantKeys {
+    /// State and when it was set.
     state: Mutex<HashMap<AccountId, (KeyState, Instant)>>,
+    /// Serialize key setup and vault writes per account.
     locks: Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
     /// Id of the trusted key item per account (events about it reload the keys).
     items: Mutex<HashMap<AccountId, Vec<Uuid>>>,
@@ -169,86 +195,128 @@ pub struct GrantKeys {
 }
 
 impl GrantKeys {
+    /// The lock of one account.
     fn lock_of(&self, a: &AccountId) -> Arc<tokio::sync::Mutex<()>> {
-        self.locks.lock().unwrap_or_else(|e| e.into_inner()).entry(a.clone()).or_default().clone()
+        self.locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(a.clone())
+            .or_default()
+            .clone()
     }
 
+    /// Records the state with the current time.
     fn set(&self, a: &AccountId, s: KeyState) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).insert(a.clone(), (s, Instant::now()));
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(a.clone(), (s, Instant::now()));
     }
 
+    /// State of an account.
     pub fn get(&self, a: &AccountId) -> Option<KeyState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).get(a).map(|(s, _)| s.clone())
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(a)
+            .map(|(s, _)| s.clone())
     }
 
+    /// Drops the key state, item ids and setup failures of an account.
     fn forget(&self, a: &AccountId) {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-        self.unexpected.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-        self.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
-        self.no_retry.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
+        self.items.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
+        self.unexpected.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
+        self.failures.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
+        self.no_retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
     }
 
     /// True if `id` is the key item of `a`.
     pub fn is_key_item(&self, a: &AccountId, id: Uuid) -> bool {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).get(a).is_some_and(|v| v.contains(&id))
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(a)
+            .is_some_and(|v| v.contains(&id))
     }
 
+    /// Id of the trusted key item.
     fn key_item_of(&self, a: &AccountId) -> Option<Uuid> {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).get(a).and_then(|v| v.first().copied())
+        self.items
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(a)
+            .and_then(|v| v.first().copied())
     }
 
+    /// Number of ignored items with the reserved name.
     fn unexpected_of(&self, a: &AccountId) -> u32 {
-        self.unexpected.lock().unwrap_or_else(|e| e.into_inner()).get(a).copied().unwrap_or(0)
+        self.unexpected
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(a)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// A sweep retries a failed key setup after an exponential pause (30 s, 1 min, ... 1 h);
     /// a permanent failure (no right to create the item) waits for the next unlock.
     fn retry_due(&self, a: &AccountId) -> bool {
-        if self.no_retry.lock().unwrap_or_else(|e| e.into_inner()).contains(a) {
+        if self.no_retry.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(a) {
             return false;
         }
-        let failures =
-            self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(a).copied().unwrap_or(1);
-        match self.state.lock().unwrap_or_else(|e| e.into_inner()).get(a) {
+        let failures = self
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(a)
+            .copied()
+            .unwrap_or(1);
+        match self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(a) {
             None => true,
             Some((KeyState::Unavailable(_), at)) => at.elapsed() >= backoff(failures),
             Some(_) => false,
         }
     }
 
+    /// Whether the backoff allows another flush.
     fn flush_due(&self, a: &AccountId) -> bool {
         self.flush_backoff
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(a)
             .is_none_or(|(_, at)| Instant::now() >= *at)
     }
 
     /// Registers a failed flush; returns the number of consecutive failures.
     fn flush_failed(&self, a: &AccountId) -> u32 {
-        let mut m = self.flush_backoff.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.flush_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let n = m.get(a).map_or(0, |(n, _)| *n) + 1;
         m.insert(a.clone(), (n, Instant::now() + backoff(n)));
         n
     }
 
+    /// Resets the flush backoff.
     fn flush_ok(&self, a: &AccountId) {
-        self.flush_backoff.lock().unwrap_or_else(|e| e.into_inner()).remove(a);
+        self.flush_backoff.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(a);
     }
 
     /// True while a cleanup task of any account runs.
     pub fn cleanup_active(&self) -> bool {
-        !self.cleanup_running.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+        !self.cleanup_running.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_empty()
     }
 }
 
 /// One key item as read from the vault.
 #[derive(Debug, Clone)]
 struct KeyItem {
+    /// Vault item id.
     id: Uuid,
+    /// Current key.
     current: Option<SigningKey>,
+    /// Key of an unfinished rotation.
     next: Option<SigningKey>,
+    /// Key before the last rotation.
     prev: Option<SigningKey>,
     /// Migration marker of this machine.
     marker: Option<String>,
@@ -261,10 +329,13 @@ struct KeyItem {
 /// Result of looking for the key item: the one trusted item (if any) and the count of the
 /// others that carry the reserved name.
 struct KeyScan {
+    /// The trusted item.
     items: Vec<KeyItem>,
+    /// Ids of ignored items.
     unexpected: Vec<Uuid>,
 }
 
+/// Reads a field; a missing one is `None`.
 async fn read_opt(
     b: &Arc<dyn VaultBackend>,
     id: Uuid,
@@ -328,8 +399,7 @@ async fn read_key_items(
                 .map(|s| s.to_string()),
             revoked_legacy: read_opt(raw, m.id, FieldSelector::Custom(F_REVOKED.to_owned()))
                 .await?
-                .map(|s| s.to_string())
-                .unwrap_or_default(),
+                .map_or_default(|s| s.to_string()),
             revoked_chunks: read_revoked_chunks(raw, m.id).await?,
         });
     }
@@ -352,17 +422,19 @@ async fn read_revoked_chunks(
     Ok(out)
 }
 
+/// Name of the `n`th chunk field.
 fn chunk_name(n: usize) -> String {
     format!("{F_REVOKED_CHUNK}{n}")
 }
 
+/// Writes or clears a key slot.
 async fn write_slot(
     raw: &Arc<dyn VaultBackend>,
     item: Uuid,
     field: &str,
     key: Option<&SigningKey>,
 ) -> Result<(), BackendError> {
-    let v = key.map(encode_slot).unwrap_or_default();
+    let v = key.map_or_default(encode_slot);
     raw.write_secret_field(
         item,
         &FieldSelector::Custom(field.to_owned()),
@@ -371,6 +443,7 @@ async fn write_slot(
     .await
 }
 
+/// Writes this machine's migration state.
 async fn write_marker(
     raw: &Arc<dyn VaultBackend>,
     item: Uuid,
@@ -412,6 +485,7 @@ fn ring_of(items: &[KeyItem]) -> AccountKeys {
     AccountKeys { current, others }
 }
 
+/// `<prefix>:<RFC 3339 time>`.
 fn stamp(prefix: &str, now: chrono::DateTime<chrono::Utc>) -> String {
     format!("{prefix}:{}", now.to_rfc3339())
 }
@@ -421,8 +495,11 @@ fn stamp(prefix: &str, now: chrono::DateTime<chrono::Utc>) -> String {
 /// expiry the grant ever had: later no copy of it can be live).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RevokedEntry {
+    /// Grant id.
     pub id: String,
+    /// Lowest generation still valid.
     pub min_rev: u64,
+    /// Unix time when the entry is dropped.
     pub prune: i64,
 }
 
@@ -442,6 +519,7 @@ fn parse_revoked(list: &str, now: chrono::DateTime<chrono::Utc>) -> Vec<RevokedE
     )
 }
 
+/// Merges entries of the same grant.
 fn merge_revoked(entries: Vec<RevokedEntry>) -> Vec<RevokedEntry> {
     let mut out: Vec<RevokedEntry> = Vec::new();
     for e in entries {
@@ -471,6 +549,7 @@ fn cap_revoked(mut entries: Vec<RevokedEntry>) -> (Vec<RevokedEntry>, usize) {
     (entries, dropped)
 }
 
+/// Format of the local pending list: `id:min_rev:prune,...`.
 fn render_revoked(entries: &[RevokedEntry]) -> String {
     entries
         .iter()
@@ -479,8 +558,10 @@ fn render_revoked(entries: &[RevokedEntry]) -> String {
         .join(",")
 }
 
+/// Seconds per day.
 const DAY: i64 = 86_400;
 
+/// `n` written in base 36.
 fn b36(mut n: u64) -> String {
     if n == 0 {
         return "0".into();
@@ -580,11 +661,17 @@ fn merge_flush(
 /// Result counters of the migration of the vault mirror.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MirrorCleanup {
+    /// Rows signed.
     pub signed: usize,
+    /// Own mirror fields found.
     pub own_fields: usize,
+    /// Fields of other machines, left alone.
     pub foreign_fields: usize,
+    /// Revocations applied from the mirror.
     pub revoked_applied: usize,
+    /// Fields removed.
     pub removed: usize,
+    /// Items that could not be changed.
     pub skipped_items: usize,
 }
 
@@ -596,12 +683,10 @@ impl Inner {
     pub(crate) async fn grant_keys_sync(self: &Arc<Self>) {
         for (id, entry) in self.accounts.all() {
             if entry.raw.status().await == BackendStatus::Unlocked {
-                if !self.store.has_keys(id.as_str()) {
-                    if self.grantkeys.retry_due(&id) {
-                        self.grant_keys_open_mode(&id, false).await;
-                    }
-                } else {
+                if self.store.has_keys(id.as_str()) {
                     self.flush_revocations(&id).await;
+                } else if self.grantkeys.retry_due(&id) {
+                    self.grant_keys_open_mode(&id, false).await;
                 }
             } else {
                 self.grant_keys_drop(&id);
@@ -666,8 +751,16 @@ impl Inner {
     /// migration cleanup may start (in a background task).
     pub(crate) async fn grant_keys_open(self: &Arc<Self>, account: &AccountId) {
         // An unlock is a new chance: forget permanent failures and the backoff.
-        self.grantkeys.no_retry.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
-        self.grantkeys.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
+        self.grantkeys
+            .no_retry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(account);
+        self.grantkeys
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(account);
         self.grant_keys_open_mode(account, true).await;
     }
 
@@ -710,7 +803,7 @@ impl Inner {
                     .grantkeys
                     .failures
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .entry(account.clone())
                     .or_default() += 1;
                 self.grantkeys.set(account, KeyState::Unavailable(msg));
@@ -718,6 +811,8 @@ impl Inner {
         }
     }
 
+    /// Body of `grant_keys_open_mode`; the error is the reason shown in the state.
+    #[expect(clippy::too_many_lines, reason = "ordered key setup steps")]
     async fn grant_keys_open_inner(
         self: &Arc<Self>,
         account: &AccountId,
@@ -741,7 +836,7 @@ impl Inner {
                     self.grantkeys
                         .no_retry
                         .lock()
-                        .unwrap_or_else(|e| e.into_inner())
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(account.clone());
                 }
                 msg
@@ -769,7 +864,7 @@ impl Inner {
         self.grantkeys
             .items
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account.clone(), items.iter().map(|i| i.id).collect());
         // Install the keys first: recovery and migration need to verify and sign.
         self.store.set_keys(account.as_str(), ring_of(&items));
@@ -826,23 +921,28 @@ impl Inner {
         }
         // Follow a rotation by another machine: rows signed with a previous key.
         self.follow_rotation(account);
-        let key_id = ring_of(&items).current.map(|k| k.id).unwrap_or_default();
+        let key_id = ring_of(&items).current.map_or_default(|k| k.id);
         self.grantkeys.set(account, KeyState::Ready { key_id, migrated: true });
         if unlock {
             self.grantkeys.flush_ok(account);
             self.flush_revocations_locked(account, &raw, primary.id).await;
         }
-        self.grantkeys.failures.lock().unwrap_or_else(|e| e.into_inner()).remove(account);
+        self.grantkeys
+            .failures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(account);
         Ok(())
     }
 
+    /// Remembers and audits ignored key items.
     fn record_unexpected(&self, account: &AccountId, n: usize) {
         let prev = self.grantkeys.unexpected_of(account);
         let n = u32::try_from(n).unwrap_or(u32::MAX);
         self.grantkeys
             .unexpected
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account.clone(), n);
         if n > 0 && n != prev {
             let mut ev = self.ev(AuditKind::GrantKeyUnavailable);
@@ -868,7 +968,8 @@ impl Inner {
             .collect();
         // Under the pending lock: a concurrent `queue_revocation_entry` raises the minimum
         // inside the same lock, so this replace cannot drop it.
-        let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _l =
+            self.grantkeys.pending_lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         all.extend(self.pending_revoked(account));
         self.store.set_revoked_min(
             account.as_str(),
@@ -876,13 +977,13 @@ impl Inner {
         );
     }
 
+    /// Entries waiting to be written.
     fn pending_revoked(&self, account: &AccountId) -> Vec<RevokedEntry> {
         self.store
             .meta_get(&revoked_pending_key(account))
             .ok()
             .flatten()
-            .map(|s| parse_revoked(&s, self.clock.now()))
-            .unwrap_or_default()
+            .map_or_default(|s| parse_revoked(&s, self.clock.now()))
     }
 
     /// Caps a revocation list; audits `grant_revoked_overflow` if entries had to be dropped.
@@ -898,6 +999,7 @@ impl Inner {
         kept
     }
 
+    /// Audit entry for dropped revocation entries.
     fn audit_revoked_overflow(&self, account: &AccountId, dropped: usize) {
         let mut ev = self.ev(AuditKind::GrantRevokedOverflow);
         ev.detail = Some(format!(
@@ -955,7 +1057,11 @@ impl Inner {
             .timestamp();
         let signer_id = AccountId::from(signer.as_str());
         {
-            let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let _l = self
+                .grantkeys
+                .pending_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.store.raise_revoked_min(&signer, id, min_rev);
             let mut v = self.pending_revoked(&signer_id);
             v.push(RevokedEntry { id: id.to_owned(), min_rev, prune });
@@ -977,6 +1083,7 @@ impl Inner {
         }
     }
 
+    /// Flushes one account if due, under its lock.
     async fn flush_revocations(&self, account: &AccountId) {
         if self.pending_revoked(account).is_empty() || !self.grantkeys.flush_due(account) {
             return;
@@ -1024,7 +1131,11 @@ impl Inner {
                     self.audit_revoked_overflow(account, n);
                 }
                 self.grantkeys.flush_ok(account);
-                let _l = self.grantkeys.pending_lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _l = self
+                    .grantkeys
+                    .pending_lock
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let rest: Vec<RevokedEntry> = self
                     .pending_revoked(account)
                     .into_iter()
@@ -1200,7 +1311,7 @@ impl Inner {
             .grantkeys
             .cleanup_running
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(account.clone())
         {
             return;
@@ -1209,7 +1320,11 @@ impl Inner {
         let account = account.clone();
         tokio::spawn(async move {
             me.cleanup_run(&account, item, persist).await;
-            me.grantkeys.cleanup_running.lock().unwrap_or_else(|e| e.into_inner()).remove(&account);
+            me.grantkeys
+                .cleanup_running
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&account);
         });
     }
 
@@ -1223,6 +1338,7 @@ impl Inner {
         }
     }
 
+    /// One cleanup attempt.
     async fn cleanup_run(&self, account: &AccountId, item: Uuid, persist: bool) {
         let Some(entry) = self.accounts.get(account) else {
             return;
@@ -1360,6 +1476,7 @@ impl Inner {
     /// grants up (once), remove the own mirror fields from the vault. Only rows that verify
     /// count as own (unsigned rows are not ours until the approver adopts them). Best effort:
     /// the keys stay installed and the grants are served whatever happens here.
+    #[expect(clippy::too_many_lines, reason = "ordered migration steps")]
     async fn mirror_cleanup(
         &self,
         account: &AccountId,
@@ -1514,6 +1631,7 @@ impl Inner {
     /// reference, agent and its authentication from the agents table, the grant's attributes)
     /// and a digest per row; signing compares the digest inside the signing transaction and
     /// refuses a row that changed after the listing.
+    #[expect(clippy::too_many_lines, reason = "listing and signing share the same checks")]
     pub(crate) async fn grants_adopt(
         self: &Arc<Self>,
         account: Option<AccountId>,
@@ -1634,12 +1752,10 @@ impl Inner {
     /// `sesa grants purge-invalid`: deletes the rows that do not verify.
     pub(crate) fn grants_purge_invalid(
         &self,
-        account: Option<AccountId>,
+        account: Option<&AccountId>,
     ) -> Result<Vec<sesa_ipc::proto::PurgedGrant>, String> {
-        let gone = self
-            .store
-            .purge_invalid(account.as_ref().map(AccountId::as_str))
-            .map_err(|e| e.to_string())?;
+        let gone =
+            self.store.purge_invalid(account.map(AccountId::as_str)).map_err(|e| e.to_string())?;
         let mut out = Vec::new();
         for g in gone {
             let mut ev = self.ev(AuditKind::GrantSignatureInvalid);
@@ -1690,6 +1806,7 @@ impl Inner {
         Ok(GrantsRekeyed { accounts: out, errors })
     }
 
+    /// Rotates the key of one account.
     async fn grants_rekey_one(
         self: &Arc<Self>,
         account: &AccountId,
@@ -1778,8 +1895,7 @@ impl Inner {
         let rows: Vec<_> = self
             .store
             .invalid_grants()
-            .map(|v| v.into_iter().filter(|g| g.account == account.as_str()).collect())
-            .unwrap_or_default();
+            .map_or_default(|v| v.into_iter().filter(|g| g.account == account.as_str()).collect());
         let count = |f: &dyn Fn(&Invalid) -> bool| {
             u32::try_from(rows.iter().filter(|g| f(&g.reason)).count()).unwrap_or(u32::MAX)
         };
@@ -1826,6 +1942,7 @@ mod tests {
         assert_eq!(render_revoked(&v), format!("{ID1}:3:5000"));
     }
 
+    #[expect(clippy::cast_possible_wrap, reason = "small test counts")]
     fn many(n: usize) -> Vec<RevokedEntry> {
         (0..n)
             .map(|i| RevokedEntry {

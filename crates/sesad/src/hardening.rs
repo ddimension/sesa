@@ -12,11 +12,11 @@ pub use windows::{apply, early, protect_thread};
 
 /// Nothing has to happen before the first thread on Unix.
 #[cfg(not(windows))]
-pub fn early() {}
+pub const fn early() {}
 
 /// Nothing to do per thread on Unix (the process flags cover all of them).
 #[cfg(not(windows))]
-pub fn protect_thread() {}
+pub const fn protect_thread() {}
 
 /// Applies `PR_SET_DUMPABLE=0` and `RLIMIT_CORE=0`; logs a warning when not possible.
 #[cfg(target_os = "linux")]
@@ -41,12 +41,20 @@ pub fn apply() {
 }
 
 /// Effective uid of this process (Windows: a number derived from the user's SID).
+#[must_use]
 pub fn own_uid() -> u32 {
     sesa_platform::user::current_uid()
 }
 
 /// Whether the other end of a local connection is the user the daemon runs as (the uid on
 /// Unix, the SID on Windows).
+#[cfg_attr(
+    unix,
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "not const on Windows: calls a non-const function"
+    )
+)]
 pub(crate) fn peer_allowed(peer: &PeerCred, own_uid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -60,7 +68,8 @@ pub(crate) fn peer_allowed(peer: &PeerCred, own_uid: u32) -> bool {
 }
 
 /// Only peers with the daemon's own uid may connect.
-pub fn uid_allowed(peer_uid: u32, own_uid: u32) -> bool {
+#[must_use]
+pub const fn uid_allowed(peer_uid: u32, own_uid: u32) -> bool {
     peer_uid == own_uid
 }
 

@@ -9,6 +9,7 @@
 //! written by the daemon. The answer is parsed strictly, and every finding that quotes
 //! evidence is checked against the request text (R3).
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,6 +41,7 @@ pub const MAX_PROSE: usize = 600;
 pub const MAX_PROSE_DEEP: usize = 1500;
 /// Longest reason and command put into the prompt, in characters.
 const MAX_REASON: usize = 2000;
+/// Longest command put into the prompt, in characters.
 const MAX_COMMAND: usize = 4000;
 /// Answers larger than this are refused.
 const MAX_ANSWER: usize = 256 * 1024;
@@ -97,6 +99,7 @@ agent can learn from the output under the given output mode, and what else the c
 (files, network, other hosts). Still no generic statements; every finding needs evidence.";
 
 /// The system prompt for `language` (sanitized again here: it is part of the prompt) and mode.
+#[must_use]
 pub fn system_prompt(language: &str, deep: bool) -> String {
     let lang = clean_language(language);
     let (body, _) = SYSTEM_PROMPT_TEMPLATE
@@ -106,7 +109,7 @@ pub fn system_prompt(language: &str, deep: bool) -> String {
     if deep {
         p.push_str(DEEP_ADDENDUM);
     }
-    p.push_str(&format!(" Write in {lang}."));
+    let _ = write!(p, " Write in {lang}.");
     p
 }
 
@@ -140,18 +143,24 @@ fn clean_language(s: &str) -> String {
 /// Owned request metadata for the model. Only names, never values.
 #[derive(Debug, Clone, Default)]
 pub struct LlmRequest {
+    /// Name of the requesting agent.
     pub agent: String,
+    /// Reason given by the agent (untrusted).
     pub reason: String,
+    /// Command given by the agent (untrusted).
     pub command: Option<String>,
     /// Display names of the items (empty when the approver still has to pick).
     pub items: Vec<String>,
+    /// Target host names.
     pub hosts: Vec<String>,
     /// `hosts` come from the URIs of vault items (trusted); otherwise they are derived from
     /// agent input and go into the untrusted part.
     pub hosts_trusted: bool,
     /// Requested field selectors (names such as `password`, `field:api_key`).
     pub fields: Vec<String>,
+    /// Environment variables the values would be injected into.
     pub env_names: Vec<String>,
+    /// Requested access mode.
     pub mode: Option<AccessMode>,
     /// Codes of the findings of the deterministic rules.
     pub rule_codes: Vec<String>,
@@ -184,13 +193,15 @@ impl LlmRequest {
     }
 
     /// Marks the hosts as coming from vault items (trusted context).
-    pub fn with_vault_hosts(mut self) -> Self {
+    #[must_use]
+    pub const fn with_vault_hosts(mut self) -> Self {
         self.hosts_trusted = true;
         self
     }
 
     /// The user message: one JSON object with `untrusted_request`, `context` and
     /// `rule_findings`.
+    #[must_use]
     pub fn user_message(&self) -> String {
         let mode = self.mode.map(|m| match m {
             AccessMode::Exec => "exec",
@@ -225,6 +236,7 @@ impl LlmRequest {
     }
 
     /// Body of the chat completion request.
+    #[must_use]
     pub fn body(
         &self,
         model: &str,
@@ -265,10 +277,12 @@ impl LlmRequest {
     }
 }
 
+/// Collapses whitespace runs to single spaces.
 fn norm_ws(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Truncates to `max` characters and marks the cut with `…`.
 fn cut(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_owned()
@@ -308,6 +322,7 @@ fn clean_code(s: &str) -> String {
 /// A parsed answer of the model.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ParsedReview {
+    /// Summary, fit verdict and other prose of the answer.
     pub detail: ReviewDetail,
     /// Findings that passed the evidence check, most severe first.
     pub findings: Vec<ReviewFinding>,
@@ -315,6 +330,7 @@ pub struct ParsedReview {
     pub dropped: u32,
 }
 
+/// Cleaned, non-empty string member `key`, cut at `max` characters.
 fn opt_text(
     o: &serde_json::Map<String, serde_json::Value>,
     key: &str,
@@ -326,6 +342,10 @@ fn opt_text(
 /// Parses the content of the answer. Anything that is not the documented shape is an error (a
 /// failed review, never "no findings"); missing optional fields are fine, so replies of the
 /// older schema (only `findings`) still work. `deep` allows a longer summary.
+///
+/// # Errors
+///
+/// If the answer is not the documented JSON shape.
 pub fn parse_review(
     content: &str,
     req: &LlmRequest,
@@ -535,9 +555,13 @@ fn read_api_key(path: &std::path::Path, own_uid: u32) -> Result<String, &'static
 
 /// What one call to the model needs besides the request.
 struct Call<'a> {
+    /// Model name sent to the endpoint.
     model: &'a str,
+    /// Deadline of the whole call in seconds.
     timeout_secs: u64,
+    /// Language of the answer.
     language: &'a str,
+    /// Deep review instead of the quick one.
     deep: bool,
 }
 
@@ -617,7 +641,14 @@ async fn complete(
 
 /// Concurrency limit of the model calls.
 pub struct LlmState {
+    /// Permits for [`MAX_IN_FLIGHT`] calls.
     sem: Arc<Semaphore>,
+}
+
+impl std::fmt::Debug for LlmState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LlmState").finish_non_exhaustive()
+    }
 }
 
 impl Default for LlmState {
@@ -628,6 +659,7 @@ impl Default for LlmState {
 
 /// Merges the findings of the model into the existing ones: the findings of the rules stay,
 /// the result is ordered high first (stable).
+#[must_use]
 pub fn merge(existing: &[ReviewFinding], llm: Vec<ReviewFinding>) -> Vec<ReviewFinding> {
     let mut all: Vec<ReviewFinding> =
         existing.iter().filter(|f| f.source != ReviewSource::Llm).cloned().collect();
@@ -638,7 +670,7 @@ pub fn merge(existing: &[ReviewFinding], llm: Vec<ReviewFinding>) -> Vec<ReviewF
 
 impl Inner {
     /// The trusted `context` object of the prompt (R3): written by the daemon, never values.
-    /// Project directory, agent kind, and for ssh_exec / ssh_copy strings the target host with
+    /// Project directory, agent kind, and for `ssh_exec` / `ssh_copy` strings the target host with
     /// what the inventory knows about it. "Approved before for this agent" is not included
     /// (grants do not record command patterns cheaply).
     pub(crate) async fn llm_context(
@@ -754,7 +786,7 @@ impl Inner {
                     format!("review_llm={}", super::codes(&p.findings))
                 };
                 if p.dropped > 0 {
-                    note.push_str(&format!("; dropped={}", p.dropped));
+                    let _ = write!(note, "; dropped={}", p.dropped);
                 }
                 (ReviewState::Done, p.findings, Some(p.detail), note)
             }
@@ -866,7 +898,7 @@ impl Inner {
                     format!("review_llm_deep={}", super::codes(&p.findings))
                 };
                 if p.dropped > 0 {
-                    note.push_str(&format!("; dropped={}", p.dropped));
+                    let _ = write!(note, "; dropped={}", p.dropped);
                 }
                 let mut d = p.detail;
                 d.model = Some(model.to_owned());
@@ -970,6 +1002,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn parses_plain_and_fenced_json() {
         let j =
             r#"{"findings":[{"severity":"high","code":"leak","message":"sends the token out"}]}"#;

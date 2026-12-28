@@ -11,6 +11,10 @@ use tokio::task::JoinHandle;
 
 /// Builds the backend of one account (`SdkFactory` for the real Vaultwarden backend, `MockFactory` for tests).
 pub trait BackendFactory: Send + Sync {
+    /// Builds the (locked) backend of `account`, keeping device state under `state_dir`.
+    ///
+    /// # Errors
+    /// Fails if the backend cannot be set up.
     fn create(
         &self,
         instance: &InstanceConfig,
@@ -19,9 +23,12 @@ pub trait BackendFactory: Send + Sync {
     ) -> Result<Arc<dyn VaultBackend>, BackendError>;
 }
 
+/// A configured account and its backend.
 #[derive(Clone)]
 pub struct AccountEntry {
+    /// Account settings.
     pub cfg: AccountConfig,
+    /// Server it belongs to.
     pub instance: InstanceConfig,
     /// What agents and listings use: the backend without the reserved hub approver item.
     pub backend: Arc<dyn VaultBackend>,
@@ -29,19 +36,47 @@ pub struct AccountEntry {
     pub raw: Arc<dyn VaultBackend>,
 }
 
+impl std::fmt::Debug for AccountEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountEntry").field("id", &self.cfg.id).finish_non_exhaustive()
+    }
+}
+
 /// Result of [`AccountManager::reconcile`].
 #[derive(Default)]
 pub struct Reconciled {
+    /// Newly created accounts.
     pub added: Vec<AccountId>,
+    /// Dropped accounts; the caller must lock their backends.
     pub removed: Vec<(AccountId, Arc<dyn VaultBackend>)>,
+    /// Accounts whose backend could not be created, with the error.
     pub failed: Vec<(AccountId, String)>,
 }
 
+impl std::fmt::Debug for Reconciled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reconciled")
+            .field("added", &self.added)
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The configured accounts and their vault watchers.
 #[derive(Default)]
 pub struct AccountManager {
+    /// Accounts by id.
     map: RwLock<HashMap<AccountId, AccountEntry>>,
+    /// One watcher task per account.
     watchers: Mutex<HashMap<AccountId, JoinHandle<()>>>,
+    /// Ids of the hub approver items, hidden from agents.
     reserved: Arc<crate::reserved::ReservedIds>,
+}
+
+impl std::fmt::Debug for AccountManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountManager").finish_non_exhaustive()
+    }
 }
 
 impl AccountManager {
@@ -50,8 +85,9 @@ impl AccountManager {
         self.reserved.clone()
     }
 
+    /// Looks up one account.
     pub fn get(&self, id: &AccountId) -> Option<AccountEntry> {
-        self.map.read().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+        self.map.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
     }
 
     /// All accounts, sorted by id.
@@ -59,7 +95,7 @@ impl AccountManager {
         let mut v: Vec<_> = self
             .map
             .read()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
@@ -68,6 +104,10 @@ impl AccountManager {
     }
 
     /// Account for a partial reference: the one marked `default`, else the only account.
+    ///
+    /// # Errors
+    ///
+    /// If no account is configured, or several are and none is marked default.
     pub fn default_account(&self, cfg: &Config) -> Result<AccountId, String> {
         if let Some(d) = cfg.default_account()
             && self.get(&d.id).is_some()
@@ -85,14 +125,20 @@ impl AccountManager {
         }
     }
 
+    /// Registers a watcher and aborts the previous one.
     pub fn set_watcher(&self, id: AccountId, h: JoinHandle<()>) {
-        if let Some(old) = self.watchers.lock().unwrap_or_else(|e| e.into_inner()).insert(id, h) {
+        if let Some(old) =
+            self.watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(id, h)
+        {
             old.abort();
         }
     }
 
+    /// Aborts the watcher of an account.
     pub fn stop_watcher(&self, id: &AccountId) {
-        if let Some(h) = self.watchers.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
+        if let Some(h) =
+            self.watchers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(id)
+        {
             h.abort();
         }
     }
@@ -107,7 +153,7 @@ impl AccountManager {
         state_dir: &Path,
     ) -> Reconciled {
         let mut out = Reconciled::default();
-        let mut map = self.map.write().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.map.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let wanted: HashMap<&AccountId, (&AccountConfig, Option<&InstanceConfig>)> =
             cfg.accounts.iter().map(|a| (&a.id, (a, cfg.instance(&a.instance)))).collect();
         let stale: Vec<AccountId> = map
@@ -132,7 +178,7 @@ impl AccountManager {
                 continue;
             }
             let Some(inst) = cfg.instance(&a.instance) else {
-                continue; // validated away by Config::validate
+                continue; // validated away by `Config::validate`
             };
             match factory.create(inst, a, state_dir) {
                 Ok(raw) => {
@@ -192,6 +238,7 @@ impl BackendFactory for SdkFactory {
 #[cfg(feature = "mock")]
 pub use mock_factory::{MockFactory, secrets};
 
+/// In-memory backend factory for tests.
 #[cfg(feature = "mock")]
 mod mock_factory {
     use std::collections::HashMap;
@@ -211,18 +258,27 @@ mod mock_factory {
 
     /// Dummy secret values seeded by [`MockFactory`] (tests scan logs for them).
     pub mod secrets {
+        /// Master password.
         pub const MASTER_PASSWORD: &str = "mock-master-password";
+        /// Login username.
         pub const USERNAME: &str = "demo-user";
+        /// Login password.
         pub const PASSWORD: &str = "s3cr3t-demo-pw";
+        /// TOTP seed.
         pub const TOTP: &str = "totp-seed-JBSWY3DP";
+        /// Custom field value.
         pub const CUSTOM: &str = "demo-api-key-123";
+        /// Password of the organization item.
         pub const ORG_PASSWORD: &str = "org-secret-pw-456";
+        /// Password of the read-only item.
         pub const RO_PASSWORD: &str = "ro-secret-pw-789";
+        /// Password of the attachment item.
         pub const FILES_PASSWORD: &str = "files-secret-pw-321";
         /// Text attachment of `files-demo` (dummy PEM-like content).
         pub const ATTACH_PEM: &str = "-----BEGIN DUMMY CERTIFICATE-----\nZHVtbXktY2VydC1saW5lLW9uZS0wMDAx\nZHVtbXktY2VydC1saW5lLXR3by0wMDAy\n-----END DUMMY CERTIFICATE-----\n";
         /// Binary attachment of `files-demo`.
         pub const ATTACH_BIN: &[u8] = &[0, 255, 254, 16, 128, 0, 127, 195, 40, 160, 161];
+        /// Secrets that must never show up in logs.
         pub const ALL: &[&str] =
             &[MASTER_PASSWORD, USERNAME, PASSWORD, TOTP, CUSTOM, ORG_PASSWORD, RO_PASSWORD];
     }
@@ -230,31 +286,52 @@ mod mock_factory {
     /// Builds [`MockBackend`]s seeded with demo items.
     #[derive(Default)]
     pub struct MockFactory {
+        /// Backends start unlocked.
         unlocked: bool,
+        /// Required TOTP code.
         totp: Option<String>,
+        /// Sign in with SSO first.
         sso: bool,
+        /// Device login outcome and delay in milliseconds.
         device: Option<(bool, u64)>,
+        /// Backends created so far, by account.
         created: Mutex<HashMap<AccountId, Arc<MockBackend>>>,
+        /// Number of backends created.
         count: AtomicUsize,
+    }
+
+    impl std::fmt::Debug for MockFactory {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("MockFactory")
+                .field("unlocked", &self.unlocked)
+                .field("sso", &self.sso)
+                .finish_non_exhaustive()
+        }
     }
 
     impl MockFactory {
         /// Fixed ids so tests can address the seeded items.
         pub const LOGIN_ID: Uuid = Uuid::from_u128(0x1111);
+        /// Organization item id.
         pub const ORG_ID: Uuid = Uuid::from_u128(0x2222);
+        /// Read-only item id.
         pub const READONLY_ID: Uuid = Uuid::from_u128(0x3333);
 
+        /// A factory of locked password-only backends.
+        #[must_use]
         pub fn new() -> Self {
             Self::default()
         }
 
         /// Backends start unlocked (skips the login flow).
-        pub fn unlocked(mut self) -> Self {
+        #[must_use]
+        pub const fn unlocked(mut self) -> Self {
             self.unlocked = true;
             self
         }
 
         /// Backends require this TOTP code at login.
+        #[must_use]
         pub fn with_totp(mut self, code: &str) -> Self {
             self.totp = Some(code.to_owned());
             self
@@ -262,21 +339,23 @@ mod mock_factory {
 
         /// Backends sign in with SSO first (`OpenBrowser`; a relayed login also waits for the
         /// redirect query `MOCK_SSO_CALLBACK`).
-        pub fn with_sso(mut self) -> Self {
+        #[must_use]
+        pub const fn with_sso(mut self) -> Self {
             self.sso = true;
             self
         }
 
         /// Backends offer "login with device": the simulated other device approves (or denies)
         /// after `delay_ms`.
-        pub fn with_device_login(mut self, approves: bool, delay_ms: u64) -> Self {
+        #[must_use]
+        pub const fn with_device_login(mut self, approves: bool, delay_ms: u64) -> Self {
             self.device = Some((approves, delay_ms));
             self
         }
 
         /// The most recently created backend of an account (for test assertions).
         pub fn backend(&self, id: &AccountId) -> Option<Arc<MockBackend>> {
-            self.created.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned()
+            self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
         }
 
         /// How many backends were created so far.
@@ -285,6 +364,7 @@ mod mock_factory {
         }
     }
 
+    /// Items every mock account starts with.
     fn demo_items() -> Vec<MockItem> {
         let mut login = MockItem::login("demo-login", secrets::USERNAME, secrets::PASSWORD)
             .with_value(FieldSelector::Totp, secrets::TOTP)
@@ -329,7 +409,7 @@ mod mock_factory {
             let b = Arc::new(b);
             self.created
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .insert(account.id.clone(), b.clone());
             self.count.fetch_add(1, Ordering::SeqCst);
             Ok(b)

@@ -11,26 +11,41 @@ use sesa_core::config::{Config, Dirs};
 use sesad::accounts::BackendFactory;
 use sesad::{Daemon, DaemonOptions, hardening};
 
+/// Parsed command line.
 #[derive(Default)]
+#[expect(clippy::struct_excessive_bools, reason = "command line flags")]
 struct Cli {
+    /// `--config`.
     config: Option<PathBuf>,
+    /// `--state-dir`.
     state_dir: Option<PathBuf>,
+    /// `--socket`.
     socket: Option<PathBuf>,
+    /// `--mock` backends.
     mock: bool,
+    /// `--accept-config`.
     accept_config: bool,
+    /// `--relay`.
     relay: bool,
+    /// `--hub`.
     hub: bool,
+    /// `--upstream` (relay).
     upstream: Option<PathBuf>,
+    /// `--relay-key` (relay).
     relay_key: Option<PathBuf>,
     /// Windows: give up the console and log to `sesad.log` (the logon task).
     no_console: bool,
+    /// `--install-autostart`.
     install_autostart: bool,
+    /// `--remove-autostart`.
     remove_autostart: bool,
 }
 
+/// Help and error text.
 const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]
        sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --install-autostart | --remove-autostart   (Windows: the task at logon)\n       sesad --version | -h | --help";
 
+/// Parses the arguments; prints and exits for version and help.
 fn parse_args() -> Result<Cli, String> {
     let mut cli = Cli::default();
     let mut args = std::env::args().skip(1);
@@ -64,6 +79,11 @@ fn parse_args() -> Result<Cli, String> {
     Ok(cli)
 }
 
+/// The backend factory for `--mock` or the real backend, as far as this build has it.
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "it fails in builds without one of the backend features"
+)]
 fn factory(mock: bool, config: &Config) -> Result<Arc<dyn BackendFactory>, String> {
     let _ = config; // only the real backend reads the configuration
     if mock {
@@ -80,6 +100,7 @@ fn factory(mock: bool, config: &Config) -> Result<Arc<dyn BackendFactory>, Strin
     Err("this build has no real backend (feature `sdk`); run with --mock".into())
 }
 
+/// Sets up logging to the file, else to stdout; `RUST_LOG` sets the level.
 fn init_logging(log_file: Option<std::fs::File>) {
     let level = std::env::var("RUST_LOG")
         .ok()
@@ -114,8 +135,9 @@ fn leave_console(cli: &Cli) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().create(true).append(true).open(log).ok()
 }
 
+/// Unix has no console to give up: no log file.
 #[cfg(not(windows))]
-fn leave_console(cli: &Cli) -> Option<std::fs::File> {
+const fn leave_console(cli: &Cli) -> Option<std::fs::File> {
     let _ = cli.no_console;
     None
 }
@@ -148,6 +170,7 @@ fn record_logon_task() {
     }
 }
 
+/// The logon task exists on Windows only.
 #[cfg(not(windows))]
 fn autostart(_cli: &Cli) -> Result<(), String> {
     Err("the logon task exists on Windows only; on Linux use the systemd user unit".into())
@@ -180,6 +203,7 @@ fn main() {
     }
 }
 
+/// Loads the configuration and runs the daemon or the relay until it is stopped.
 async fn run(cli: Cli) -> Result<(), String> {
     // The hub and the relay side run on Linux (ADR 0040 point 9).
     if cfg!(windows) && (cli.hub || cli.relay) {
@@ -290,7 +314,9 @@ async fn serve_until_stopped(daemon: &Daemon) -> Result<(), String> {
     Ok(())
 }
 
+/// Relay mode is not supported on Windows.
 #[cfg(windows)]
+#[expect(clippy::unused_async, reason = "same signature as the Unix variant")]
 async fn run_relay(
     _cli: &Cli,
     _config: &Config,
@@ -302,6 +328,7 @@ async fn run_relay(
 
 /// Relay mode (ADR 0016): no vault, no accounts, no approver; forwards to the upstream socket.
 #[cfg(unix)]
+#[expect(clippy::items_after_statements, reason = "the signal import stays next to its use")]
 async fn run_relay(
     cli: &Cli,
     config: &Config,

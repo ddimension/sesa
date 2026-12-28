@@ -12,6 +12,7 @@ use sesa_ipc::proto::Event;
 use crate::Inner;
 
 impl Inner {
+    /// Starts the event task of an account.
     pub fn spawn_watcher(self: &Arc<Self>, account: AccountId, backend: Arc<dyn VaultBackend>) {
         let me = self.clone();
         let acc = account.clone();

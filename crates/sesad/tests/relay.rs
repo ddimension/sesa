@@ -1,5 +1,12 @@
 //! Relay mode (ADR 0016): a laptop daemon with a mock backend and a relay (as run on the remote
 //! host) in the same process, connected through the daemon's socket (what the SSH forward does).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: the relay side runs on Linux (ADR 0040 point 9).
 #![cfg(unix)]
 
@@ -40,6 +47,7 @@ impl Remote {
     fn public_key(&self) -> String {
         B64.encode(self.key.verifying_key().to_bytes())
     }
+    #[expect(clippy::format_push_string, reason = "test setup, readability over an allocation")]
     fn write_key(&self, id: Option<AgentId>) {
         use std::os::unix::fs::PermissionsExt;
         let mut s = format!("{}\n", B64.encode(self.key.to_bytes()));
@@ -118,7 +126,7 @@ struct Setup {
 }
 
 /// A decide request with an explicit trust level / bindings.
-fn decide_req(
+const fn decide_req(
     id: sesa_core::ids::RequestId,
     duration: GrantDuration,
     bindings: Option<sesa_core::model::Bindings>,
@@ -728,7 +736,7 @@ async fn ssh_peer_without_relay_hello_is_rejected_and_audited() {
         "{reply:?}"
     );
     let (mut agent, token) = remote_agent(&mut s, "ssh-ok").await;
-    assert!(!token.is_empty());
+    assert_ne!(token, "");
     let _ = agent.call(Request::ListGrants).await;
     assert_eq!(bypass_count(&s), 3);
 }

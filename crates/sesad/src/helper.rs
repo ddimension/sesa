@@ -27,18 +27,27 @@ use crate::{Inner, bad, err};
 
 /// How long a served credential is remembered (in memory, as a hash) so that the `store` call
 /// that docker / git send after a successful authentication is recognised.
-const SERVED_TTL: Duration = Duration::from_secs(30 * 60);
+const SERVED_TTL: Duration = Duration::from_mins(30);
 /// Remembered credentials per target.
 const SERVED_PER_TARGET: usize = 16;
 
+/// Served hashes by helper and server, with their time.
 type ServedMap = HashMap<(HelperKind, String), Vec<(Instant, [u8; 32])>>;
 
 /// In-memory state of the credential helpers: hashes of recently served credentials.
 #[derive(Default)]
 pub struct HelperState {
+    /// Hashes by target.
     served: Mutex<ServedMap>,
 }
 
+impl std::fmt::Debug for HelperState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HelperState").finish_non_exhaustive()
+    }
+}
+
+/// SHA-256 of user and secret, NUL-separated.
 fn cred_hash(username: &str, secret: &str) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(username.as_bytes());
@@ -48,8 +57,9 @@ fn cred_hash(username: &str, secret: &str) -> [u8; 32] {
 }
 
 impl HelperState {
+    /// Records a served credential.
     fn remember(&self, kind: HelperKind, server: &str, username: &str, secret: &str) {
-        let mut m = self.served.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.served.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let v = m.entry((kind, server.to_owned())).or_default();
         let now = Instant::now();
         v.retain(|(t, _)| now.saturating_duration_since(*t) < SERVED_TTL);
@@ -61,8 +71,9 @@ impl HelperState {
         }
     }
 
+    /// Whether this credential was served within [`SERVED_TTL`].
     fn was_served(&self, kind: HelperKind, server: &str, username: &str, secret: &str) -> bool {
-        let m = self.served.lock().unwrap_or_else(|e| e.into_inner());
+        let m = self.served.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let now = Instant::now();
         let h = cred_hash(username, secret);
         m.get(&(kind, server.to_owned())).is_some_and(|v| {
@@ -73,14 +84,32 @@ impl HelperState {
 
 /// Parameters of a `helper_credential` request.
 pub struct HelperRequest {
+    /// Calling helper: Docker, git or the Vault API.
     pub helper: HelperKind,
+    /// `get`, `store`, `erase` or `list`.
     pub op: HelperOp,
+    /// Registry or host.
     pub target: String,
+    /// URL scheme given by git.
     pub protocol: Option<String>,
+    /// URL path given by git.
     pub path: Option<String>,
+    /// User name given by the caller.
     pub username: Option<String>,
+    /// Credential to store.
     pub secret: Option<SecretValue>,
+    /// Explicit import: always stored.
     pub import: bool,
+}
+
+impl std::fmt::Debug for HelperRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HelperRequest")
+            .field("helper", &self.helper)
+            .field("op", &self.op)
+            .field("import", &self.import)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Removes control characters and whitespace and limits the length (command strings).
@@ -89,6 +118,7 @@ fn clean_token(s: &str, max: usize) -> String {
 }
 
 /// `docker-credential get <registry>` / `git-credential get <protocol>://<host>[/<path>]`.
+#[must_use]
 pub fn helper_command(
     kind: HelperKind,
     op: HelperOp,
@@ -122,6 +152,7 @@ struct Plan {
     explicit: bool,
 }
 
+/// Mapping text and literal user name of the configured fields.
 fn plan_fields(
     username: Option<&str>,
     secret: Option<&str>,
@@ -189,6 +220,7 @@ impl Inner {
         self.helper_dispatch(role, caller, &r).await
     }
 
+    /// Attributes the caller to an agent.
     async fn helper_agent(
         &self,
         role: &Role,
@@ -210,6 +242,7 @@ impl Inner {
         Some(agent)
     }
 
+    /// Audits a helper operation without values.
     #[allow(clippy::too_many_arguments)]
     fn helper_audit(
         &self,
@@ -249,6 +282,7 @@ impl Inner {
         Some(err(ErrorCode::Locked, "account locked \u{2013} run \"sesa unlock\""))
     }
 
+    /// Runs the operation of a request.
     async fn helper_dispatch(
         self: &Arc<Self>,
         role: &Role,
@@ -345,6 +379,8 @@ impl Inner {
 
     // ------------------------------------------------------------------ get
 
+    /// Serves `get` through the access flow.
+    #[expect(clippy::too_many_lines, reason = "linear get flow")]
     async fn helper_get(
         self: &Arc<Self>,
         agent: &Agent,
@@ -559,6 +595,8 @@ impl Inner {
 
     // ------------------------------------------------------------------ store
 
+    /// Handles `store`: a new inbox entry, unless just served or already in the inbox.
+    #[expect(clippy::too_many_lines, reason = "linear store flow")]
     async fn helper_store(
         self: &Arc<Self>,
         agent: &Agent,
@@ -639,7 +677,7 @@ impl Inner {
                 uris: vec![UriSpec { uri, match_type: Some(UriMatch::Host) }],
                 notes: None,
                 fields: Vec::new(),
-                hints: Default::default(),
+                hints: sesa_core::secret::PlacementHints::default(),
             },
             field: "password".into(),
         };

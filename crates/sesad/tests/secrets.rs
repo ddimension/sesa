@@ -1,5 +1,14 @@
 //! Agent-created secrets and the inbox (P2.7a) against the mock backend.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+#![expect(clippy::too_many_lines, reason = "scenario tests read as one story")]
+
 mod common;
 
 use common::*;
@@ -84,6 +93,7 @@ fn is_error(r: &Response, code: ErrorCode) -> bool {
     matches!(r, Response::Error { code: c, .. } if *c == code)
 }
 
+#[expect(clippy::unnecessary_wraps, reason = "fills an `Option` field")]
 fn gpw() -> Option<GenSpec> {
     Some(GenSpec::default())
 }
@@ -206,7 +216,7 @@ async fn create_use_place_new_item() {
     assert_eq!(b.item_folder(item), Some(folder));
     assert!(b.custom_value(item, "sesa_inbox").is_none());
     assert!(b.custom_value(item, "sesa_secret_id").is_some());
-    assert!(inbox(&mut ap).await.is_empty());
+    assert_eq!(inbox(&mut ap).await, [] as [sesa_ipc::proto::InboxEntry; 0]);
 
     // still usable by both ids
     let again = vals(&agent.access_grant(gid, None, true).await);
@@ -284,7 +294,7 @@ async fn discard_revokes_and_deletes() {
     let n = b.item_ids().len();
     assert_eq!(ap.call(Request::InboxDiscard { secret_id: sid }).await, Response::Ok);
     assert_eq!(b.item_ids().len(), n - 1);
-    assert!(inbox(&mut ap).await.is_empty());
+    assert_eq!(inbox(&mut ap).await, [] as [sesa_ipc::proto::InboxEntry; 0]);
     let g = h.daemon.store().grant(gid).unwrap().unwrap();
     assert_eq!(g.status, GrantStatus::Revoked);
     assert!(matches!(agent.access_grant(gid, None, true).await, Response::GrantRejected { .. }));
@@ -524,7 +534,7 @@ async fn deleted_secret_line_gives_unknown_secret() {
         created(&create(&mut agent, new_target("gone", "password"), gpw(), None, false).await);
     let item =
         b.item_ids().into_iter().find(|i| b.item_name(*i).as_deref() == Some("gone")).unwrap();
-    assert!(vals(&agent.access_grant(gid, None, true).await).len() == 1);
+    assert_eq!(vals(&agent.access_grant(gid, None, true).await).len(), 1);
     b.external_set_field(item, "sesa_secret_id", None);
     match agent.access_grant(gid, None, true).await {
         Response::GrantRejected { code, .. } => assert_eq!(code, GrantRejection::UnknownSecret),
@@ -692,7 +702,7 @@ async fn capture_command_once_denied_and_remembered() {
             command_pattern: Some("tr -d * < secrets/*".into()),
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: false,
@@ -708,7 +718,7 @@ async fn capture_command_once_denied_and_remembered() {
     // a matching second run needs no prompt (also with wait)
     assert_eq!(agent.call(cap("tr -d '\\n' < secrets/other_token", true)).await, Response::Ok);
     let Response::Pending { requests } = ap.call(Request::ListPending).await else { panic!() };
-    assert!(requests.is_empty());
+    assert_eq!(requests, [] as [sesa_ipc::proto::PendingApproval; 0]);
     // a non-matching command prompts
     let Response::AccessPending { request_id: other } =
         agent.call(cap("cat secrets/ha_token", false)).await
@@ -785,7 +795,7 @@ async fn capture_command_needs_a_wildcard_free_command_or_a_pattern() {
         command_pattern: Some("rm *".into()),
         extend_grant: None,
         item: None,
-        groups: Default::default(),
+        groups: Vec::default(),
         scope: None,
         relay_trust: None,
         confirm_each_use: false,
@@ -875,7 +885,7 @@ async fn sequential_placement_into_one_item_and_partial_failure() {
         }
     }
     assert_eq!(failed, 1);
-    assert!(inbox(&mut ap).await.is_empty());
+    assert_eq!(inbox(&mut ap).await, [] as [sesa_ipc::proto::InboxEntry; 0]);
     assert_ne!(stored(&b, target, &FieldSelector::Password), secrets::PASSWORD);
     assert!(b.custom_value(target, "api_token").is_some());
     assert!(b.custom_value(target, "backup_key").is_some());

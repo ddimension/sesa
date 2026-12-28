@@ -1,6 +1,15 @@
 //! Quick unlock (PIN, polkit / fingerprint via a fake authenticator, limits) and login with
 //! device against the mock backend.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    unsafe_code,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::sync::Arc;
@@ -56,8 +65,8 @@ async fn quick(ap: &mut Client, pin: Option<&str>) -> QuickUnlockOutcome {
     outcome
 }
 
-fn count(h: &H, c: Call) -> usize {
-    h.factory.backend(&alice()).unwrap().calls().iter().filter(|x| **x == c).count()
+fn count(h: &H, c: &Call) -> usize {
+    h.factory.backend(&alice()).unwrap().calls().iter().filter(|x| *x == c).count()
 }
 
 #[tokio::test]
@@ -92,8 +101,8 @@ async fn pin_quick_unlock_without_login() {
     // right PIN: unlocked without any login
     assert_eq!(quick(&mut ap, Some("1234")).await, QuickUnlockOutcome::Unlocked);
     assert_eq!(status(&mut ap).await.status, BackendStatus::Unlocked);
-    assert_eq!(count(&h, Call::Login), 0, "no login request");
-    assert_eq!(count(&h, Call::UnlockWithKey), 1);
+    assert_eq!(count(&h, &Call::Login), 0, "no login request");
+    assert_eq!(count(&h, &Call::UnlockWithKey), 1);
     // the counter was reset by the success
     ap.call(Request::Lock { account: None }).await;
     assert_eq!(
@@ -123,7 +132,7 @@ async fn five_wrong_pins_wipe_the_key() {
     let q = status(&mut ap).await.quick_unlock.unwrap();
     assert!(!q.available && q.needs_pin);
     assert_eq!(status(&mut ap).await.status, BackendStatus::Locked);
-    assert_eq!(count(&h, Call::UnlockWithKey), 0);
+    assert_eq!(count(&h, &Call::UnlockWithKey), 0);
 }
 
 #[tokio::test]
@@ -292,7 +301,7 @@ async fn polkit_and_fprint_with_fake_auth_and_auto_lock() {
         assert_eq!(p.pid, std::process::id());
         assert_eq!(p.uid, sesa_platform::user::current_uid());
     }
-    assert_eq!(count(&h, Call::Login), 0);
+    assert_eq!(count(&h, &Call::Login), 0);
     // switch to fprint (runtime override), unavailable mechanism is refused
     fake.unavailable.store(true, Ordering::SeqCst);
     let r = ap

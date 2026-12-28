@@ -22,7 +22,7 @@ use crate::Inner;
 
 /// Whether the item policy text asks for a confirmation of every use. An unreadable format
 /// version is ignored (like the other sesa fields); a garbled `confirm` value fails closed.
-pub(crate) fn policy_confirms(raw: Option<&str>) -> bool {
+pub fn policy_confirms(raw: Option<&str>) -> bool {
     raw.and_then(ItemPolicy::parse).is_some_and(|p| p.confirm == ConfirmMode::Always)
 }
 

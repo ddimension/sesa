@@ -39,8 +39,11 @@ tokio::task_local! {
 /// The remote approver behind a connection.
 #[derive(Debug, Clone)]
 pub struct RemoteApprover {
+    /// Enrolled name.
     pub name: String,
+    /// Claimed desktop id.
     pub desktop_id: String,
+    /// Ed25519 public key.
     pub key: [u8; 32],
 }
 
@@ -55,14 +58,23 @@ type Counts = BTreeMap<String, (u32, Option<DateTime<Utc>>)>;
 /// Open connections and last activity per approver (for the status report).
 #[derive(Default)]
 pub struct Live {
+    /// By approver name.
     map: Mutex<Counts>,
 }
 
+impl std::fmt::Debug for Live {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Live").finish_non_exhaustive()
+    }
+}
+
 impl Live {
+    /// Locks despite poisoning.
     fn m(&self) -> std::sync::MutexGuard<'_, Counts> {
-        self.map.lock().unwrap_or_else(|e| e.into_inner())
+        self.map.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Counters of one approver.
     pub(crate) fn get(&self, name: &str) -> (u32, Option<DateTime<Utc>>) {
         self.m().get(name).copied().unwrap_or((0, None))
     }
@@ -75,17 +87,21 @@ impl Live {
 
 /// The listener of the approver socket and where it is bound.
 pub(crate) struct SocketState {
+    /// Socket path.
     pub path: PathBuf,
+    /// Accept loop.
     task: tokio::task::JoinHandle<()>,
 }
 
 impl SocketState {
+    /// Stops the listener and removes the socket.
     pub(crate) fn stop(self) {
         self.task.abort();
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
+/// No control characters, at most `max`.
 fn clean(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect::<String>()
 }
@@ -141,12 +157,11 @@ pub(crate) async fn handshake(
     };
     write_frame(wr, &reply).await.map_err(|_| unauthorized())?;
     let proof: ClientProof =
-        match tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
-            Ok(Ok(p)) => p,
-            _ => {
-                inner.refuse_remote_approver(name, "no proof");
-                return Err(unauthorized());
-            }
+        if let Ok(Ok(p)) = tokio::time::timeout(Duration::from_secs(10), read_frame(rd)).await {
+            p
+        } else {
+            inner.refuse_remote_approver(name, "no proof");
+            return Err(unauthorized());
         };
     let Some(enrolled) = inner.enrolled_approver(name, None) else {
         inner.refuse_remote_approver(name, "not enrolled (unknown or revoked)");
@@ -198,7 +213,7 @@ pub(crate) fn request_allowed(
 }
 
 /// Requests that only read; everything else a remote approver sends is audited.
-fn is_read_only(req: &Request) -> bool {
+const fn is_read_only(req: &Request) -> bool {
     matches!(
         req,
         Request::ListPending
@@ -274,7 +289,7 @@ pub(crate) async fn run_as(
                 }
                 _ => None,
             };
-            let resp = crate::handler::handle(inner, conn, id, req).await;
+            let resp = Box::pin(crate::handler::handle(inner, conn, id, req)).await;
             if let Some((request_id, outcome)) = decided
                 && !matches!(resp, Response::Error { .. })
             {
@@ -287,12 +302,16 @@ pub(crate) async fn run_as(
 
 /// Keeps the live counters and ends the connection when the enrollment disappears.
 pub(crate) struct LiveGuard {
+    /// Daemon.
     inner: Arc<Inner>,
+    /// Approver name.
     name: String,
+    /// Enrollment check task.
     watchdog: tokio::task::JoinHandle<()>,
 }
 
 impl LiveGuard {
+    /// Counts the connection and starts the check.
     pub(crate) fn open(inner: &Arc<Inner>, r: &Arc<RemoteApprover>, kick: Arc<Notify>) -> Self {
         {
             let mut m = inner.hub.live.m();
@@ -361,6 +380,7 @@ fn bind_private(path: &Path, group_dir: bool) -> std::io::Result<LocalListener> 
     Ok(l)
 }
 
+/// Binds the approver pipe; its access rules come from the listener.
 #[cfg(windows)]
 fn bind_private(path: &Path, _group_dir: bool) -> std::io::Result<LocalListener> {
     LocalListener::bind(path)
@@ -389,7 +409,7 @@ fn open_to_group(path: &Path, group: Option<String>) {
                 "cannot give the approver socket to the group `{g}`: {e} (the service user must be a member); the socket stays private"
             ),
             None => {
-                tracing::error!("approver_group `{g}` does not exist; the socket stays private")
+                tracing::error!("approver_group `{g}` does not exist; the socket stays private");
             }
         }
     }
@@ -421,7 +441,8 @@ impl Inner {
         let hub_on = self.hub.flag || cfg.is_hub();
         let want = hub_on.then(|| self.approver_socket_path());
         let group = cfg.hub.as_ref().and_then(|h| h.approver_group.clone());
-        let mut st = self.hub.approver_socket.lock().unwrap_or_else(|e| e.into_inner());
+        let mut st =
+            self.hub.approver_socket.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cur) = st.as_ref()
             && Some(&cur.path) != want.as_ref()
             && let Some(old) = st.take()
@@ -464,7 +485,7 @@ impl Inner {
         self.hub
             .approver_socket
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .as_ref()
             .map(|s| s.path.clone())
     }

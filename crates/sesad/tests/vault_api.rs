@@ -1,6 +1,13 @@
 //! Vault-compatible API (ADR 0026): health/seal state, mounts, token lifecycle, KV v2 reads
 //! with approval, grants, always-confirm, field filtering, TCP opt-in, relay forwarding.
 //! Mock backend, dummy data only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Some tests are Unix only (relay side, shell scripts, file modes).
 #![cfg_attr(windows, allow(unused_imports, unused_variables, dead_code))]
 
@@ -58,6 +65,7 @@ fn add_items(h: &H) {
 struct Http<S>(S);
 
 impl<S: AsyncReadExt + AsyncWriteExt + Unpin> Http<S> {
+    #[expect(clippy::format_push_string, reason = "test setup, readability over an allocation")]
     async fn req(
         &mut self,
         method: &str,
@@ -310,6 +318,7 @@ async fn mount_detection_for_kv_v2() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn read_needs_approval_then_grant_serves_and_filters_fields() {
     let mut w = world(VAULT).await;
     let sock = vault_sock(&w.h);
@@ -414,6 +423,7 @@ async fn read_needs_approval_then_grant_serves_and_filters_fields() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn denied_not_found_bad_paths_and_read_only() {
     let mut w = world(VAULT).await;
     let sock = vault_sock(&w.h);
@@ -478,6 +488,7 @@ async fn approval_timeout_is_a_403() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn always_confirm_asks_again_for_every_use() {
     let mut w = world(VAULT).await;
     let sock = vault_sock(&w.h);
@@ -503,7 +514,7 @@ async fn always_confirm_asks_again_for_every_use() {
             command_pattern: None,
             extend_grant: None,
             item: None,
-            groups: Default::default(),
+            groups: Vec::default(),
             scope: None,
             relay_trust: None,
             confirm_each_use: true,
@@ -525,6 +536,7 @@ async fn always_confirm_asks_again_for_every_use() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn command_pattern_restricts_a_grant_to_the_vault_api() {
     // A grant whose command pattern is `vault-api read *` covers vault reads of the item only.
     let mut w = world(VAULT).await;
@@ -670,7 +682,7 @@ fn write_relay_key(dir: &Path, key: &SigningKey, id: AgentId) {
 #[cfg(unix)]
 #[tokio::test]
 async fn relay_forwards_the_vault_api_to_the_desktop() {
-    let mut r = relay_world(RelayTrust::Personal).await;
+    let mut r = Box::pin(relay_world(RelayTrust::Personal)).await;
     let relay_sock = r.relay.vault_socket_path().unwrap().to_owned();
 
     // a token issued over the relay (remote origin) works through the relay only
@@ -710,7 +722,7 @@ async fn relay_forwards_the_vault_api_to_the_desktop() {
 #[tokio::test]
 async fn jobs_vault_socket_refuses_tokens_that_do_not_come_from_an_oidc_login() {
     use std::os::unix::fs::PermissionsExt;
-    let r = relay_world(RelayTrust::Personal).await;
+    let r = Box::pin(relay_world(RelayTrust::Personal)).await;
     let jobs = r.relay.jobs_socket_paths().to_vec();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
@@ -763,5 +775,5 @@ async fn relay_without_desktop_vault_api_answers_503() {
     let mut c = unix(relay.vault_socket_path().unwrap()).await;
     let (st, v) = c.req("GET", "v1/sys/health", None, None).await;
     assert_eq!(st, 503, "{v}");
-    assert!(!errors(&v).is_empty());
+    assert_ne!(errors(&v), "");
 }

@@ -1,6 +1,14 @@
 //! Attachments as secrets (P2.11, ADR 0014) against the mock backend: grants, delivery as
 //! base64 binary values, limits, reveal refusal, agent-created attachments and the secret scan.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use base64::Engine as _;
@@ -170,8 +178,8 @@ async fn attachments_are_never_revealed() {
             dry_run: false,
             grant: None,
             hint: None,
-            parts: Default::default(),
-            renders: Default::default(),
+            parts: Vec::default(),
+            renders: Vec::default(),
         })
         .await;
     match r {

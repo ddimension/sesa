@@ -33,37 +33,71 @@ const DELETION_GRACE_SECS: i64 = 86_400;
 
 /// Parameters of [`Inner::share_via_send`] (the agent's request).
 pub struct SendArgs {
+    /// Item reference.
     pub item: String,
+    /// Field selectors to share.
     pub fields: Vec<String>,
+    /// Attachment to share instead of fields.
     pub attachment: Option<String>,
+    /// Who the Send is meant for (agent's text).
     pub recipient_hint: String,
+    /// Reason given by the agent.
     pub reason: String,
+    /// Requested access limit.
     pub max_access_count: Option<u32>,
+    /// Requested lifetime in seconds.
     pub expires_in_secs: Option<u64>,
+    /// Protect the Send with a generated password.
     pub password_protect: bool,
+    /// Hide the sender's e-mail address from the recipient.
     pub hide_email: Option<bool>,
+    /// Who gets the URL.
     pub deliver: Option<SendDeliver>,
+    /// Block until decided.
     pub wait: bool,
+}
+
+impl std::fmt::Debug for SendArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SendArgs")
+            .field("item", &self.item)
+            .field("fields", &self.fields)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the broker remembers about a send request until it is decided.
 #[derive(Debug, Clone)]
 pub struct SendCtx {
+    /// Requesting agent.
     pub agent_id: AgentId,
+    /// Its display name.
     pub agent_name: String,
+    /// Account holding the item.
     pub account: AccountId,
+    /// Vault item.
     pub item_id: Uuid,
+    /// Reference as requested.
     pub item: ItemRefInput,
+    /// Display name of the item.
     pub item_display: String,
     /// Selectors to share (empty for an attachment send).
     pub selectors: Vec<FieldSelector>,
+    /// Attachment to share and its metadata.
     pub attachment: Option<(FieldSelector, SendAttachmentInfo)>,
+    /// Sanitized recipient hint.
     pub recipient_hint: String,
+    /// Reason given by the agent.
     pub reason: String,
+    /// Access limit.
     pub max_access_count: u32,
+    /// Lifetime in seconds.
     pub expires_in_secs: u64,
+    /// Password protection requested.
     pub password_protect: bool,
+    /// Hide the sender's e-mail address.
     pub hide_email: bool,
+    /// Who gets the URL.
     pub deliver: SendDeliver,
     /// Outside the agent's search scope while the agent warns about that (ADR 0011).
     pub outside_scope: bool,
@@ -72,15 +106,22 @@ pub struct SendCtx {
 /// The result an agent may collect once the Send exists (the URL only for `deliver = agent`).
 #[derive(Debug, Clone)]
 pub struct SendDone {
+    /// Id of the Send on the server.
     pub send_id: String,
+    /// Expiry of the Send.
     pub expires_at: DateTime<Utc>,
+    /// Access limit.
     pub max_access_count: u32,
+    /// A password was set.
     pub password_protected: bool,
+    /// Who got the URL.
     pub deliver: SendDeliver,
+    /// Capability URL including the key.
     pub url: Option<SecretString>,
 }
 
 impl SendDone {
+    /// Response for the agent.
     pub(crate) fn into_response(self) -> Response {
         Response::SendShared {
             send_id: self.send_id,
@@ -98,6 +139,7 @@ fn clean_hint(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(MAX_HINT).collect::<String>().trim().to_owned()
 }
 
+/// Seconds as `i64`, capped so date arithmetic cannot overflow.
 fn secs_i64(s: u64) -> i64 {
     i64::try_from(s).unwrap_or(i64::MAX / 1000)
 }
@@ -107,6 +149,9 @@ fn effective_deliver(url_to_agent: bool, wanted: Option<SendDeliver>) -> SendDel
     if url_to_agent { wanted.unwrap_or(SendDeliver::Agent) } else { SendDeliver::Approver }
 }
 
+/// A random password for a Send: a passphrase, else random characters.
+#[expect(clippy::unnecessary_wraps, reason = "the fallback keeps an error path")]
+#[expect(clippy::items_after_statements, reason = "only the fallback needs these items")]
 fn gen_password() -> Result<SecretString, String> {
     let spec = GenSpec::Passphrase {
         words: 4,
@@ -133,6 +178,10 @@ fn public_url(url: &str, access_id: &str) -> String {
 
 impl Inner {
     /// `share_via_send`: validates the request and asks a human; never evaluates grants.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one linear sequence of checks; splitting it would scatter them"
+    )]
     pub async fn share_via_send(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -207,7 +256,8 @@ impl Inner {
             }
         };
         let wanted: Vec<&FieldSelector> = selectors.iter().chain(att_sel.as_ref()).collect();
-        let mapping = wanted.iter().map(|s| s.to_string()).collect::<Vec<_>>().join(",");
+        let mapping =
+            wanted.iter().map(std::string::ToString::to_string).collect::<Vec<_>>().join(",");
         let hint = clean_hint(&a.recipient_hint);
         let item_str = a.item.clone();
         let p = match self
@@ -327,10 +377,10 @@ impl Inner {
                 outside_scope: ctx.outside_scope,
             },
             findings: Vec::new(),
-            review_state: Default::default(),
+            review_state: sesa_ipc::proto::ReviewState::default(),
             review: None,
             deep_available: false,
-            deep_state: Default::default(),
+            deep_state: sesa_ipc::proto::ReviewState::default(),
             deep: None,
         };
         let mut ev = self.ev(AuditKind::ApprovalRequested);
@@ -354,6 +404,7 @@ impl Inner {
     }
 
     /// Approver decision on a send request: creates the Send.
+    #[expect(clippy::too_many_lines, reason = "one linear flow from decision to created Send")]
     pub async fn decide_send(self: &Arc<Self>, id: RequestId, d: SendDecision) -> Response {
         let _op = self.op_lock.lock().await;
         let Some((EntryKind::Send { ctx }, _)) = self.broker.open_kind(id) else {
@@ -646,6 +697,7 @@ impl Inner {
     }
 }
 
+/// State shown for a Send record.
 fn state_of(s: &SendInfo, count: u32, now: DateTime<Utc>) -> SendState {
     if count >= s.max_access_count {
         SendState::Exhausted
@@ -656,7 +708,8 @@ fn state_of(s: &SendInfo, count: u32, now: DateTime<Utc>) -> SendState {
     }
 }
 
-fn yes_no(b: bool) -> &'static str {
+/// Text for a boolean in messages.
+const fn yes_no(b: bool) -> &'static str {
     if b { "yes" } else { "no" }
 }
 

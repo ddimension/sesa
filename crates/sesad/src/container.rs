@@ -39,12 +39,19 @@ const UID_AUDIT_EVERY: Duration = Duration::from_secs(60);
 /// Details of a container that the CLI reported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Details {
+    /// Container name.
     pub name: Option<String>,
+    /// Image reference.
     pub image: Option<String>,
+    /// Image id.
     pub image_id: Option<String>,
+    /// Compose project label.
     pub compose_project: Option<String>,
+    /// Compose service label.
     pub compose_service: Option<String>,
+    /// Host folder of the devcontainer.
     pub devcontainer_folder: Option<String>,
+    /// Mounts, for path translation.
     pub mounts: Vec<ContainerMount>,
 }
 
@@ -52,11 +59,21 @@ pub struct Details {
 pub struct Containers {
     /// Where `<pid>/cgroup` is read (`/proc`; a directory with fake entries in tests).
     pub(crate) proc_root: PathBuf,
+    /// Inspect result by container id with the time of the lookup; `None` is a cached miss.
     cache: Mutex<HashMap<String, (Instant, Option<Details>)>>,
+    /// Last audited uid rejection per container.
     uid_audited: Mutex<HashMap<String, Instant>>,
 }
 
+impl std::fmt::Debug for Containers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Containers").field("proc_root", &self.proc_root).finish_non_exhaustive()
+    }
+}
+
 impl Containers {
+    /// Containers with an empty cache; `proc_root` is normally `/proc`.
+    #[must_use]
     pub fn new(proc_root: PathBuf) -> Self {
         Self {
             proc_root,
@@ -92,22 +109,21 @@ impl Containers {
         };
         let key = format!("{rt}:{id}");
         let cached = {
-            let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             c.get(&key).and_then(|(at, d)| {
                 let ttl = if d.is_some() { CACHE_TTL } else { NEGATIVE_TTL };
                 (at.elapsed() < ttl).then(|| d.clone())
             })
         };
-        let details = match cached {
-            Some(d) => d,
-            None => {
-                let d = inspect(&cli, id).await;
-                if d.is_none() {
-                    tracing::debug!(container = id, "container inspect failed or timed out");
-                }
-                self.remember(key, d.clone());
-                d
+        let details = if let Some(d) = cached {
+            d
+        } else {
+            let d = inspect(&cli, id).await;
+            if d.is_none() {
+                tracing::debug!(container = id, "container inspect failed or timed out");
             }
+            self.remember(key, d.clone());
+            d
         };
         if let Some(d) = details {
             info.inspected = true;
@@ -122,8 +138,9 @@ impl Containers {
         info
     }
 
+    /// Caches a result, evicting expired entries when full.
     fn remember(&self, key: String, d: Option<Details>) {
-        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if c.len() >= CACHE_MAX && !c.contains_key(&key) {
             c.retain(|_, (at, v)| {
                 at.elapsed() < if v.is_some() { CACHE_TTL } else { NEGATIVE_TTL }
@@ -140,7 +157,7 @@ impl Containers {
 
     /// True if a uid rejection of container `id` should be audited now (once a minute each).
     fn should_audit_uid(&self, id: &str) -> bool {
-        let mut m = self.uid_audited.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.uid_audited.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if m.len() > CACHE_MAX {
             m.retain(|_, at| at.elapsed() < UID_AUDIT_EVERY);
         }
@@ -176,6 +193,7 @@ pub async fn apply(inner: &Inner, ctx: &mut CallerContext) {
 }
 
 /// Relay caller: the container id the relay reported (unverified; nothing is inspected).
+#[must_use]
 pub fn reported(id: &str) -> ContainerInfo {
     let mut c =
         ContainerInfo::bare(id.chars().take(12).collect::<String>(), ContainerRuntime::Unknown);
@@ -188,62 +206,72 @@ impl Inner {
     /// container, say why (log and audit, no values), because the client only sees a closed
     /// connection.
     pub(crate) fn reject_other_uid(&self, peer: &PeerCred, listener: &str) {
-        match self.containers.detect(peer.pid) {
-            Some((rt, id)) => {
-                tracing::warn!(
-                    container = %id, uid = peer.uid, own_uid = self.own_uid,
-                    "{listener}: rejecting a connection from container {id} ({rt}): its process runs as uid {} but the daemon as uid {}; run the container with --user $(id -u):$(id -g) (podman rootless: --userns=keep-id, devcontainer: updateRemoteUserUID)",
+        if let Some((rt, id)) = self.containers.detect(peer.pid) {
+            tracing::warn!(
+                container = %id, uid = peer.uid, own_uid = self.own_uid,
+                "{listener}: rejecting a connection from container {id} ({rt}): its process runs as uid {} but the daemon as uid {}; run the container with --user $(id -u):$(id -g) (podman rootless: --userns=keep-id, devcontainer: updateRemoteUserUID)",
+                peer.uid, self.own_uid
+            );
+            if self.containers.should_audit_uid(&id) {
+                let mut ev = self.ev(AuditKind::ContainerUidRejected);
+                ev.detail = Some(format!(
+                    "{listener}: container {id} ({rt}), uid {} but the daemon runs as {}; start the container with the daemon's uid (docker run --user $(id -u):$(id -g), podman --userns=keep-id, devcontainer updateRemoteUserUID)",
                     peer.uid, self.own_uid
-                );
-                if self.containers.should_audit_uid(&id) {
-                    let mut ev = self.ev(AuditKind::ContainerUidRejected);
-                    ev.detail = Some(format!(
-                        "{listener}: container {id} ({rt}), uid {} but the daemon runs as {}; start the container with the daemon's uid (docker run --user $(id -u):$(id -g), podman --userns=keep-id, devcontainer updateRemoteUserUID)",
-                        peer.uid, self.own_uid
-                    ));
-                    self.audit.record(ev);
-                }
+                ));
+                self.audit.record(ev);
             }
-            None => tracing::warn!(
+        } else {
+            tracing::warn!(
                 uid = peer.uid,
                 "{listener}: rejecting a connection from a different uid"
-            ),
+            );
         }
     }
 }
 
 // ---- the container CLI ----
 
+/// The parts of a container runtime's inspect answer that are used.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Inspect {
+    /// Container name with leading slash.
     #[serde(rename = "Name")]
     name: Option<String>,
     /// Image id (docker: `sha256:...`, podman: the bare hex id).
     #[serde(rename = "Image")]
     image: Option<String>,
+    /// Creation settings.
     #[serde(rename = "Config")]
     config: InspectConfig,
+    /// Mounts.
     #[serde(rename = "Mounts")]
     mounts: Vec<InspectMount>,
 }
 
+/// `Config` object of inspect.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct InspectConfig {
+    /// Image reference as given.
     #[serde(rename = "Image")]
     image: Option<String>,
+    /// Container labels.
     #[serde(rename = "Labels")]
     labels: Option<HashMap<String, String>>,
 }
 
+/// One entry of `Mounts`.
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct InspectMount {
+    /// Mount type, such as `bind`.
     #[serde(rename = "Type")]
     kind: Option<String>,
+    /// Host path.
     #[serde(rename = "Source")]
     source: Option<String>,
+    /// Path in the container.
     #[serde(rename = "Destination")]
     destination: Option<String>,
 }
@@ -252,6 +280,8 @@ struct InspectMount {
 /// container (which may hold secrets) are never even printed.
 const FORMAT: &str = r#"{"Name":{{json .Name}},"Image":{{json .Image}},"Config":{"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}}},"Mounts":{{json .Mounts}}}"#;
 
+/// A container label without control characters, cut to 256 characters; `None` if empty.
+#[expect(clippy::ref_option, reason = "private helper; the callers hold an `Option`")]
 fn label(labels: &Option<HashMap<String, String>>, key: &str) -> Option<String> {
     labels
         .as_ref()
@@ -260,12 +290,14 @@ fn label(labels: &Option<HashMap<String, String>>, key: &str) -> Option<String> 
         .filter(|v| !v.is_empty())
 }
 
+/// Strips control characters and truncates to `max` characters.
 fn clean(v: Option<String>, max: usize) -> Option<String> {
     v.map(|s| s.chars().filter(|c| !c.is_control()).take(max).collect::<String>())
         .filter(|s| !s.is_empty())
 }
 
 /// Parses the JSON of `inspect` (one object, or the array the CLI prints without `--format`).
+#[must_use]
 pub fn parse_inspect(out: &[u8]) -> Option<Details> {
     let v: serde_json::Value = serde_json::from_slice(out).ok()?;
     let one = match v {

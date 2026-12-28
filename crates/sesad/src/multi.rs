@@ -20,31 +20,45 @@ pub const MAX_PARTS: usize = 8;
 
 /// A part after resolution (phase 1, no lock held).
 enum Resolved {
+    /// Named by item reference.
     Item(Box<crate::access::Prepared>),
+    /// Named by grant handle.
     Handle {
+        /// The grant.
         grant: Box<Grant>,
+        /// Backend of the grant's account.
         backend: Arc<dyn VaultBackend>,
+        /// Account is unlocked.
         unlocked: bool,
+        /// Item metadata.
         summary: ItemSummary,
     },
 }
 
 /// A part after policy evaluation (phase 2, under the operation lock).
 struct Planned {
+    /// Access being decided.
     ctx: AccessCtx,
+    /// Its backend.
     backend: Arc<dyn VaultBackend>,
+    /// Item metadata.
     summary: ItemSummary,
+    /// Policy result.
     state: State,
 }
 
+/// Outcome of the policy for a part.
 enum State {
+    /// A live grant serves it.
     Covered(GrantId),
+    /// Needs approval, with the reason.
     Needs(ApprovalReason),
 }
 
 impl Inner {
     /// Evaluates every part of a multi-part request and serves it, or submits one combined
     /// approval for the parts that need one.
+    #[expect(clippy::too_many_lines, reason = "the two phases share local state")]
     pub(crate) async fn access_multi(
         self: &Arc<Self>,
         agent_id: AgentId,
@@ -479,7 +493,8 @@ impl Inner {
     }
 }
 
-fn rank(m: OutputMode) -> u8 {
+/// Restrictiveness order of output modes.
+const fn rank(m: OutputMode) -> u8 {
     match m {
         OutputMode::Masked => 0,
         OutputMode::ExitCodeOnly => 1,

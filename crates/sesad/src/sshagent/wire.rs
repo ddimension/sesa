@@ -6,31 +6,49 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 /// Largest accepted message (OpenSSH uses 256 KiB as well).
 pub const MAX_MESSAGE: usize = 256 * 1024;
 
+/// Generic failure reply.
 pub const FAILURE: u8 = 5;
+/// Generic success reply.
 pub const SUCCESS: u8 = 6;
+/// Client asks for the identities.
 pub const REQUEST_IDENTITIES: u8 = 11;
+/// Reply listing identities.
 pub const IDENTITIES_ANSWER: u8 = 12;
+/// Client asks for a signature.
 pub const SIGN_REQUEST: u8 = 13;
+/// Reply with a signature.
 pub const SIGN_RESPONSE: u8 = 14;
+/// Extension message.
 pub const EXTENSION: u8 = 27;
 /// `SSH_AGENT_RSA_SHA2_256` / `SSH_AGENT_RSA_SHA2_512` sign flags.
 pub const FLAG_RSA_SHA2_256: u32 = 2;
+/// `SSH_AGENT_RSA_SHA2_512` sign flag.
 pub const FLAG_RSA_SHA2_512: u32 = 4;
 
+/// Extension binding the connection to a host key and session.
 pub const SESSION_BIND: &str = "session-bind@openssh.com";
+/// Extension listing supported extensions.
 pub const QUERY: &str = "query";
 
 /// A parsed client message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
+    /// List identities.
     RequestIdentities,
+    /// Sign data with a key.
     SignRequest {
+        /// Public key blob selecting the key.
         key_blob: Vec<u8>,
+        /// Data to sign.
         data: Vec<u8>,
+        /// Signature flags.
         flags: u32,
     },
+    /// Protocol extension.
     Extension {
+        /// Extension name.
         name: String,
+        /// Extension payload.
         body: Vec<u8>,
     },
     /// Anything else (add/remove/lock/unlock identities, smartcards, ...): answered with
@@ -38,50 +56,82 @@ pub enum Message {
     Other(u8),
 }
 
+/// A message that does not parse.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("malformed ssh-agent message")]
 pub struct Malformed;
 
 /// Cursor over an SSH wire buffer.
 pub struct Reader<'a> {
+    /// Unread bytes.
     buf: &'a [u8],
 }
 
+impl std::fmt::Debug for Reader<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reader").field("remaining", &self.buf.len()).finish_non_exhaustive()
+    }
+}
+
 impl<'a> Reader<'a> {
-    pub fn new(buf: &'a [u8]) -> Self {
+    /// Cursor at the start of `buf`.
+    #[must_use]
+    pub const fn new(buf: &'a [u8]) -> Self {
         Self { buf }
     }
-    pub fn is_empty(&self) -> bool {
+    /// True if everything is consumed.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.buf.is_empty()
     }
-    pub fn rest(&self) -> &'a [u8] {
+    /// Unread bytes.
+    #[must_use]
+    pub const fn rest(&self) -> &'a [u8] {
         self.buf
     }
+    /// Reads one byte.
+    ///
+    /// # Errors
+    /// If the buffer is exhausted.
     pub fn u8(&mut self) -> Result<u8, Malformed> {
         let (&b, rest) = self.buf.split_first().ok_or(Malformed)?;
         self.buf = rest;
         Ok(b)
     }
+    /// Reads a big-endian `u32`.
+    ///
+    /// # Errors
+    /// If fewer than four bytes remain.
     pub fn u32(&mut self) -> Result<u32, Malformed> {
         let (h, rest) = self.buf.split_at_checked(4).ok_or(Malformed)?;
         self.buf = rest;
         Ok(u32::from_be_bytes([h[0], h[1], h[2], h[3]]))
     }
+    /// Reads a length-prefixed string.
+    ///
+    /// # Errors
+    /// If the buffer is too short.
     pub fn string(&mut self) -> Result<&'a [u8], Malformed> {
         let n = usize::try_from(self.u32()?).map_err(|_| Malformed)?;
         let (s, rest) = self.buf.split_at_checked(n).ok_or(Malformed)?;
         self.buf = rest;
         Ok(s)
     }
+    /// Reads a length-prefixed UTF-8 string.
+    ///
+    /// # Errors
+    /// If it is truncated or not UTF-8.
     pub fn utf8(&mut self) -> Result<&'a str, Malformed> {
         std::str::from_utf8(self.string()?).map_err(|_| Malformed)
     }
 }
 
+/// Appends a big-endian `u32`.
 pub fn put_u32(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
 
+/// Appends a length-prefixed string.
 pub fn put_string(out: &mut Vec<u8>, s: &[u8]) {
     // Messages are bounded by MAX_MESSAGE, so the length always fits.
     put_u32(out, u32::try_from(s.len()).unwrap_or(u32::MAX));
@@ -89,6 +139,10 @@ pub fn put_string(out: &mut Vec<u8>, s: &[u8]) {
 }
 
 /// Parses the payload of one frame (the type byte and the body).
+///
+/// # Errors
+///
+/// If the payload is malformed.
 pub fn parse(payload: &[u8]) -> Result<Message, Malformed> {
     let mut r = Reader::new(payload);
     match r.u8()? {
@@ -108,6 +162,7 @@ pub fn parse(payload: &[u8]) -> Result<Message, Malformed> {
 }
 
 /// `SSH_AGENT_IDENTITIES_ANSWER` for `(public key blob, comment)` pairs.
+#[must_use]
 pub fn identities_answer(ids: &[(Vec<u8>, String)]) -> Vec<u8> {
     let mut out = vec![IDENTITIES_ANSWER];
     put_u32(&mut out, u32::try_from(ids.len()).unwrap_or(u32::MAX));
@@ -119,6 +174,7 @@ pub fn identities_answer(ids: &[(Vec<u8>, String)]) -> Vec<u8> {
 }
 
 /// `SSH_AGENT_SIGN_RESPONSE` carrying the signature blob (`string algo, string sig`).
+#[must_use]
 pub fn sign_response(signature_blob: &[u8]) -> Vec<u8> {
     let mut out = vec![SIGN_RESPONSE];
     put_string(&mut out, signature_blob);
@@ -126,6 +182,7 @@ pub fn sign_response(signature_blob: &[u8]) -> Vec<u8> {
 }
 
 /// Answer to the `query` extension: success plus the supported extension names.
+#[must_use]
 pub fn query_answer() -> Vec<u8> {
     let mut out = vec![SUCCESS];
     put_string(&mut out, QUERY.as_bytes());
@@ -134,6 +191,10 @@ pub fn query_answer() -> Vec<u8> {
 }
 
 /// Reads one frame; `Ok(None)` on a clean end of stream before the first byte.
+///
+/// # Errors
+///
+/// If reading fails, the stream ends inside a frame or the length is invalid.
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<Option<Vec<u8>>> {
     let mut len = [0u8; 4];
     match r.read_exact(&mut len).await {
@@ -153,6 +214,10 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> std::io::Result<Opti
     Ok(Some(buf))
 }
 
+/// Writes one frame.
+///
+/// # Errors
+/// On I/O failure.
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, payload: &[u8]) -> std::io::Result<()> {
     let mut out = Vec::with_capacity(payload.len() + 4);
     put_u32(&mut out, u32::try_from(payload.len()).unwrap_or(u32::MAX));
@@ -164,13 +229,20 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, payload: &[u8]) -> st
 /// Parsed `session-bind@openssh.com` extension (not yet verified).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionBind {
+    /// Host key blob.
     pub host_key: Vec<u8>,
+    /// SSH session id.
     pub session_id: Vec<u8>,
     /// Signature blob over `session_id` made with the host key.
     pub signature: Vec<u8>,
+    /// Bound for agent forwarding.
     pub is_forwarding: bool,
 }
 
+/// Parses the `session-bind` body.
+///
+/// # Errors
+/// If it is truncated.
 pub fn parse_session_bind(body: &[u8]) -> Result<SessionBind, Malformed> {
     let mut r = Reader::new(body);
     let host_key = r.string()?.to_vec();
@@ -185,18 +257,24 @@ pub fn parse_session_bind(body: &[u8]) -> Result<SessionBind, Malformed> {
 pub enum DataKind {
     /// SSH user authentication (`publickey`): session id and user name.
     UserAuth {
+        /// SSH session id.
         session_id: Vec<u8>,
+        /// Remote user name.
         user: String,
     },
     /// `ssh-keygen -Y sign` / git commit signing (`SSHSIG` magic) and its namespace.
     SshSig {
+        /// Signature namespace.
         namespace: String,
     },
+    /// Anything else.
     Unknown,
 }
 
 impl DataKind {
-    pub fn label(&self) -> &'static str {
+    /// Short name for audit and approval.
+    #[must_use]
+    pub const fn label(&self) -> &'static str {
         match self {
             Self::UserAuth { .. } => "ssh_userauth",
             Self::SshSig { .. } => "sshsig",
@@ -205,10 +283,13 @@ impl DataKind {
     }
 }
 
+/// SSH message number of a user authentication request.
 const SSH_MSG_USERAUTH_REQUEST: u8 = 50;
+/// Preamble of an `SSHSIG` blob.
 const SSHSIG_MAGIC: &[u8] = b"SSHSIG";
 
 /// Classifies the data to sign.
+#[must_use]
 pub fn classify(data: &[u8]) -> DataKind {
     if let Some(rest) = data.strip_prefix(SSHSIG_MAGIC) {
         let mut r = Reader::new(rest);

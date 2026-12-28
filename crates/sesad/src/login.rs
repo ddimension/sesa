@@ -22,20 +22,30 @@ use crate::{Inner, err};
 
 /// A running login: input channel and cancel flag.
 pub(crate) struct Session {
+    /// Delivers `login_input` values.
     tx: mpsc::Sender<String>,
+    /// Set to abort.
     cancel: Arc<AtomicBool>,
 }
 
 /// Prefix of the `login_input` value that relays the SSO redirect query.
 const SSO_CALLBACK_PREFIX: &str = "sso_callback:";
 
+/// Login prompts over the approver connection.
 struct Ui {
+    /// Abort flag.
     cancel: Arc<AtomicBool>,
+    /// Longest wait for device approval.
     device_timeout: Duration,
+    /// Login session id.
     session: Uuid,
+    /// Request that the prompts answer.
     request_id: u64,
+    /// Connection to the approver.
     out: mpsc::UnboundedSender<ServerMessage>,
+    /// Answers from the approver.
     input: Mutex<mpsc::Receiver<String>>,
+    /// Longest wait for an answer.
     timeout: Duration,
     /// The master password was asked and answered (a login on a terminal proves presence).
     password_given: AtomicBool,
@@ -44,6 +54,7 @@ struct Ui {
 }
 
 impl Ui {
+    /// Sends a prompt.
     fn prompt(&self, kind: LoginPromptKind) {
         let _ = self.out.send(ServerMessage::Response(ResponseEnvelope {
             id: self.request_id,
@@ -51,6 +62,7 @@ impl Ui {
         }));
     }
 
+    /// Prompts and waits for the answer.
     async fn ask(&self, kind: LoginPromptKind) -> Result<String, BackendError> {
         self.prompt(kind);
         let mut rx = self.input.lock().await;
@@ -154,7 +166,7 @@ impl Inner {
         let cancel = Arc::new(AtomicBool::new(false));
         self.login_sessions
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(session, Session { tx, cancel: cancel.clone() });
         let ui = Ui {
             cancel,
@@ -168,7 +180,10 @@ impl Inner {
             relay,
         };
         let res = entry.backend.login_and_unlock(&ui).await;
-        self.login_sessions.lock().unwrap_or_else(|e| e.into_inner()).remove(&session);
+        self.login_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&session);
         match res {
             Ok(()) => {
                 self.grant_keys_open(&account).await;
@@ -198,11 +213,12 @@ impl Inner {
         }
     }
 
+    /// Passes an approver's answer to the login.
     pub async fn login_input(&self, session: Uuid, value: String) -> Response {
         let tx = self
             .login_sessions
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&session)
             .map(|s| s.tx.clone());
         match tx {
@@ -213,7 +229,12 @@ impl Inner {
 
     /// Aborts the wait of a running login (device approval).
     pub fn login_cancel(&self, session: Uuid) -> Response {
-        match self.login_sessions.lock().unwrap_or_else(|e| e.into_inner()).get(&session) {
+        match self
+            .login_sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&session)
+        {
             Some(s) => {
                 s.cancel.store(true, Ordering::SeqCst);
                 Response::Ok
@@ -251,6 +272,7 @@ impl Inner {
         Response::Reconnected { accounts }
     }
 
+    /// Locks one account, or all with `None`, with the default lock reason.
     pub async fn lock_accounts(&self, account: Option<AccountId>) -> Response {
         self.lock_accounts_with(account, None).await
     }

@@ -1,5 +1,12 @@
 //! `ReloadConfig` and `Shutdown` over IPC (ADR 0040): what signals do on Unix.
 
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use std::time::Duration;
@@ -53,7 +60,7 @@ async fn a_pairing_client_of_another_scope_cannot_stop_the_daemon() {
     std::fs::write(own.join("cgroup"), "0::/user.slice/session-9.scope\n").unwrap();
     let root = proc.path().to_owned();
     let h = H::start_opts(BASE_CONFIG, MockFactory::new().unlocked(), None, move |o| {
-        o.container_proc_root = root
+        o.container_proc_root = root;
     })
     .await;
     let (mut c, _) = Client::connect(

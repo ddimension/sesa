@@ -26,7 +26,9 @@ pub const KEY_LEN: usize = 32;
 /// A signing key with its public identifier.
 #[derive(Clone)]
 pub struct SigningKey {
+    /// Public key id stored with each row.
     pub id: String,
+    /// HMAC key, zeroized on drop.
     key: Zeroizing<[u8; KEY_LEN]>,
 }
 
@@ -37,11 +39,13 @@ impl std::fmt::Debug for SigningKey {
 }
 
 impl SigningKey {
+    /// Wraps key material.
     pub fn new(id: impl Into<String>, key: [u8; KEY_LEN]) -> Self {
         Self { id: id.into(), key: Zeroizing::new(key) }
     }
 
     /// A fresh random key with a random 16 hex digit id.
+    #[must_use]
     pub fn generate() -> Self {
         use rand::Rng;
         let mut key = [0u8; KEY_LEN];
@@ -51,10 +55,13 @@ impl SigningKey {
         Self::new(hex(&id), key)
     }
 
+    /// Raw key material.
+    #[must_use]
     pub fn bytes(&self) -> &[u8; KEY_LEN] {
         &self.key
     }
 
+    /// HMAC-SHA256 of `msg`.
     fn mac(&self, msg: &[u8]) -> Vec<u8> {
         let mut m = Hmac::<Sha256>::new_from_slice(&*self.key)
             .unwrap_or_else(|_| unreachable!("HMAC accepts any key length"));
@@ -63,6 +70,7 @@ impl SigningKey {
     }
 }
 
+/// Lowercase hex.
 fn hex(b: &[u8]) -> String {
     use std::fmt::Write;
     b.iter().fold(String::new(), |mut s, x| {
@@ -73,32 +81,41 @@ fn hex(b: &[u8]) -> String {
 
 /// The keys of one account: the current one signs; the others (a pending rotation, duplicate key
 /// items of several machines) only verify.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct AccountKeys {
+    /// Signing key.
     pub current: Option<SigningKey>,
+    /// Verify-only keys.
     pub others: Vec<SigningKey>,
 }
 
 impl AccountKeys {
+    /// Looks up a key by id.
+    #[must_use]
     pub fn find(&self, key_id: &str) -> Option<&SigningKey> {
         self.current.iter().chain(self.others.iter()).find(|k| k.id == key_id)
     }
 }
 
 /// Keys of all unlocked accounts (lives in the store, never serialized).
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct KeyRing(HashMap<String, AccountKeys>);
 
 impl KeyRing {
+    /// Installs the keys of an account.
     pub fn set(&mut self, account: &str, keys: AccountKeys) {
         self.0.insert(account.to_owned(), keys);
     }
+    /// Drops the keys of an account.
     pub fn clear(&mut self, account: &str) {
         self.0.remove(account);
     }
+    /// Drops all keys.
     pub fn clear_all(&mut self) {
         self.0.clear();
     }
+    /// Keys of an unlocked account.
+    #[must_use]
     pub fn get(&self, account: &str) -> Option<&AccountKeys> {
         self.0.get(account)
     }
@@ -107,10 +124,15 @@ impl KeyRing {
 /// The scalar columns of a grant row that are bound into the MAC next to its JSON.
 #[derive(Debug, Clone, Copy)]
 pub struct RowFields<'a> {
+    /// Grant id.
     pub id: &'a str,
+    /// Account of the granted item.
     pub account: &'a str,
+    /// Agent the grant belongs to.
     pub agent_id: &'a str,
+    /// Granted item.
     pub item_id: &'a str,
+    /// Grant status.
     pub status: &'a str,
     /// The account whose key signs the row (differs from `account` for `exec` grants).
     pub sig_account: &'a str,
@@ -134,6 +156,7 @@ pub const AGENT_VOLATILE_FIELDS: [&str; 3] = ["lease_expires_at", "scope", "disp
 /// Digest of the authorization material of an agent: SHA-256 over the canonical whole agent
 /// record minus [`AGENT_VOLATILE_FIELDS`], and the separate token hash index column.
 /// `agent_json` is the stored agent record; `column_token_hash` the index column.
+#[must_use]
 pub fn agent_digest(column_token_hash: &str, agent_json: Option<&str>) -> String {
     use sha2::Digest;
     let Some(json) = agent_json else {
@@ -154,6 +177,7 @@ pub fn agent_digest(column_token_hash: &str, agent_json: Option<&str>) -> String
 }
 
 /// Generation counter of a stored grant record (0 if absent).
+#[must_use]
 pub fn rev_of(data_json: &str) -> u64 {
     serde_json::from_str::<Value>(data_json)
         .ok()
@@ -163,12 +187,14 @@ pub fn rev_of(data_json: &str) -> u64 {
 
 /// Canonical JSON: object keys sorted, no whitespace. Independent of the order and the
 /// formatting the row was stored with.
+#[must_use]
 pub fn canonical_json(v: &Value) -> String {
     let mut out = String::new();
     write_canonical(v, &mut out);
     out
 }
 
+/// Appends the canonical form of `v`.
 fn write_canonical(v: &Value, out: &mut String) {
     match v {
         Value::Object(m) => {
@@ -201,6 +227,7 @@ fn write_canonical(v: &Value, out: &mut String) {
 
 /// The signed message: domain prefix, key id, the row's scalar columns and the canonical JSON of
 /// the record, each length-prefixed so that fields cannot run into each other.
+#[must_use]
 pub fn message(key_id: &str, row: &RowFields<'_>, data_json: &str) -> Option<Vec<u8>> {
     let data: Value = serde_json::from_str(data_json).ok()?;
     let canon = canonical_json(&data);
@@ -225,6 +252,7 @@ pub fn message(key_id: &str, row: &RowFields<'_>, data_json: &str) -> Option<Vec
 }
 
 /// Hex MAC of a row under `key`.
+#[must_use]
 pub fn sign(key: &SigningKey, row: &RowFields<'_>, data_json: &str) -> Option<String> {
     Some(hex(&key.mac(&message(&key.id, row, data_json)?)))
 }
@@ -249,7 +277,9 @@ pub enum Invalid {
 }
 
 impl Invalid {
-    pub fn text(self) -> &'static str {
+    /// Reason shown to users.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
         match self {
             Self::Unsigned => "not signed",
             Self::UnknownKey => "signed with an unknown key",
@@ -262,6 +292,9 @@ impl Invalid {
 }
 
 /// Verifies a row against the keys of its account.
+///
+/// # Errors
+/// The reason the row does not verify.
 pub fn verify(
     keys: &AccountKeys,
     row: &RowFields<'_>,

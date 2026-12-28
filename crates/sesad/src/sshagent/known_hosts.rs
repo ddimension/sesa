@@ -14,6 +14,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 
 /// Default `known_hosts` locations (user file first).
+#[must_use]
 pub fn default_files() -> Vec<PathBuf> {
     let mut v = Vec::new();
     let absolute = |k: &str| std::env::var_os(k).filter(|h| Path::new(h).is_absolute());
@@ -35,6 +36,7 @@ pub fn default_files() -> Vec<PathBuf> {
 /// Names that appear on the command line of an `ssh` client (`ssh -p 2222 user@host cmd`
 /// yields `host`, `[host]:2222`, `cmd`, ...); verification against `known_hosts` weeds out the
 /// wrong ones.
+#[must_use]
 pub fn candidates(cmdline: &[String]) -> Vec<String> {
     const WITH_ARG: &str = "BbcDEeFIiJLlmOopQRSWw";
     let mut hosts: Vec<String> = Vec::new();
@@ -85,6 +87,7 @@ pub fn candidates(cmdline: &[String]) -> Vec<String> {
     out
 }
 
+/// True if the hashed `known_hosts` entry is the hash of `name`.
 fn hashed_matches(pattern: &str, name: &str) -> bool {
     // |1|base64(salt)|base64(HMAC-SHA1(salt, name))
     let mut parts = pattern.strip_prefix("|1|").map(|r| r.split('|'));
@@ -103,6 +106,7 @@ fn hashed_matches(pattern: &str, name: &str) -> bool {
     mac.verify_slice(&hash).is_ok()
 }
 
+/// The name of a literal entry; `None` for wildcard, negated or hashed patterns.
 fn plain_name(p: &str) -> Option<String> {
     if p.starts_with(['!', '|']) || p.contains(['*', '?']) {
         return None;
@@ -115,6 +119,7 @@ fn plain_name(p: &str) -> Option<String> {
 }
 
 /// Looks up the name of the host with `host_key` (wire blob) in `files`.
+#[must_use]
 pub fn resolve(files: &[PathBuf], host_key: &[u8], candidates: &[String]) -> Option<String> {
     for f in files {
         let Ok(text) = std::fs::read_to_string(f) else {
@@ -154,6 +159,7 @@ pub fn resolve(files: &[PathBuf], host_key: &[u8], candidates: &[String]) -> Opt
 }
 
 /// The `known_hosts` name of a destination: `host` for port 22, `[host]:port` otherwise.
+#[must_use]
 pub fn host_pattern(hostname: &str, port: u16) -> String {
     if port == 22 { hostname.to_owned() } else { format!("[{hostname}]:{port}") }
 }
@@ -161,6 +167,7 @@ pub fn host_pattern(hostname: &str, port: u16) -> String {
 /// Key entries (type, key blob) the `files` hold for the destination `hostname:port`: plain
 /// names (also in a comma list) and hashed entries; wildcard patterns and `@revoked` lines are
 /// skipped. Read only.
+#[must_use]
 pub fn entries_for(files: &[PathBuf], hostname: &str, port: u16) -> Vec<(String, Vec<u8>)> {
     let name = host_pattern(hostname, port);
     let mut out = Vec::new();
@@ -204,6 +211,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn candidates_skip_options() {
         let c = |s: &str| candidates(&s.split(' ').map(str::to_owned).collect::<Vec<_>>());
         assert_eq!(c("ssh -p 22 -i key sesa@host.example true"), ["host.example", "true"]);
@@ -257,6 +265,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::assert_is_empty, reason = "the assertion is clear as written")]
     fn entries_for_matches_plain_hashed_and_ports() {
         let dir = tempfile::tempdir().unwrap();
         let b64 = B64.encode(b"k1");

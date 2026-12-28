@@ -46,6 +46,7 @@ use super::{NotGui, ProcTerm, StdioState};
 static CONSOLE: Mutex<()> = Mutex::new(());
 
 /// Session of a process.
+#[expect(clippy::borrow_as_ptr, reason = "plain out-parameter of the Win32 call")]
 fn session_of(pid: u32) -> Option<u32> {
     let mut id = 0u32;
     // SAFETY: valid out pointer.
@@ -53,6 +54,7 @@ fn session_of(pid: u32) -> Option<u32> {
 }
 
 /// Session the daemon runs in.
+#[expect(clippy::redundant_pub_crate, reason = "states the intended visibility")]
 pub(crate) fn own_session_id() -> Option<u32> {
     session_of(std::process::id())
 }
@@ -69,6 +71,7 @@ fn attached() -> Vec<u32> {
     let mut list = vec![0u32; 64];
     loop {
         // SAFETY: the buffer has `len` elements.
+        #[expect(clippy::cast_possible_truncation, reason = "the list length is small")]
         let n = unsafe { GetConsoleProcessList(list.as_mut_ptr(), list.len() as u32) } as usize;
         if n <= list.len() {
             list.truncate(n);
@@ -80,13 +83,18 @@ fn attached() -> Vec<u32> {
 
 /// What the console of a process tells.
 struct Console {
+    /// Console window handle.
     window: u64,
+    /// Ids of the processes attached to the console.
     members: Vec<u32>,
+    /// What standard input and output of the process are.
     stdio: StdioState,
 }
 
 /// Whether standard input and output of `pid` are handles of the console this process is
 /// attached to (which must be the console of `pid`).
+#[expect(clippy::borrow_as_ptr, reason = "plain out-parameters of the Win32 calls")]
+#[expect(clippy::cast_possible_wrap, reason = "small Win32 error code")]
 fn stdio_of(pid: u32) -> StdioState {
     // SAFETY: plain call.
     let process =
@@ -138,8 +146,9 @@ fn inspect(pid: u32, members: Vec<u32>) -> Option<Console> {
     (window != 0).then(|| Console { window, stdio: stdio_of(pid), members })
 }
 
+/// The console of `pid`, found by attaching to it; `None` if it has none or it cannot be read.
 fn console_of(pid: u32) -> Option<Console> {
-    let _one = CONSOLE.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = CONSOLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let own = attached();
     if !own.is_empty() {
         // Started in a terminal: the daemon keeps its console and only knows that one.
@@ -182,6 +191,7 @@ fn session_leader(chain: &[ProcessInfo], members: &[u32]) -> Option<u32> {
 
 /// Terminal facts of `pid`: `tty_nr` is the console window (0: no terminal of the user), `sid`
 /// the console session leader, `start_ticks` the creation time of the process.
+#[must_use]
 pub fn read_term(pid: u32) -> Option<ProcTerm> {
     let chain = process_chain(pid);
     let start_ticks = chain.first()?.start_time_ticks;
@@ -193,11 +203,13 @@ pub fn read_term(pid: u32) -> Option<ProcTerm> {
 }
 
 /// Display name of a console.
+#[must_use]
 pub fn tty_name(tty_nr: u64) -> String {
     format!("console {tty_nr:x}")
 }
 
 /// Whether standard input and output of `pid` are the console `tty_nr`.
+#[must_use]
 pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
     match console_of(pid) {
         Some(c) if c.window == tty_nr => c.stdio,
@@ -205,6 +217,7 @@ pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
     }
 }
 
+/// Path of the executable of a process.
 fn image_of(pid: u32) -> io::Result<PathBuf> {
     ProcessInfo::read(pid)
         .map_err(|e| match e {
@@ -215,6 +228,7 @@ fn image_of(pid: u32) -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::other("the image path of the process is unknown"))
 }
 
+/// File identity of the executable of a process.
 pub(super) fn exe_identity(pid: u32) -> io::Result<(u64, u64)> {
     crate::os::file_identity(&image_of(pid)?)
 }
@@ -225,6 +239,10 @@ pub(super) fn exe_identity(pid: u32) -> io::Result<(u64, u64)> {
 /// The image of the process is compared as a native path with the candidate in the global
 /// namespace ([`sesa_platform::windows_image`]): a redirected drive letter, a renamed image or
 /// a junction cannot make another program look like the installed GUI.
+///
+/// # Errors
+///
+/// If the process is not the installed GUI or cannot be inspected.
 pub fn classify_gui(
     pid: u32,
     _own_uid: u32,

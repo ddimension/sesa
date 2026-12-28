@@ -34,11 +34,11 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(40);
 /// Longest socket path on the host (`sun_path`).
 const MAX_SOCKET_PATH: usize = 107;
 /// File of the `sesa remote` links in the state directory.
-pub(crate) const REMOTE_LINKS_FILE: &str = "remote-links.json";
+pub const REMOTE_LINKS_FILE: &str = "remote-links.json";
 
 /// True if `s` can be an argument of the remote command: ssh hands it to the login shell, so
 /// only characters no shell interprets.
-pub(crate) fn safe_remote_arg(s: &str) -> bool {
+pub fn safe_remote_arg(s: &str) -> bool {
     !s.is_empty()
         && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+@%:".contains(c))
         && !s.starts_with('-')
@@ -47,7 +47,8 @@ pub(crate) fn safe_remote_arg(s: &str) -> bool {
 /// The ssh client to run. Windows: only the OpenSSH that ships with the system (ADR 0040
 /// point 8), found through the system itself (not `%SystemRoot%`, not `PATH`: a planted
 /// `ssh.exe` would sit between the desktop and its hub). Elsewhere `program` as it is.
-pub(crate) fn ssh_binary(program: &OsStr) -> Result<OsString, String> {
+#[cfg_attr(not(windows), expect(clippy::unnecessary_wraps, reason = "only Windows can fail here"))]
+pub fn ssh_binary(program: &OsStr) -> Result<OsString, String> {
     #[cfg(windows)]
     if program == "ssh" {
         let dir = sesa_platform::windows::system_directory()
@@ -108,38 +109,44 @@ fn link_command(
 }
 
 /// Why a link did not come up.
-pub(crate) struct StartError {
+pub struct StartError {
     /// The host has no `sesa link-stdio`.
     pub update: bool,
+    /// Failure text.
     pub message: String,
 }
 
 /// A running link: the ssh process and the protocol on top of it.
-pub(crate) struct StdioSsh {
+pub struct StdioSsh {
+    /// The ssh process.
     child: Child,
+    /// Collected standard error of ssh.
     err: Arc<Mutex<String>>,
+    /// Task reading standard error.
     reader: Option<JoinHandle<()>>,
+    /// When the process was started.
     started: Instant,
+    /// Multiplexer over the process's pipes.
     pub link: mux::Link,
 }
 
 impl StdioSsh {
     /// What ssh printed so far.
     pub(crate) fn stderr(&self) -> String {
-        self.err.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.err.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// Ends the process (if it still runs) and describes why the link is over.
     pub(crate) async fn reap(mut self) -> String {
         let why =
             if self.link.is_alive() { None } else { Some(self.link.closed().await.to_string()) };
-        let status = match tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await {
-            Ok(s) => s.ok(),
-            Err(_) => {
+        let status =
+            if let Ok(s) = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await {
+                s.ok()
+            } else {
                 let _ = self.child.kill().await;
                 self.child.wait().await.ok()
-            }
-        };
+            };
         if let Some(r) = self.reader.take() {
             let _ = tokio::time::timeout(Duration::from_millis(500), r).await;
         }
@@ -173,7 +180,7 @@ fn start_error(host: &str, code: Option<i32>, stderr: &str, mux: &str, exit: &st
 }
 
 /// Runs `remote` (`sesa link-stdio ...`) on `destination` and performs the handshake.
-pub(crate) async fn start(
+pub async fn start(
     program: &OsStr,
     ssh_config: Option<&Path>,
     destination: &str,
@@ -200,17 +207,17 @@ pub(crate) async fn start(
             let mut b = [0u8; 4096];
             while stdout.read(&mut b).await.is_ok_and(|n| n > 0) {}
         });
-        let status = match tokio::time::timeout(Duration::from_secs(3), child.wait()).await {
-            Ok(s) => s.ok(),
-            Err(_) => {
-                let _ = child.kill().await;
-                child.wait().await.ok()
-            }
+        let status = if let Ok(s) = tokio::time::timeout(Duration::from_secs(3), child.wait()).await
+        {
+            s.ok()
+        } else {
+            let _ = child.kill().await;
+            child.wait().await.ok()
         };
         if let Some(r) = reader {
             let _ = tokio::time::timeout(Duration::from_millis(500), r).await;
         }
-        let text = err.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let text = err.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let exit = crate::hublink::quick_exit_text(status, &text, started.elapsed());
         return Err(start_error(
             destination,
@@ -230,39 +237,55 @@ pub(crate) async fn start(
 
 /// One link (the record on disk).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RemoteRec {
+pub struct RemoteRec {
+    /// Name of the link.
     name: String,
+    /// ssh destination.
     host: String,
+    /// ssh configuration file to use instead of the default.
     #[serde(default)]
     ssh_config: Option<String>,
+    /// Directory of the `sesa` binary on the remote host.
     bin_dir: String,
+    /// Directory of the forwarded sockets on the remote host.
     forward_dir: String,
 }
 
+/// Contents of the remote links file.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RemoteRecords {
+    /// All configured links.
     #[serde(default)]
     links: Vec<RemoteRec>,
 }
 
+/// Connection state of a remote link.
 #[derive(Debug, Clone)]
 struct RemoteState {
+    /// `connecting`, `attached` and so on.
     state: &'static str,
+    /// When the state began.
     since: DateTime<Utc>,
+    /// Last failure.
     last_error: Option<String>,
 }
 
 /// A supervised link to a `sesa remote` host.
-pub(crate) struct RemoteLink {
+pub struct RemoteLink {
+    /// The configured record.
     rec: RemoteRec,
+    /// Socket path on the remote host.
     socket: String,
+    /// State reported in the status.
     state: Mutex<RemoteState>,
+    /// The supervising task.
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl RemoteLink {
+    /// Sets the state and last error; the start time changes only with the state.
     fn set(&self, state: &'static str, error: Option<String>) {
-        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if s.state != state {
             s.since = Utc::now();
         }
@@ -270,8 +293,9 @@ impl RemoteLink {
         s.last_error = error;
     }
 
+    /// The link as reported to clients.
     fn info(&self) -> RemoteLinkInfo {
-        let s = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let s = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         RemoteLinkInfo {
             name: self.rec.name.clone(),
             host: self.rec.host.clone(),
@@ -282,8 +306,10 @@ impl RemoteLink {
         }
     }
 
+    /// Aborts the supervising task.
     pub(crate) fn stop(&self) {
-        if let Some(t) = self.task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        if let Some(t) = self.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()
+        {
             t.abort();
         }
     }
@@ -309,6 +335,7 @@ fn allowed_ssh_config(file: &str, home: Option<&Path>) -> bool {
         .any(|a| sesa_platform::fs::path_eq(Path::new(file), a))
 }
 
+/// Home directory from the environment, only if absolute.
 fn home_dir() -> Option<std::path::PathBuf> {
     let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(var).map(std::path::PathBuf::from).filter(|p| p.is_absolute())
@@ -346,23 +373,26 @@ fn check_record(r: &RemoteRec, desktop_id: &str) -> Result<(), String> {
 fn remote_socket(forward_dir: &str, desktop_id: &str, name: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("{desktop_id}\0{name}"));
+    #[expect(clippy::format_collect, reason = "eight bytes, once per link")]
     let id: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
     format!("{}/upstream-{id}.sock", forward_dir.trim_end_matches('/'))
 }
 
 impl Inner {
+    /// Path of the remote links file.
     fn remote_links_path(&self) -> std::path::PathBuf {
         self.state_dir.join(REMOTE_LINKS_FILE)
     }
 
+    /// The configured links; empty if the file is missing or unreadable.
     fn remote_records(&self) -> Vec<RemoteRec> {
         std::fs::read_to_string(self.remote_links_path())
             .ok()
             .and_then(|t| serde_json::from_str::<RemoteRecords>(&t).ok())
-            .map(|r| r.links)
-            .unwrap_or_default()
+            .map_or_default(|r| r.links)
     }
 
+    /// Replaces the remote links file.
     fn write_remote_records(&self, links: Vec<RemoteRec>) -> std::io::Result<()> {
         let text = serde_json::to_string_pretty(&RemoteRecords { links }).unwrap_or_default();
         crate::hublink::write_private(&self.remote_links_path(), text.as_bytes())
@@ -375,6 +405,7 @@ impl Inner {
         }
     }
 
+    /// Creates a link and starts its supervising task.
     fn remote_link_spawn(self: &Arc<Self>, rec: RemoteRec) -> Arc<RemoteLink> {
         let socket = remote_socket(&rec.forward_dir, &self.desktop_id, &rec.name);
         let link = Arc::new(RemoteLink {
@@ -388,7 +419,7 @@ impl Inner {
             task: Mutex::new(None),
         });
         let task = tokio::spawn(supervise_remote(self.clone(), link.clone()));
-        *link.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        *link.task.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(task);
         if let Some(old) = self.hublinks.remote_insert(&link.rec.name, link.clone()) {
             old.stop();
         }
@@ -469,6 +500,7 @@ impl Inner {
         }
     }
 
+    /// Adds or replaces a remote link and starts it.
     pub(crate) async fn remote_link_set(
         self: &Arc<Self>,
         conn: &Conn,
@@ -512,6 +544,7 @@ impl Inner {
         Response::RemoteLinks { links: vec![link.info()] }
     }
 
+    /// Removes a remote link and stops its task.
     pub(crate) async fn remote_link_remove(self: &Arc<Self>, name: String) -> Response {
         let _g = self.op_lock.lock().await;
         let mut recs = self.remote_records();
@@ -532,6 +565,7 @@ impl Inner {
         Response::Ok
     }
 
+    /// Lists the remote links with their state.
     pub(crate) fn remote_links(&self) -> Response {
         Response::RemoteLinks {
             links: self.hublinks.remote_all().iter().map(|l| l.info()).collect(),
@@ -554,6 +588,7 @@ impl Inner {
     }
 }
 
+/// Keeps a remote link connected until its task is aborted, waiting longer after each failure.
 async fn supervise_remote(inner: Arc<Inner>, link: Arc<RemoteLink>) {
     let t = inner.hub.tunables.clone();
     let mut failures = 0u32;
@@ -632,6 +667,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::case_sensitive_file_extension_comparisons,
+        reason = "the socket suffix is exactly `.sock`"
+    )]
     fn remote_arguments_and_sockets() {
         assert!(safe_remote_arg("/run/user/1000/sesa/approver.sock"));
         for bad in ["", "-x", "/a b", "/a;b", "/$(x)", "/a'b", "/a`b", "/a|b"] {

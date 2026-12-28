@@ -9,9 +9,12 @@ use sesa_core::ids::AgentId;
 
 use crate::Inner;
 
+/// Activity of one agent or relay.
 #[derive(Debug, Default, Clone)]
 pub struct Entry {
+    /// Open connections.
     pub open: u32,
+    /// Time of the last request.
     pub last_seen: Option<DateTime<Utc>>,
     /// Desktop id reported by the relay on its last connection (unverified).
     pub reported_desktop: Option<String>,
@@ -19,21 +22,27 @@ pub struct Entry {
     pub container: Option<String>,
 }
 
-#[derive(Default)]
+/// Activity of all agents and relays.
+#[derive(Debug, Default)]
 pub struct Activity {
+    /// Keyed by agent id.
     agents: Mutex<HashMap<AgentId, Entry>>,
+    /// Keyed by the relay's agent id.
     relays: Mutex<HashMap<AgentId, Entry>>,
 }
 
+/// Locks despite poisoning.
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl Activity {
+    /// Snapshot of an agent's activity.
     pub fn agent(&self, id: AgentId) -> Entry {
         lock(&self.agents).get(&id).cloned().unwrap_or_default()
     }
 
+    /// Snapshot of a relay's activity.
     pub fn relay(&self, id: AgentId) -> Entry {
         lock(&self.relays).get(&id).cloned().unwrap_or_default()
     }
@@ -51,12 +60,25 @@ impl Activity {
 
 /// Counts one open connection while alive.
 pub struct ConnGuard {
+    /// Daemon that holds the counters.
     inner: Arc<Inner>,
+    /// Agent counted by this guard.
     agent: Option<AgentId>,
+    /// Relay counted by this guard.
     relay: Option<AgentId>,
 }
 
+impl std::fmt::Debug for ConnGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnGuard")
+            .field("agent", &self.agent)
+            .field("relay", &self.relay)
+            .finish_non_exhaustive()
+    }
+}
+
 impl ConnGuard {
+    /// Counts the connection and remembers what it reported.
     pub fn open(
         inner: &Arc<Inner>,
         agent: Option<AgentId>,

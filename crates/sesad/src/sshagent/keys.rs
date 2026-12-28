@@ -10,24 +10,32 @@ use super::wire::{FLAG_RSA_SHA2_256, FLAG_RSA_SHA2_512};
 pub struct PubInfo {
     /// Wire blob as sent in `SSH_AGENT_IDENTITIES_ANSWER`.
     pub blob: Vec<u8>,
+    /// SHA-256 fingerprint.
     pub fingerprint: String,
+    /// SSH algorithm name.
     pub key_type: String,
     /// OpenSSH line without comment (`ssh-ed25519 AAAA...`).
     pub openssh: String,
 }
 
+/// Why a key could not be used.
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
+    /// The text is not a usable key.
     #[error("not a usable SSH key")]
     Parse,
+    /// The private key is passphrase protected.
     #[error("the private key is passphrase protected")]
     Encrypted,
+    /// Key type or signature algorithm is not supported.
     #[error("unsupported signature request")]
     Unsupported,
+    /// Signing failed.
     #[error("signing failed")]
     Sign,
 }
 
+/// Metadata of a public key; the comment is dropped.
 fn info(k: &PublicKey) -> Result<PubInfo, KeyError> {
     let mut stripped = k.clone();
     stripped.set_comment("");
@@ -40,17 +48,25 @@ fn info(k: &PublicKey) -> Result<PubInfo, KeyError> {
 }
 
 /// Parses an OpenSSH public key line (`ssh-ed25519 AAAA... comment`).
+///
+/// # Errors
+///
+/// If the line is not a supported public key.
 pub fn parse_public(text: &str) -> Result<PubInfo, KeyError> {
     info(&PublicKey::from_openssh(text.trim()).map_err(|_| KeyError::Parse)?)
 }
 
 /// Parses a public key wire blob.
+///
+/// # Errors
+/// If the blob is not a usable public key.
 pub fn parse_blob(blob: &[u8]) -> Result<PubInfo, KeyError> {
     info(&PublicKey::from_bytes(blob).map_err(|_| KeyError::Parse)?)
 }
 
 /// Verifies the `session-bind` signature (`signature_blob` over `session_id`, made with the host
 /// key `host_key_blob`) and returns the host key fingerprint. `None` = not verifiable.
+#[must_use]
 pub fn verify_bind(
     host_key_blob: &[u8],
     session_id: &[u8],
@@ -65,6 +81,7 @@ pub fn verify_bind(
     Some(key.fingerprint(HashAlg::Sha256).to_string())
 }
 
+/// Decodes an SSH signature blob.
 fn decode_signature(blob: &[u8]) -> Option<Signature> {
     use ssh_encoding::{Decode, Decoder};
     let mut r = Decoder::new(blob).ok()?;
@@ -73,6 +90,10 @@ fn decode_signature(blob: &[u8]) -> Option<Signature> {
 }
 
 /// Parses the private key (unencrypted OpenSSH format).
+///
+/// # Errors
+///
+/// If the text is not a private key or it is encrypted.
 pub fn parse_private(text: &str) -> Result<PrivateKey, KeyError> {
     let k = PrivateKey::from_openssh(text).map_err(|_| KeyError::Parse)?;
     if k.is_encrypted() {
@@ -85,6 +106,10 @@ pub fn parse_private(text: &str) -> Result<PrivateKey, KeyError> {
 ///
 /// RSA keys sign with `rsa-sha2-256` / `rsa-sha2-512` according to the request flags; the
 /// SHA-1 `ssh-rsa` signature is refused.
+///
+/// # Errors
+///
+/// If the key type or flags are not supported, or signing fails.
 pub fn sign(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Vec<u8>, KeyError> {
     use ssh_encoding::Encode;
     let sig = match key.algorithm() {
@@ -102,6 +127,7 @@ pub fn sign(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Vec<u8>, KeyErr
     Ok(out)
 }
 
+/// RSA-SHA2 signature; SHA-1 is never used.
 fn sign_rsa(key: &PrivateKey, data: &[u8], flags: u32) -> Result<Signature, KeyError> {
     use rsa::pkcs1v15::SigningKey as Pkcs1;
     use signature::{SignatureEncoding, Signer};

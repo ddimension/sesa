@@ -43,6 +43,7 @@ use crate::hardening;
 
 /// How long the upstream may take to connect and to finish the relay handshake.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
+/// Limit for each handshake step with the upstream.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Message for agents when the SSH forward is not active.
@@ -63,8 +64,11 @@ pub struct RelayOptions {
     /// Config directory: keys live in `relays/<desktop id>.key`; a legacy `relay.key` there is
     /// moved on first use.
     pub config_dir: PathBuf,
+    /// Host name of this machine, reported to the daemon.
     pub host: String,
+    /// Account the relay runs as, reported to the daemon.
     pub user: String,
+    /// Machine identifier, reported to the daemon.
     pub machine_id: String,
     /// Also serve an ssh-agent socket here (ADR 0022); `None` = no ssh-agent.
     pub ssh_socket: Option<PathBuf>,
@@ -85,8 +89,20 @@ pub struct RelayOptions {
     pub env: Arc<dyn ProcEnv + Send + Sync>,
 }
 
+impl std::fmt::Debug for RelayOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayOptions")
+            .field("socket", &self.socket)
+            .field("upstream", &self.upstream)
+            .field("forward_dir", &self.forward_dir)
+            .field("config_dir", &self.config_dir)
+            .finish_non_exhaustive()
+    }
+}
+
 impl RelayOptions {
     /// Options with the default forward directory (`/tmp/sesa-<user>`) and the real system.
+    #[must_use]
     pub fn new(
         socket: PathBuf,
         upstream: PathBuf,
@@ -118,12 +134,23 @@ impl RelayOptions {
 
 /// The relay's identity: Ed25519 key and the id the laptop daemon gave it at pairing.
 pub struct RelayKey {
+    /// Private key; proves the relay's identity in the handshake.
     signing: SigningKey,
+    /// Id assigned by the daemon at pairing; `None` until paired.
     pub relay_id: Option<AgentId>,
+}
+
+impl std::fmt::Debug for RelayKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayKey").field("relay_id", &self.relay_id).finish_non_exhaustive()
+    }
 }
 
 impl RelayKey {
     /// Reads the key file (same format as agent keys; refuses group/other access).
+    ///
+    /// # Errors
+    /// If the file is unreadable, too widely accessible or malformed.
     pub fn load(path: &Path) -> Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(path)?.permissions().mode();
@@ -142,9 +169,8 @@ impl RelayKey {
             }
             if let Some(v) = l.strip_prefix("agent_id:") {
                 id = Some(v.trim().parse::<AgentId>().map_err(|_| bad())?);
-            } else if l.contains(':') {
-                continue; // other metadata lines
-            } else {
+            } else if !l.contains(':') {
+                // lines with `:` are other metadata
                 let b = B64.decode(l).map_err(|_| bad())?;
                 seed = Some(<[u8; 32]>::try_from(b.as_slice()).map_err(|_| bad())?);
             }
@@ -152,6 +178,7 @@ impl RelayKey {
         Ok(Self { signing: SigningKey::from_bytes(&seed.ok_or_else(bad)?), relay_id: id })
     }
 
+    /// Signature over challenge and hello, base64; `None` if the challenge is not base64.
     fn sign(&self, challenge_b64: &str, hello: &RelayHello) -> Option<String> {
         let ch = B64.decode(challenge_b64).ok()?;
         let sig = self.signing.sign(&relay_message(&ch, hello));
@@ -161,7 +188,9 @@ impl RelayKey {
 
 /// Shared state of a running relay.
 struct Shared {
+    /// Options the relay was started with.
     opts: RelayOptions,
+    /// Inode of the listening socket file.
     inode: u64,
     /// Listener pid per forward `(inode of the socket file, pid)`: avoids a probe connection
     /// (an ssh channel to the laptop) for every agent connection.
@@ -172,15 +201,23 @@ struct Shared {
 
 /// A running relay.
 pub struct Relay {
+    /// Agent socket path.
     socket: PathBuf,
+    /// ssh-agent socket path.
     ssh_socket: Option<PathBuf>,
+    /// Vault API socket path.
     vault_socket: Option<PathBuf>,
+    /// Signals all accept loops to stop.
     shutdown_tx: watch::Sender<bool>,
+    /// Accept loop of the agent socket.
     task: tokio::task::JoinHandle<()>,
+    /// Accept loop of the ssh-agent socket.
     ssh_task: Option<tokio::task::JoinHandle<()>>,
+    /// Accept loops of the Vault API listeners.
     vault_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Jobs sockets (ADR 0030) that are open, and their tasks.
     jobs_sockets: Vec<PathBuf>,
+    /// Accept loops of the jobs sockets.
     jobs_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Removes stale forward sockets (see [`prune_loop`]).
     prune_task: tokio::task::JoinHandle<()>,
@@ -212,7 +249,17 @@ async fn prune_loop(dir: PathBuf) {
     }
 }
 
+impl std::fmt::Debug for Relay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Relay").field("socket", &self.socket).finish_non_exhaustive()
+    }
+}
+
 impl Relay {
+    /// Binds the sockets and starts serving.
+    ///
+    /// # Errors
+    /// If a required socket cannot be bound or its metadata read.
     pub async fn start(opts: RelayOptions) -> Result<Self> {
         let listener = crate::transport::bind(&opts.socket).await?.into_unix();
         let inode = std::fs::metadata(&opts.socket)?.ino();
@@ -316,24 +363,35 @@ impl Relay {
     }
 
     /// Path of the ssh-agent socket, if the relay serves one.
+    #[must_use]
     pub fn ssh_socket_path(&self) -> Option<&Path> {
         self.ssh_socket.as_deref()
     }
 
     /// Path of the Vault API socket, if the relay serves one.
+    #[must_use]
     pub fn vault_socket_path(&self) -> Option<&Path> {
         self.vault_socket.as_deref()
     }
 
+    /// Path of the agent socket.
+    #[must_use]
     pub fn socket_path(&self) -> &Path {
         &self.socket
     }
 
     /// Jobs sockets (agent, Vault API) that are open (ADR 0030).
+    #[must_use]
     pub fn jobs_socket_paths(&self) -> &[PathBuf] {
         &self.jobs_sockets
     }
 
+    /// Stops all accept loops and removes the sockets.
+    #[expect(
+        clippy::unused_async,
+        clippy::unused_async_trait_impl,
+        reason = "public API, awaited by the daemon and tests"
+    )]
     pub async fn shutdown(&self) {
         let _ = self.shutdown_tx.send(true);
         self.task.abort();
@@ -360,6 +418,7 @@ impl Relay {
     }
 }
 
+/// Accept loop of the agent socket; only allowed uids are served.
 async fn serve(shared: Arc<Shared>, listener: UnixListener, mut shutdown: watch::Receiver<bool>) {
     let own_uid = hardening::own_uid();
     loop {
@@ -382,6 +441,7 @@ async fn serve(shared: Arc<Shared>, listener: UnixListener, mut shutdown: watch:
     }
 }
 
+/// Lossy string form of a path for the protocol.
 fn path_str(p: &Path) -> String {
     p.display().to_string()
 }
@@ -400,7 +460,7 @@ pub(crate) fn peer_info(pid: u32, uid: u32, chain: &[ProcessInfo]) -> RelayPeer 
         pid,
         uid,
         exe: first.and_then(|p| p.exe.as_deref()).map(path_str),
-        cmdline: first.map(|p| p.cmdline.clone()).unwrap_or_default(),
+        cmdline: first.map_or_default(|p| p.cmdline.clone()),
         cwd: first.and_then(|p| p.cwd.as_deref()).map(path_str),
         chain: chain
             .iter()
@@ -417,19 +477,23 @@ pub(crate) fn peer_info(pid: u32, uid: u32, chain: &[ProcessInfo]) -> RelayPeer 
 /// Which forward a connection uses and how the relay found out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selected {
+    /// Upstream socket to connect to.
     pub path: PathBuf,
     /// `explicit`, `session`, `single` or `legacy`.
     pub mapping: &'static str,
+    /// sshd session process that led to this choice.
     pub sshd_pid: Option<u32>,
 }
 
 /// What the agent's hello says about itself (reported, only used as hints).
 #[derive(Debug, Default, serde::Deserialize)]
 struct HelloHints {
+    /// Hints from the client hello.
     #[serde(default)]
     hints: Option<sesa_ipc::proto::ClientHints>,
 }
 
+/// Inode of the path itself (symlinks not followed).
 fn inode_of(p: &Path) -> Option<u64> {
     std::fs::symlink_metadata(p).ok().map(|m| m.ino())
 }
@@ -439,15 +503,22 @@ impl Shared {
     /// that process exists. `None` = nobody answers.
     fn holder(&self, path: &Path) -> Option<u32> {
         let ino = inode_of(path)?;
-        if let Some((i, pid)) =
-            self.holders.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied()
+        if let Some((i, pid)) = self
+            .holders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .copied()
             && i == ino
             && self.opts.env.node(pid).is_some()
         {
             return Some(pid);
         }
         let pid = self.opts.env.listener_pid(path)?;
-        self.holders.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_owned(), (ino, pid));
+        self.holders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.to_owned(), (ino, pid));
         Some(pid)
     }
 
@@ -470,8 +541,12 @@ impl Shared {
     /// Desktop id, name and whether the daemon behind `path` is a hub (cached per socket file).
     async fn upstream_identity(&self, path: &Path) -> Option<(String, String, bool)> {
         let ino = inode_of(path)?;
-        if let Some((i, id, name, hub)) =
-            self.desktops.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
+        if let Some((i, id, name, hub)) = self
+            .desktops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .cloned()
             && i == ino
         {
             return Some((id, name, hub));
@@ -482,7 +557,7 @@ impl Shared {
         }
         self.desktops
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(path.to_owned(), (ino, id.clone(), name.clone(), hub));
         Some((id, name, hub))
     }
@@ -511,12 +586,16 @@ impl Shared {
             // A socket file can reappear with the same inode but another desktop behind it
             // (new forward after a reconnect, inode reuse): forget the cached identity once.
             if attempt == 0 {
-                self.desktops.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+                self.desktops
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(path);
             }
         }
         None
     }
 
+    /// Hello describing this relay and, if known, the local peer.
     fn hello(&self, peer: Option<RelayPeer>, route: Option<ReportedRoute>) -> RelayHello {
         RelayHello {
             relay_host: self.opts.host.clone(),
@@ -694,9 +773,9 @@ async fn handshake(
     hello: RelayHello,
 ) -> std::result::Result<(UnixStream, Option<(RelayTrust, bool)>), (ErrorCode, String)> {
     let unavailable = |m: &str| (ErrorCode::Unavailable, m.to_owned());
-    let mut up = match tokio::time::timeout(UPSTREAM_TIMEOUT, UnixStream::connect(path)).await {
-        Ok(Ok(s)) => s,
-        _ => return Err(unavailable(NO_UPSTREAM)),
+    let Ok(Ok(mut up)) = tokio::time::timeout(UPSTREAM_TIMEOUT, UnixStream::connect(path)).await
+    else {
+        return Err(unavailable(NO_UPSTREAM));
     };
     let relay_id = key.relay_id.ok_or_else(|| {
         unavailable("this relay is not paired with the laptop daemon (run `sesa relay pair`)")
@@ -798,6 +877,7 @@ fn client_addr(ssh_connection: Option<&str>) -> Option<String> {
         .then(|| a.to_owned())
 }
 
+/// Forwards a connection of the normal agent socket.
 async fn forward(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred) {
     forward_conn(shared, agent, peer, false).await;
 }
@@ -821,13 +901,11 @@ async fn forward_conn(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred, jo
     let mut agent = agent;
     // The agent's hello is read first: it may carry hints (SESA_UPSTREAM); it is forwarded
     // unchanged once the upstream accepted the relay.
-    let mut first =
-        match tokio::time::timeout(Duration::from_secs(10), read_frame_raw(&mut agent, 64 * 1024))
-            .await
-        {
-            Ok(Ok(f)) => f,
-            _ => return,
-        };
+    let Ok(Ok(mut first)) =
+        tokio::time::timeout(Duration::from_secs(10), read_frame_raw(&mut agent, 64 * 1024)).await
+    else {
+        return;
+    };
     if jobs && let Some(message) = jobs_refusal(&first) {
         zeroize::Zeroize::zeroize(&mut first);
         tracing::info!(pid = peer.pid, uid = peer.uid, "relay jobs socket: {message}");
@@ -872,6 +950,7 @@ async fn forward_conn(shared: Arc<Shared>, agent: UnixStream, peer: PeerCred, jo
 
 // -------------------------------------------------------------------- ssh-agent (ADR 0022)
 
+/// Accepts ssh-agent connections of the relay until shutdown.
 async fn serve_ssh_agent(
     shared: Arc<Shared>,
     listener: UnixListener,
@@ -939,6 +1018,7 @@ async fn open_ssh_upstream(
     }
 }
 
+/// Pipes one ssh-agent client to the desktop, or answers every request with failure.
 async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: PeerCred) {
     use crate::sshagent::wire;
     let pid = peer.pid;
@@ -963,6 +1043,7 @@ async fn forward_ssh_agent(shared: Arc<Shared>, mut agent: UnixStream, peer: Pee
 
 // -------------------------------------------------------------------- Vault API (ADR 0026)
 
+/// Accepts Vault API connections on the Unix socket of the relay until shutdown.
 async fn serve_vault_unix(
     shared: Arc<Shared>,
     listener: UnixListener,
@@ -996,6 +1077,7 @@ async fn serve_vault_unix(
     }
 }
 
+/// Accept loop of the opt-in Vault API TCP listener; loopback peers only.
 async fn serve_vault_tcp(
     shared: Arc<Shared>,
     listener: tokio::net::TcpListener,
@@ -1073,6 +1155,7 @@ async fn open_vault_upstream(
     }
 }
 
+/// Pipes one Vault API client to the desktop, or answers each request with an error.
 async fn forward_vault<S>(
     shared: Arc<Shared>,
     mut client: S,
@@ -1122,7 +1205,7 @@ fn jobs_gid(g: Option<&sesa_core::config::JobsGroup>) -> std::result::Result<Opt
 }
 
 /// Directory mode that lets the same circle traverse that the socket mode lets connect.
-fn jobs_dir_mode(sock_mode: u32) -> u32 {
+const fn jobs_dir_mode(sock_mode: u32) -> u32 {
     let mut m = 0o700;
     if sock_mode & 0o060 != 0 {
         m |= 0o050;

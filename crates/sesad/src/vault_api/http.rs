@@ -28,12 +28,15 @@ pub struct Request {
     pub query: String,
     /// Header names in lower case.
     pub headers: Vec<(String, String)>,
+    /// Request body.
     pub body: Vec<u8>,
     /// HTTP/1.0 or `Connection: close`: close after the answer.
     pub close: bool,
 }
 
 impl Request {
+    /// Value of a header by lower-case name.
+    #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
     }
@@ -42,23 +45,29 @@ impl Request {
 /// A request that cannot be served at all: the answer and then the connection ends.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HttpError {
+    /// HTTP status code.
     pub status: u16,
+    /// Error message of the answer.
     pub message: &'static str,
 }
 
-fn he(status: u16, message: &'static str) -> HttpError {
+/// Short constructor.
+const fn he(status: u16, message: &'static str) -> HttpError {
     HttpError { status, message }
 }
 
 /// What reading the next request yielded.
 #[derive(Debug)]
 pub enum Next {
+    /// A complete request.
     Request(Request),
     /// The peer closed the connection (or went idle) between requests.
     Closed,
+    /// A request to answer and close on.
     Bad(HttpError),
 }
 
+/// Reads one line, bounded by [`MAX_LINE`].
 async fn read_line<R: AsyncBufReadExt + Unpin>(r: &mut R) -> Result<Option<String>, HttpError> {
     let mut buf = Vec::new();
     loop {
@@ -101,6 +110,7 @@ pub async fn read_request<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Next {
     }
 }
 
+/// Parses request line, headers and body.
 async fn read_rest<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Request, HttpError> {
     // Tolerate empty lines before the request line (RFC 9112 section 2.2).
     let line = loop {
@@ -181,27 +191,35 @@ async fn read_rest<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> Result<Request
 /// An answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Response {
+    /// HTTP status code.
     pub status: u16,
+    /// JSON body, possibly empty.
     pub body: Vec<u8>,
 }
 
 impl Response {
+    /// Answer with a JSON body.
+    #[must_use]
     pub fn json(status: u16, v: &serde_json::Value) -> Self {
         Self { status, body: serde_json::to_vec(v).unwrap_or_default() }
     }
 
-    pub fn empty(status: u16) -> Self {
+    /// Answer without a body.
+    #[must_use]
+    pub const fn empty(status: u16) -> Self {
         Self { status, body: Vec::new() }
     }
 
     /// Vault error document `{"errors":[...]}`.
+    #[must_use]
     pub fn error(status: u16, message: &str) -> Self {
         let errors = if message.is_empty() { Vec::new() } else { vec![message] };
         Self::json(status, &serde_json::json!({ "errors": errors }))
     }
 }
 
-fn reason(status: u16) -> &'static str {
+/// Reason phrase of a status.
+const fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         204 => "No Content",
@@ -223,6 +241,10 @@ fn reason(status: u16) -> &'static str {
 }
 
 /// Writes `resp`; `head` omits the body (HEAD requests keep the length).
+///
+/// # Errors
+///
+/// If writing to the stream fails.
 pub async fn write_response<W: AsyncWrite + Unpin>(
     w: &mut W,
     resp: &Response,

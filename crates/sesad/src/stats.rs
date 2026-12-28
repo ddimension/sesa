@@ -28,22 +28,37 @@ const CHUNK: u64 = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Class {
+    /// Secret access.
     Access,
+    /// Command run with secrets.
     Run,
+    /// SSH signature.
     SshSign,
+    /// Vault API request.
     VaultApi,
+    /// Credential helper request.
     CredentialHelper,
+    /// Verification.
     Verify,
+    /// Send.
     Send,
+    /// File access.
     Files,
+    /// Denied request.
     Denied,
+    /// Approval timed out.
     TimedOut,
+    /// Error.
     Errors,
+    /// Relay bypass.
     RelayBypass,
+    /// Mirror failure (legacy).
     MirrorFailed,
+    /// Rate limited.
     RateLimited,
 }
 
+/// Number of [`Class`] variants.
 const N_CLASSES: usize = 14;
 
 /// Value of `key=value` in a free-form audit detail (first whitespace-separated match).
@@ -52,6 +67,7 @@ fn token<'a>(detail: &'a str, key: &str) -> Option<&'a str> {
 }
 
 /// Classifies one audit event (see the table in `docs/design/interfaces.md`).
+#[must_use]
 pub fn classify(ev: &AuditEvent) -> Vec<Class> {
     let d = ev.detail.as_deref().unwrap_or("");
     let outcome = token(d, "outcome");
@@ -110,7 +126,7 @@ pub fn classify(ev: &AuditEvent) -> Vec<Class> {
 }
 
 /// True for the classes that deliver something to an agent (they set "last access").
-fn is_delivery(c: Class) -> bool {
+const fn is_delivery(c: Class) -> bool {
     matches!(
         c,
         Class::Access
@@ -122,14 +138,17 @@ fn is_delivery(c: Class) -> bool {
     )
 }
 
-#[derive(Default)]
+/// Buckets and last access times.
+#[derive(Debug, Default)]
 struct Inner {
     /// Minute (unix seconds / 60) -> counts per class.
     buckets: BTreeMap<i64, [u32; N_CLASSES]>,
+    /// Last delivery per agent.
     last_access: HashMap<AgentId, DateTime<Utc>>,
 }
 
 impl Inner {
+    /// Counts one event.
     fn add(&mut self, ev: &AuditEvent) {
         let classes = classify(ev);
         if classes.is_empty() {
@@ -150,6 +169,7 @@ impl Inner {
         }
     }
 
+    /// Drops data older than the retention.
     fn prune(&mut self, now: DateTime<Utc>) {
         let keep_from = (now.timestamp() - RETENTION_SECS).div_euclid(60);
         self.buckets = self.buckets.split_off(&keep_from);
@@ -159,17 +179,20 @@ impl Inner {
 }
 
 /// Counters over the last 7 days of the audit log.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Stats {
+    /// Lock-protected counters.
     inner: Mutex<Inner>,
 }
 
 impl Stats {
+    /// A poisoned lock is still used.
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Builds the counters from the end of the audit file (events of the last 7 days).
+    #[must_use]
     pub fn load(path: &Path, now: DateTime<Utc>) -> Self {
         let stats = Self::default();
         let cutoff = now - Duration::seconds(RETENTION_SECS);
@@ -188,7 +211,9 @@ impl Stats {
         let mut inner = self.lock();
         inner.add(ev);
         // Keep the map bounded without pruning on every event.
-        if inner.buckets.len() > (RETENTION_SECS / 60 + 120) as usize {
+        #[expect(clippy::cast_possible_truncation, reason = "constant 10 200 fits any usize")]
+        let max_buckets = (RETENTION_SECS / 60 + 120) as usize;
+        if inner.buckets.len() > max_buckets {
             inner.prune(ev.timestamp);
         }
     }
@@ -251,7 +276,9 @@ fn events_since(path: &Path, cutoff: DateTime<Utc>) -> Vec<AuditEvent> {
     let mut buf: Vec<u8> = Vec::new();
     loop {
         let from = start.saturating_sub(CHUNK);
-        let mut chunk = vec![0u8; (start - from) as usize];
+        #[expect(clippy::cast_possible_truncation, reason = "at most CHUNK (256 KiB)")]
+        let len = (start - from) as usize;
+        let mut chunk = vec![0u8; len];
         if f.seek(SeekFrom::Start(from)).is_err() || f.read_exact(&mut chunk).is_err() {
             break;
         }
@@ -314,7 +341,10 @@ mod tests {
             c(AuditKind::AccessAllowed, "capture_command (exec grant) captures=1"),
             [Class::Run]
         );
-        assert!(c(AuditKind::AccessAllowed, "targets=A mode=helper files=0").is_empty());
+        assert!(
+            c(AuditKind::AccessAllowed, "targets=A mode=helper files=0").is_empty(),
+            "not counted"
+        );
         assert_eq!(c(AuditKind::SshSign, "outcome=signed fingerprint=x"), [Class::SshSign]);
         assert_eq!(
             c(AuditKind::CredentialHelper, "helper=git op=get target=h outcome=found"),
@@ -322,7 +352,8 @@ mod tests {
         );
         assert!(
             c(AuditKind::CredentialHelper, "helper=git op=store target=h outcome=stored")
-                .is_empty()
+                .is_empty(),
+            "expected nothing"
         );
         assert_eq!(c(AuditKind::SecretVerified, "outcome=match field=password"), [Class::Verify]);
         assert_eq!(
@@ -346,7 +377,7 @@ mod tests {
         assert_eq!(c(AuditKind::SecretVerified, "outcome=error"), [Class::Errors]);
         assert_eq!(c(AuditKind::RelayBypassRejected, "x"), [Class::RelayBypass]);
         assert_eq!(c(AuditKind::MirrorFailed, "x"), [Class::MirrorFailed]);
-        assert!(c(AuditKind::Unlocked, "x").is_empty());
+        assert!(c(AuditKind::Unlocked, "x").is_empty(), "not counted");
     }
 
     #[test]

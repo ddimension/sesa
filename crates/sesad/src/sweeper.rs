@@ -15,6 +15,7 @@ const PRUNE_CONSUMED_AFTER: Duration = Duration::hours(1);
 const KEEP_RESOLVED: Duration = Duration::minutes(10);
 
 impl Inner {
+    /// One maintenance pass.
     pub async fn sweep(self: &Arc<Self>) {
         self.sweep_sessions();
         self.grant_keys_sync().await;
@@ -40,7 +41,8 @@ impl Inner {
         }
         let agents = self.store.agents().unwrap_or_default();
         {
-            let mut logged = self.lease_logged.lock().unwrap_or_else(|e| e.into_inner());
+            let mut logged =
+                self.lease_logged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for a in &agents {
                 if now >= a.lease_expires_at {
                     if logged.insert(a.id) {
@@ -65,7 +67,7 @@ impl Inner {
         self.vault.prune(now);
         self.pair_limiter
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .retain(|_, t| t.elapsed() < std::time::Duration::from_secs(60));
     }
 }

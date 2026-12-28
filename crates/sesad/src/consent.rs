@@ -1,7 +1,7 @@
 //! Windows Hello confirmation of approvals (`[approver] hello_confirm`, ADR 0040 point 12).
 //!
 //! On Windows any process of the user can start `sesa-gui` itself and inject code into it, or
-//! into the WebView2 children of a running one, so injected code can click "Allow". With the
+//! into the `WebView2` children of a running one, so injected code can click "Allow". With the
 //! confirmation, every approver request that grants access or widens it is applied only after
 //! the daemon itself has verified the user. `"auto"` (default) asks when Windows Hello is set
 //! up, `true` always, `false` never. The logic here does not depend on the platform; only
@@ -25,6 +25,7 @@ const MESSAGE_MAX: usize = 400;
 /// Result of one verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consent {
+    /// The user confirmed.
     Verified,
     /// Dismissed, failed or timed out.
     Canceled(String),
@@ -35,6 +36,7 @@ pub enum Consent {
 /// Whether the user of this machine can be asked at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Availability {
+    /// The user can be asked.
     Available,
     /// Not set up, disabled by policy or no device: `"auto"` goes on without asking.
     Absent(String),
@@ -47,6 +49,7 @@ pub enum Availability {
 /// no client takes part in it.
 #[async_trait]
 pub trait ConsentVerifier: Send + Sync {
+    /// Shows `message` to the user and waits for the confirmation.
     async fn verify(&self, message: &str) -> Consent;
 
     /// Whether the user can be asked right now.
@@ -56,6 +59,7 @@ pub trait ConsentVerifier: Send + Sync {
 }
 
 /// Windows Hello; `None` on other platforms (the setting is ignored there).
+#[must_use]
 pub fn system_verifier() -> Option<Arc<dyn ConsentVerifier>> {
     #[cfg(windows)]
     {
@@ -125,6 +129,7 @@ fn clean(s: &str, max: usize) -> String {
     out
 }
 
+/// Item reference as text: the id or the name.
 fn key_name(k: &ItemKey) -> String {
     match k {
         ItemKey::Id(id) => id.to_string(),
@@ -134,13 +139,21 @@ fn key_name(k: &ItemKey) -> String {
 
 /// What the approver chose besides the pending request itself.
 struct Choice<'a> {
+    /// Grant duration as shown; empty if the decision has none.
     duration: String,
+    /// Extends an existing grant instead of creating one.
     extend: bool,
+    /// Display names of the items the decision covers.
     items: Vec<String>,
+    /// The grant is not limited to the requested command.
     any_command: bool,
+    /// Output restriction of the grant.
     output: Option<OutputMode>,
+    /// Trust given to the relay of the request.
     relay_trust: Option<RelayTrust>,
+    /// Trust given to the remote host of the request.
     remote_trust: Option<RelayTrust>,
+    /// Mapping the approver chose instead of the requested one.
     mapping: Option<&'a str>,
 }
 
@@ -155,8 +168,7 @@ fn describe_pending(p: &PendingApproval, c: &Choice<'_>) -> String {
     let command = |cmd: &Option<String>| {
         cmd.as_deref()
             .filter(|s| !s.is_empty())
-            .map(|s| format!(", command `{}`", clean(s, 80)))
-            .unwrap_or_default()
+            .map_or_default(|s| format!(", command `{}`", clean(s, 80)))
     };
     let reveal = |m: AccessMode| {
         if m == AccessMode::Reveal { "REVEAL " } else { "" }
@@ -457,6 +469,7 @@ impl Inner {
     }
 }
 
+/// The confirmation sentence for a decision on `p`, built from the request and the daemon's data.
 fn describe_decision(p: &PendingApproval, req: &Request, items: Vec<String>) -> String {
     let mut c = Choice {
         duration: String::new(),

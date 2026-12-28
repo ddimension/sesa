@@ -1,6 +1,13 @@
 //! ssh-agent through the relay (ADR 0022): the relay serves an agent socket on the remote host
 //! and forwards every client to the desktop daemon, which signs after the usual approval. The
 //! desktop daemon (mock backend) and the relay run in this process; throwaway keys only.
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
 // Unix only: the relay side runs on Linux (ADR 0040 point 9).
 #![cfg(unix)]
 
@@ -119,7 +126,7 @@ fn userauth_data(session_id: &[u8], user: &str) -> Vec<u8> {
     d
 }
 
-fn decide_req(
+const fn decide_req(
     id: RequestId,
     approve: bool,
     duration: GrantDuration,
@@ -361,7 +368,7 @@ async fn identities_and_signature_through_the_relay_with_approval() {
     assert_eq!(p.caller.host.as_deref(), Some("build-1"));
     // unattributed remote ssh clients get a pseudo agent bound to the relay host
     assert_eq!(p.agent_name, "ssh client@build-1");
-    assert!(!info.process_chain.is_empty());
+    assert_ne!(info.process_chain, [] as [std::string::String; 0]);
     assert_eq!(
         s.ap.call(decide_req(p.id, true, GrantDuration::Once, None, None)).await,
         Response::Ok
@@ -394,6 +401,7 @@ async fn identities_and_signature_through_the_relay_with_approval() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn reported_host_name_and_host_bound_grant_cover_the_next_signature() {
     let mut s = setup(&format!("{BASE_CONFIG}{CFG}"), RelayTrust::Personal).await;
     let dest = TestKey::new();
@@ -441,6 +449,7 @@ async fn reported_host_name_and_host_bound_grant_cover_the_next_signature() {
 }
 
 #[tokio::test]
+#[expect(clippy::many_single_char_names, reason = "short names for test fixtures")]
 async fn shared_relay_only_gets_short_grants() {
     let mut s = setup(&format!("{BASE_CONFIG}{CFG}"), RelayTrust::Shared).await;
     let mut c = s.client().await;
@@ -460,6 +469,7 @@ async fn shared_relay_only_gets_short_grants() {
 }
 
 #[tokio::test]
+#[expect(clippy::items_after_statements, reason = "the helper belongs to this one test")]
 async fn no_upstream_means_agent_failure() {
     let dir = tempfile::tempdir().unwrap();
     let mut opts = RelayOptions::new(

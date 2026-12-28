@@ -1,6 +1,14 @@
 //! URI references and the `uri` filter (ADR 0013), linked fields, cards and identities.
 //! Mock backend, dummy data only.
 
+// Test code: a panic is the failure report.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test code: a panic is the failure report"
+)]
+
 mod common;
 
 use common::*;
@@ -352,8 +360,14 @@ async fn list_items_uri_filter() {
     w.set(vec![e], None).await;
     assert_eq!(names(&w.search_uri("https://x.multi-uri.test").await), ["multi-a", "multi-b"]);
     assert_eq!(names(&w.search_uri("https://host.example.com:8443").await), ["host-only"]);
-    assert!(names(&w.search_uri("https://host.example.com").await).is_empty());
-    assert!(names(&w.search_uri("https://never.example.net").await).is_empty());
+    assert_eq!(
+        names(&w.search_uri("https://host.example.com").await),
+        [] as [std::string::String; 0]
+    );
+    assert_eq!(
+        names(&w.search_uri("https://never.example.net").await),
+        [] as [std::string::String; 0]
+    );
     assert_eq!(names(&w.search_uri("netbox.example.org").await), ["netbox", "netbox-other"]);
     // invalid filter
     assert!(matches!(w.search_uri("   ").await, Response::SearchResults { .. }));

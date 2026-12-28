@@ -17,8 +17,10 @@ use crate::broker::ApproverGrantOpts;
 use crate::transport::Conn;
 use crate::{Inner, bad, err, internal};
 
+/// Limit of open pairing requests.
 pub(crate) const MAX_PENDING_PAIRINGS: usize = 5;
 
+/// Grant summary given to agents.
 pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
     GrantHandle {
         grant_id: g.id,
@@ -37,6 +39,8 @@ pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
     }
 }
 
+/// Handles one request of a connection according to its role.
+#[expect(clippy::too_many_lines, reason = "flat dispatch over all requests")]
 pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request) -> Response {
     tracing::debug!(request = req.type_name(), "request");
     if matches!(
@@ -415,7 +419,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 return err(ErrorCode::RateLimited, "too many pending pairing requests");
             }
             {
-                let mut lim = inner.pair_limiter.lock().unwrap_or_else(|e| e.into_inner());
+                let mut lim =
+                    inner.pair_limiter.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min = inner.opts.pairing_min_interval;
                 if lim.get(&conn.caller.uid).is_some_and(|t| t.elapsed() < min) {
                     return err(ErrorCode::RateLimited, "pairing requests are rate limited");
@@ -505,10 +510,12 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             Ok(report) => Response::GrantsAdopted { report },
             Err(m) => err(ErrorCode::Conflict, m),
         },
-        Request::GrantsPurgeInvalid { account } => match inner.grants_purge_invalid(account) {
-            Ok(purged) => Response::GrantsPurged { purged },
-            Err(m) => err(ErrorCode::Internal, m),
-        },
+        Request::GrantsPurgeInvalid { account } => {
+            match inner.grants_purge_invalid(account.as_ref()) {
+                Ok(purged) => Response::GrantsPurged { purged },
+                Err(m) => err(ErrorCode::Internal, m),
+            }
+        }
         Request::ConfigDecide { hash, accept } => {
             let actor = match conn.approver.map(|a| a.class) {
                 Some(crate::presence::Class::Gui { .. }) => crate::config_guard::Actor::Gui,
@@ -747,9 +754,6 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         } => {
             inner
                 .create_grant(crate::access::NewGrant {
-                    confirm_each_use,
-                    claims,
-                    host,
                     agent_id,
                     item,
                     mapping,
@@ -759,7 +763,10 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     command_pattern,
                     cwd_prefix,
                     container,
+                    host,
                     note,
+                    confirm_each_use,
+                    claims,
                 })
                 .await
         }
@@ -882,7 +889,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
 }
 
 /// The agent a pending request belongs to (`None` for pairings: there is no agent yet).
-fn pending_agent(kind: &sesa_ipc::proto::PendingKind) -> Option<sesa_core::ids::AgentId> {
+const fn pending_agent(kind: &sesa_ipc::proto::PendingKind) -> Option<sesa_core::ids::AgentId> {
     use sesa_ipc::proto::PendingKind as K;
     match kind {
         K::Access { agent_id, .. }
@@ -923,6 +930,7 @@ async fn set_relay_trust(
     Response::Ok
 }
 
+/// Removes an agent and revokes its grants.
 async fn remove_agent(inner: &Arc<Inner>, agent_id: sesa_core::ids::AgentId) -> Response {
     let _op = inner.op_lock.lock().await;
     let grants = match inner.store.grants_for_agent(agent_id) {
