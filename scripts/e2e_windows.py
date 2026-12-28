@@ -153,6 +153,15 @@ def pending(run):
         return []
 
 
+def host_pattern(r, host):
+    """`--command-pattern` "this host" for a pending ssh request: a grant for an ssh command
+    string must be bound to a host or command (ADR 0038), like the GUI's default choice."""
+    kind = r.get("kind") if isinstance(r.get("kind"), dict) else r
+    cmd = (kind.get("command") or "").strip()
+    i = cmd.find(f" {host} ")
+    return ["--command-pattern", f"{cmd[:i + len(host) + 1]} *"] if cmd.startswith("ssh ") and i > 0 else []
+
+
 def approve_while(env, busy, decide_args=(), run=None, limit=90):
     """Approves what becomes pending while `busy()`; returns the number of decisions."""
     run = run or env.sesa
@@ -160,7 +169,8 @@ def approve_while(env, busy, decide_args=(), run=None, limit=90):
     while busy() and time.time() < end:
         for r in pending(run):
             if r["id"] not in done:
-                o = run("decide", r["id"], "--approve", "--duration", "1h", "--renew", "1h", *decide_args)
+                extra = decide_args(r) if callable(decide_args) else decide_args
+                o = run("decide", r["id"], "--approve", "--duration", "1h", "--renew", "1h", *extra)
                 if o.rc != 0:
                     print(f"      decide failed: {o}", flush=True)
                 done.add(r["id"])
@@ -473,7 +483,8 @@ def ssh_scenario(env, host):
     (env.proj / "cfg.tpl").write_text("password={{ SSH_SECRET }}\n", encoding="utf-8")
     o = approved(env, ["ssh", "--agent", "e2e", "--reason", "e2e", "--item", "demo-login",
                        "--map", "SSH_SECRET=password", "--render", "cfg.tpl", host, "--",
-                       "echo value=%SSH_SECRET%& type {{file:cfg.tpl}}"])
+                       "echo value=%SSH_SECRET%& type {{file:cfg.tpl}}"],
+                 decide_args=lambda r: host_pattern(r, host))
     R.check("sesa ssh: a secret and a file reach a cmd host, masked",
             o.rc == 0 and "value=<concealed by sesa>" in o.out
             and "password=<concealed by sesa>" in o.out, o)
