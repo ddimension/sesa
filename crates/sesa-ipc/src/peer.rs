@@ -27,6 +27,7 @@ pub enum PeerError {
 /// Credentials of the peer of a Unix socket or named pipe.
 #[derive(Debug)]
 pub struct PeerCred {
+    /// Peer process id.
     pub pid: u32,
     /// Uid; on Windows [`sesa_platform::user::UserId::numeric`] of the token user (compare
     /// [`PeerCred::user`] or use [`PeerCred::is_current_user`] for decisions).
@@ -47,11 +48,17 @@ pub struct PeerCred {
 /// Information about a process from `/proc/<pid>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessInfo {
+    /// Process id.
     pub pid: u32,
+    /// Parent process id.
     pub ppid: u32,
+    /// Owner uid.
     pub uid: u32,
+    /// Executable, if readable.
     pub exe: Option<PathBuf>,
+    /// Command line arguments.
     pub cmdline: Vec<String>,
+    /// Working directory, if readable.
     pub cwd: Option<PathBuf>,
     /// Start time in clock ticks since boot (stat field 22), on Windows the creation FILETIME;
     /// protection against PID reuse.
@@ -61,12 +68,17 @@ pub struct ProcessInfo {
 /// Relevant fields from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatFields {
+    /// Parent process id.
     pub ppid: u32,
+    /// Clock ticks since boot.
     pub start_time_ticks: u64,
 }
 
 /// Parses `/proc/<pid>/stat`. `comm` (field 2) may contain spaces and parentheses,
 /// so the line is split after the **last** `)`.
+///
+/// # Errors
+/// If the line has no `)`, parent pid or start time.
 pub fn parse_stat(stat: &str) -> Result<StatFields, PeerError> {
     let err = |m: &str| PeerError::Parse(m.to_string());
     let rest = &stat[stat.rfind(')').ok_or_else(|| err("no ')'"))? + 1..];
@@ -101,13 +113,18 @@ pub enum RuleKind {
 /// `patterns` are the words that must occur in the script path (argv[1]).
 #[derive(Debug, Clone)]
 pub struct AnchorRule {
+    /// Name shown for a match.
     pub label: String,
+    /// How the rule matches.
     pub kind: RuleKind,
+    /// Name patterns or script words.
     pub patterns: Vec<String>,
+    /// Interpreter name patterns.
     pub interpreters: Vec<String>,
 }
 
 impl AnchorRule {
+    /// Rule for a known agent binary.
     fn agent(name: &str) -> Self {
         Self {
             label: name.into(),
@@ -116,6 +133,7 @@ impl AnchorRule {
             interpreters: vec![],
         }
     }
+    /// Rule for a terminal or login service.
     fn terminal(name: &str) -> Self {
         Self {
             label: name.trim_matches('*').into(),
@@ -126,13 +144,14 @@ impl AnchorRule {
     }
 
     /// Default rules for known agents and terminals.
-    pub fn defaults() -> Vec<AnchorRule> {
+    #[must_use]
+    pub fn defaults() -> Vec<Self> {
         let agents = ["claude", "codex", "opencode", "gemini", "aider", "goose", "cursor", "code"];
         let mut v: Vec<_> = agents.iter().map(|n| Self::agent(n)).collect();
-        v.push(AnchorRule {
+        v.push(Self {
             label: "script-agent".into(),
             kind: RuleKind::Interpreter,
-            patterns: agents.iter().map(|s| s.to_string()).collect(),
+            patterns: agents.iter().map(std::string::ToString::to_string).collect(),
             interpreters: vec!["node".into(), "bun".into(), "python*".into()],
         });
         for t in [
@@ -170,6 +189,7 @@ impl AnchorRule {
     }
 }
 
+/// Matches the pattern syntax of [`AnchorRule`].
 fn pat_match(pat: &str, s: &str) -> bool {
     match (pat.strip_prefix('*'), pat.strip_suffix('*')) {
         (Some(_), Some(_)) if pat.len() > 1 => s.contains(&pat[1..pat.len() - 1]),
@@ -190,7 +210,8 @@ fn windows_style(p: &ProcessInfo) -> bool {
         || p.cmdline.first().is_some_and(|a| is_windows_path(a))
 }
 
-fn separators(windows: bool) -> &'static [char] {
+/// The path separators of the platform.
+const fn separators(windows: bool) -> &'static [char] {
     if windows { &['/', '\\'] } else { &['/'] }
 }
 
@@ -238,6 +259,7 @@ fn names(p: &ProcessInfo) -> Vec<String> {
     v
 }
 
+/// Whether the process satisfies the rule.
 fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
     let n = names(p);
     let w = windows_style(p);
@@ -266,6 +288,7 @@ fn matches_rule(p: &ProcessInfo, r: &AnchorRule) -> bool {
 /// 2. Otherwise: first terminal in the chain; the anchor is the process directly below it
 ///    (index - 1). If the peer itself is the terminal, there is no anchor.
 /// 3. Otherwise (Windows defaults): the outermost shell.
+#[must_use]
 pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize> {
     let rules = |kinds: &'static [RuleKind]| known.iter().filter(move |r| kinds.contains(&r.kind));
     let hit =
@@ -280,6 +303,7 @@ pub fn find_anchor(chain: &[ProcessInfo], known: &[AnchorRule]) -> Option<usize>
 }
 
 /// Label of the first matching rule for a process (display only).
+#[must_use]
 pub fn anchor_label(p: &ProcessInfo, known: &[AnchorRule]) -> Option<String> {
     known.iter().find(|r| matches_rule(p, r)).map(|r| r.label.clone())
 }
@@ -287,9 +311,10 @@ pub fn anchor_label(p: &ProcessInfo, known: &[AnchorRule]) -> Option<String> {
 /// Maximum depth of [`process_chain`].
 pub const MAX_CHAIN_DEPTH: usize = 32;
 
+/// Linux implementation.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::*;
+    use super::{AsFd, MAX_CHAIN_DEPTH, OwnedFd, PeerCred, PeerError, ProcessInfo, io, parse_stat};
     use std::fs;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::MetadataExt;
@@ -299,7 +324,13 @@ mod linux {
 
     impl PeerCred {
         /// Determines the credentials of the peer of a connected Unix socket.
-        pub fn from_socket<S: AsFd>(sock: &S) -> Result<PeerCred, PeerError> {
+        ///
+        /// # Errors
+        /// If the socket options or the pidfd cannot be read.
+        #[expect(unsafe_code, reason = "std has no access to peer credentials")]
+        #[expect(clippy::cast_sign_loss, reason = "the kernel reports a non-negative pid")]
+        #[expect(clippy::cast_possible_truncation, reason = "the size of a small C struct")]
+        pub fn from_socket<S: AsFd>(sock: &S) -> Result<Self, PeerError> {
             let fd = sock.as_fd().as_raw_fd();
             let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
             let mut len = size_of::<libc::ucred>() as libc::socklen_t;
@@ -310,28 +341,31 @@ mod linux {
                     libc::SOL_SOCKET,
                     libc::SO_PEERCRED,
                     (&raw mut cred).cast(),
-                    &mut len,
+                    &raw mut len,
                 )
             };
             if rc != 0 {
                 return Err(io::Error::last_os_error().into());
             }
             let pidfd = peer_pidfd(fd)?;
-            Ok(PeerCred { pid: cred.pid as u32, uid: cred.uid, gid: cred.gid, pidfd })
+            Ok(Self { pid: cred.pid as u32, uid: cred.uid, gid: cred.gid, pidfd })
         }
 
         /// The peer runs with the same effective uid as this process.
+        #[must_use]
         pub fn is_current_user(&self) -> bool {
             self.uid == sesa_platform::user::current_uid()
         }
 
         /// Process is still alive (meaningful only with a pidfd; otherwise `true`).
+        #[must_use]
+        #[expect(unsafe_code, reason = "std cannot poll or signal a pidfd")]
         pub fn is_alive(&self) -> bool {
             let Some(fd) = &self.pidfd else { return true };
             let raw = fd.as_raw_fd();
             let mut p = libc::pollfd { fd: raw, events: libc::POLLIN, revents: 0 };
             // SAFETY: p is a valid pollfd, count 1, timeout 0.
-            let n = unsafe { libc::poll(&mut p, 1, 0) };
+            let n = unsafe { libc::poll(&raw mut p, 1, 0) };
             if n > 0 && p.revents & libc::POLLIN != 0 {
                 return false; // pidfd readable = process exited
             }
@@ -349,17 +383,27 @@ mod linux {
         }
 
         /// Checks that `info` is still the same process (start time) and alive (pidfd).
+        #[must_use]
         pub fn verify(&self, info: &ProcessInfo) -> bool {
             info.pid == self.pid && self.is_alive() && verify_same_process(info)
         }
     }
 
+    /// The pidfd of the peer, `None` where the kernel offers none.
+    #[expect(unsafe_code, reason = "std has no access to the peer pidfd")]
+    #[expect(clippy::cast_possible_truncation, reason = "the size of a C int")]
     fn peer_pidfd(fd: libc::c_int) -> Result<Option<OwnedFd>, PeerError> {
         let mut pidfd: libc::c_int = -1;
         let mut len = size_of::<libc::c_int>() as libc::socklen_t;
         // SAFETY: pidfd/len valid; the kernel writes at most one int.
         let rc = unsafe {
-            libc::getsockopt(fd, libc::SOL_SOCKET, SO_PEERPIDFD, (&raw mut pidfd).cast(), &mut len)
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                SO_PEERPIDFD,
+                (&raw mut pidfd).cast(),
+                &raw mut len,
+            )
         };
         if rc == 0 {
             // SAFETY: the kernel returned a new fd that we own.
@@ -375,18 +419,19 @@ mod linux {
 
     impl ProcessInfo {
         /// Reads `/proc/<pid>/{stat,exe,cmdline,cwd}`; only `stat` is mandatory.
-        pub fn read(pid: u32) -> Result<ProcessInfo, PeerError> {
+        ///
+        /// # Errors
+        /// If `/proc/<pid>` cannot be read or `stat` cannot be parsed.
+        pub fn read(pid: u32) -> Result<Self, PeerError> {
             let dir = format!("/proc/{pid}");
             let st = parse_stat(&fs::read_to_string(format!("{dir}/stat"))?)?;
-            let cmdline = fs::read(format!("{dir}/cmdline"))
-                .map(|b| {
-                    b.split(|&c| c == 0)
-                        .filter(|s| !s.is_empty())
-                        .map(|s| String::from_utf8_lossy(s).into_owned())
-                        .collect()
-                })
-                .unwrap_or_default();
-            Ok(ProcessInfo {
+            let cmdline = fs::read(format!("{dir}/cmdline")).map_or_default(|b| {
+                b.split(|&c| c == 0)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| String::from_utf8_lossy(s).into_owned())
+                    .collect()
+            });
+            Ok(Self {
                 pid,
                 ppid: st.ppid,
                 uid: fs::metadata(&dir)?.uid(),
@@ -399,6 +444,7 @@ mod linux {
     }
 
     /// Chain `pid`, parents, ... up to PID 1 or [`MAX_CHAIN_DEPTH`] levels.
+    #[must_use]
     pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
         let mut chain = Vec::new();
         let mut cur = pid;
@@ -417,6 +463,7 @@ mod linux {
     }
 
     /// Re-reads the process and compares the start time (PID-reuse protection).
+    #[must_use]
     pub fn verify_same_process(info: &ProcessInfo) -> bool {
         ProcessInfo::read(info.pid).is_ok_and(|n| n.start_time_ticks == info.start_time_ticks)
     }
@@ -429,8 +476,11 @@ pub use linux::{process_chain, verify_same_process};
 impl PeerCred {
     /// Credentials of a child process of this one: the daemon's ssh, on whose behalf it takes
     /// the channels of a stdio link (ADR 0040 point 9).
-    pub fn of_child(pid: u32) -> Result<PeerCred, PeerError> {
-        Ok(PeerCred { pid, uid: sesa_platform::user::current_uid(), gid: 0, pidfd: None })
+    ///
+    /// # Errors
+    /// Never on Unix.
+    pub fn of_child(pid: u32) -> Result<Self, PeerError> {
+        Ok(Self { pid, uid: sesa_platform::user::current_uid(), gid: 0, pidfd: None })
     }
 }
 
@@ -458,21 +508,25 @@ mod other {
         pub fn is_alive(&self) -> bool {
             false
         }
+        /// Always false here.
         pub fn verify(&self, _info: &ProcessInfo) -> bool {
             false
         }
     }
 
     impl ProcessInfo {
+        /// Not supported on this platform.
         pub fn read(_pid: u32) -> Result<ProcessInfo, PeerError> {
             Err(PeerError::Unsupported)
         }
     }
 
+    /// Always empty here.
     pub fn process_chain(_pid: u32) -> Vec<ProcessInfo> {
         Vec::new()
     }
 
+    /// Always false here.
     pub fn verify_same_process(_info: &ProcessInfo) -> bool {
         false
     }
@@ -490,7 +544,7 @@ mod tests {
         let s = "1234 (bash) S 1 1234 1234 34816 1234 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100 18446744073709551615";
         let f = parse_stat(s).unwrap();
         assert_eq!(f.ppid, 1);
-        assert_eq!(f.start_time_ticks, 987654);
+        assert_eq!(f.start_time_ticks, 987_654);
     }
 
     #[test]
@@ -498,7 +552,7 @@ mod tests {
         let s = "1234 (a b) c) S 77 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 424242 1 1 0";
         let f = parse_stat(s).unwrap();
         assert_eq!(f.ppid, 77);
-        assert_eq!(f.start_time_ticks, 424242);
+        assert_eq!(f.start_time_ticks, 424_242);
     }
 
     #[test]
@@ -513,7 +567,7 @@ mod tests {
             ppid: pid.saturating_sub(1),
             uid: 1000,
             exe: Some(exe.into()),
-            cmdline: args.iter().map(|s| s.to_string()).collect(),
+            cmdline: args.iter().map(std::string::ToString::to_string).collect(),
             cwd: None,
             start_time_ticks: 1,
         }

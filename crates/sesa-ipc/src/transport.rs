@@ -25,18 +25,23 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::peer::{PeerCred, PeerError};
 
+/// Stream type of this platform.
 #[cfg(unix)]
 mod imp {
+    /// The socket of a connection.
     pub(super) type Stream = tokio::net::UnixStream;
 }
 
+/// Stream type of this platform.
 #[cfg(windows)]
 mod imp {
     use tokio::net::windows::named_pipe::{NamedPipeClient, NamedPipeServer};
 
+    /// One end of a named pipe.
     pub(super) enum Stream {
         /// The connected instance and when it was connected (a `FILETIME`).
         Server(NamedPipeServer, u64),
+        /// The client end and when it was connected (a `FILETIME`).
         Client(NamedPipeClient, u64),
     }
 }
@@ -44,6 +49,9 @@ mod imp {
 /// A number that identifies the endpoint at `path`; client and server compute it the same way
 /// and it is bound into the agent-key signature (a signature for one socket is useless for
 /// another). Unix: the inode of the socket file. Windows: a hash of the pipe name.
+///
+/// # Errors
+/// If the socket file cannot be inspected.
 #[cfg(unix)]
 pub fn endpoint_id(path: &Path) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
@@ -51,6 +59,9 @@ pub fn endpoint_id(path: &Path) -> io::Result<u64> {
 }
 
 /// See the Unix version.
+///
+/// # Errors
+/// If no pipe name can be derived from `path`.
 #[cfg(windows)]
 pub fn endpoint_id(path: &Path) -> io::Result<u64> {
     let name = pipe_name(path)?.to_lowercase();
@@ -77,10 +88,13 @@ pub type LocalWriteHalf = tokio::io::WriteHalf<LocalStream>;
 
 /// A listening local endpoint.
 pub struct LocalListener {
+    /// The listening socket.
     #[cfg(unix)]
     inner: tokio::net::UnixListener,
+    /// Pipe name; holds the pipe secret.
     #[cfg(windows)]
     name: String,
+    /// Restricts every instance to this user.
     #[cfg(windows)]
     security: sesa_platform::windows::PrivateDescriptor,
     /// The instance the next client connects to.
@@ -91,12 +105,15 @@ pub struct LocalListener {
 #[cfg(unix)]
 impl LocalListener {
     /// Binds the socket at `path` (which must not exist).
+    ///
+    /// # Errors
+    /// If the socket cannot be bound.
     pub fn bind(path: &Path) -> io::Result<Self> {
         tokio::net::UnixListener::bind(path).map(Self::from_unix)
     }
 
     /// Wraps a listener that the caller set up itself (permissions, socket activation).
-    pub fn from_unix(inner: tokio::net::UnixListener) -> Self {
+    pub const fn from_unix(inner: tokio::net::UnixListener) -> Self {
         Self { inner }
     }
 
@@ -106,6 +123,9 @@ impl LocalListener {
     }
 
     /// Waits for the next client. Cancel safe.
+    ///
+    /// # Errors
+    /// If accepting fails.
     pub async fn accept(&self) -> io::Result<LocalStream> {
         self.inner.accept().await.map(|(s, _)| LocalStream(s))
     }
@@ -113,18 +133,25 @@ impl LocalListener {
 
 #[cfg(unix)]
 impl LocalStream {
+    /// Connects to the socket at `path`.
+    ///
+    /// # Errors
+    /// If nobody listens or connecting fails.
     pub async fn connect(path: &Path) -> io::Result<Self> {
         tokio::net::UnixStream::connect(path).await.map(Self)
     }
 
-    pub fn from_unix(s: tokio::net::UnixStream) -> Self {
+    /// Wraps a connected socket.
+    pub const fn from_unix(s: tokio::net::UnixStream) -> Self {
         Self(s)
     }
 
+    /// The socket itself.
     pub fn into_unix(self) -> tokio::net::UnixStream {
         self.0
     }
 
+    /// Splits into a read and a write half.
     pub fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
         self.0.into_split()
     }
@@ -136,6 +163,9 @@ impl LocalStream {
     }
 
     /// Credentials of the other end.
+    ///
+    /// # Errors
+    /// If the credentials of the other end cannot be read.
     pub fn peer_cred(&self) -> Result<PeerCred, PeerError> {
         PeerCred::from_socket(&self.0)
     }
@@ -143,7 +173,11 @@ impl LocalStream {
 
 /// Two connected streams inside this process: how the daemon turns a channel of a stdio link
 /// (see [`crate::mux`]) into a connection of its own handler.
+///
+/// # Errors
+/// If the socket pair cannot be created.
 #[cfg(unix)]
+#[expect(clippy::unused_async, reason = "same signature as the Windows version, which waits")]
 pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
     let (a, b) = tokio::net::UnixStream::pair()?;
     Ok((LocalStream(a), LocalStream(b)))
@@ -151,6 +185,9 @@ pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
 
 /// Windows: a pipe with a random name, used once. Another process of this user could be on
 /// either end first; the process ids of both ends rule that out.
+///
+/// # Errors
+/// If the pipe cannot be set up or another process connected to it.
 #[cfg(windows)]
 pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
     let path =
@@ -176,6 +213,9 @@ pub async fn pair() -> io::Result<(LocalStream, LocalStream)> {
 }
 
 /// The pipe name for a configured socket path (see the module documentation).
+///
+/// # Errors
+/// If the path has no usable file name, the name is too long or the user data cannot be read.
 #[cfg(windows)]
 pub fn pipe_name(path: &Path) -> io::Result<String> {
     const PREFIX: &str = r"\\.\pipe\";
@@ -206,17 +246,24 @@ pub fn pipe_name(path: &Path) -> io::Result<String> {
     Ok(name)
 }
 
+/// The named-pipe side of [`LocalListener`] and [`LocalStream`].
 #[cfg(windows)]
 mod windows_impl {
-    use super::*;
+    use super::{LocalListener, LocalReadHalf, LocalStream, LocalWriteHalf, imp, pipe_name};
+    use super::{PeerCred, PeerError};
+    use std::io;
+    use std::path::Path;
     use std::time::{Duration, Instant};
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
 
+    /// Win32 code for a name that is taken by another owner.
     const ERROR_ACCESS_DENIED: i32 = 5;
+    /// Win32 code for no free instance.
     const ERROR_PIPE_BUSY: i32 = 231;
     /// How long a client waits for a free instance.
     const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
+    /// Creates a pipe instance that only this user can open.
     #[allow(unsafe_code)]
     fn instance(
         name: &str,
@@ -235,6 +282,9 @@ mod windows_impl {
 
     impl LocalListener {
         /// Creates the first pipe instance for `path`; `AddrInUse` if the name exists already.
+        ///
+        /// # Errors
+        /// If the pipe cannot be created.
         pub fn bind(path: &Path) -> io::Result<Self> {
             let name = pipe_name(path)?;
             let security = sesa_platform::windows::PrivateDescriptor::new(false)?;
@@ -250,6 +300,9 @@ mod windows_impl {
 
         /// Waits for the next client. The following instance exists before the connected one is
         /// handed out, so clients never find the name missing. Cancel safe.
+        ///
+        /// # Errors
+        /// If clients keep disconnecting or the next instance cannot be created.
         pub async fn accept(&self) -> io::Result<LocalStream> {
             let mut next = self.next.lock().await;
             let mut failures = 0;
@@ -272,6 +325,9 @@ mod windows_impl {
         /// Connects to the pipe of `path`; `NotFound` if nobody listens, `PermissionDenied` if
         /// the pipe belongs to another user or is not served by a sesa program. A literal pipe
         /// name (`\\.\pipe\...`) is checked like any other.
+        ///
+        /// # Errors
+        /// If no sesa program of this user serves the pipe or connecting fails.
         pub async fn connect(path: &Path) -> io::Result<Self> {
             Self::open(path, true).await
         }
@@ -280,10 +336,14 @@ mod windows_impl {
         /// pipe is still checked). Only for a client that sends nothing secret and needs no
         /// trust in the answer: `sesa-askpass`, which may be a copy of `sesa.exe` in a
         /// directory of its own.
+        ///
+        /// # Errors
+        /// If no pipe of this user can be opened.
         pub async fn connect_any_server(path: &Path) -> io::Result<Self> {
             Self::open(path, false).await
         }
 
+        /// Connects and checks the owner and, with `verify_server`, the server program.
         async fn open(path: &Path, verify_server: bool) -> io::Result<Self> {
             let name = pipe_name(path)?;
             let start = Instant::now();
@@ -323,17 +383,23 @@ mod windows_impl {
             Ok(Self(imp::Stream::Client(client, at)))
         }
 
+        /// Splits into a read and a write half.
+        #[must_use]
         pub fn into_split(self) -> (LocalReadHalf, LocalWriteHalf) {
             tokio::io::split(self)
         }
 
         /// The stream of the two halves of one [`LocalStream::into_split`]; `None` if they are
         /// not a pair.
+        #[must_use]
         pub fn reunite(rd: LocalReadHalf, wr: LocalWriteHalf) -> Option<Self> {
             rd.is_pair_of(&wr).then(|| rd.unsplit(wr))
         }
 
         /// Credentials of the other end.
+        ///
+        /// # Errors
+        /// If the peer cannot be determined or was created after the connection.
         pub fn peer_cred(&self) -> Result<PeerCred, PeerError> {
             let (peer, at) = match &self.0 {
                 imp::Stream::Server(s, at) => (PeerCred::from_socket(s)?, *at),
@@ -346,6 +412,7 @@ mod windows_impl {
     }
 }
 
+/// Applies `$e` to the platform stream behind a pinned [`LocalStream`].
 macro_rules! delegate {
     ($self:ident, $s:ident => $e:expr) => {{
         #[cfg(unix)]
@@ -386,6 +453,13 @@ impl AsyncWrite for LocalStream {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         delegate!(self, s => Pin::new(s).poll_shutdown(cx))
+    }
+}
+
+impl std::fmt::Debug for LocalListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // the pipe name holds the pipe secret
+        f.debug_struct("LocalListener").finish_non_exhaustive()
     }
 }
 

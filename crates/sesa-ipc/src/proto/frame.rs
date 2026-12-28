@@ -13,12 +13,16 @@ pub const MAX_FRAME_LEN: usize = 32 << 20;
 /// envelope fits into one frame (several attachments in one multi-part request share a frame).
 pub const MAX_ATTACHMENT_BYTES: u64 = 16 << 20;
 
+/// Why reading or writing a frame failed.
 #[derive(Debug, thiserror::Error)]
 pub enum FrameError {
+    /// The transport failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// The announced or serialized length exceeds [`MAX_FRAME_LEN`].
     #[error("frame of {0} bytes exceeds the {MAX_FRAME_LEN} byte limit")]
     TooLarge(usize),
+    /// The payload is not the expected JSON.
     #[error("invalid JSON: {0}")]
     Json(#[from] serde_json::Error),
     /// The peer closed the connection cleanly between frames.
@@ -27,6 +31,9 @@ pub enum FrameError {
 }
 
 /// Serializes `msg` and writes one frame. Buffers holding (possibly secret) payloads are zeroized.
+///
+/// # Errors
+/// If the message cannot be serialized or is too large, or writing fails.
 pub async fn write_frame<W, T>(w: &mut W, msg: &T) -> Result<(), FrameError>
 where
     W: AsyncWrite + Unpin,
@@ -38,6 +45,7 @@ where
     res
 }
 
+/// Writes length and body; refuses oversized bodies before sending.
 async fn write_body<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<(), FrameError> {
     if body.len() > MAX_FRAME_LEN {
         return Err(FrameError::TooLarge(body.len()));
@@ -52,6 +60,9 @@ async fn write_body<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<(),
 
 /// Reads one frame and deserializes it. Returns [`FrameError::Closed`] on a clean EOF
 /// before the first length byte.
+///
+/// # Errors
+/// If the peer closed, the frame is too large or not a `T`, or reading fails.
 pub async fn read_frame<R, T>(r: &mut R) -> Result<T, FrameError>
 where
     R: AsyncRead + Unpin,
@@ -85,10 +96,13 @@ where
 /// does not deserialize as `T` (e.g. a request variant of a newer client).
 #[derive(Debug)]
 pub enum Lenient<T> {
+    /// The body parsed.
     Ok(T),
     /// `id` is the envelope's `id` when it could be read; `kind` the `body.type` tag if any.
     Malformed {
+        /// Envelope `id`, if readable.
         id: Option<u64>,
+        /// `body.type` tag, if any.
         kind: Option<String>,
     },
 }
@@ -96,6 +110,9 @@ pub enum Lenient<T> {
 /// Like [`read_frame`], but a body that does not deserialize as `T` does not fail the read: the
 /// caller can answer it with an error and keep the connection (a request of a newer client must
 /// not drop the connection). Transport errors and bytes that are no JSON object stay errors.
+///
+/// # Errors
+/// If the peer closed, the frame is too large or no JSON object, or reading fails.
 pub async fn read_frame_lenient<R, T>(r: &mut R) -> Result<Lenient<T>, FrameError>
 where
     R: AsyncRead + Unpin,
@@ -124,6 +141,9 @@ where
 
 /// Reads one frame without interpreting it (the bytes are returned as sent; the caller zeroizes
 /// them). Used by the relay, which forwards the agent's first frame unchanged.
+///
+/// # Errors
+/// If the peer closed, the frame is longer than `max_len`, or reading fails.
 pub async fn read_frame_raw<R>(r: &mut R, max_len: usize) -> Result<Vec<u8>, FrameError>
 where
     R: AsyncRead + Unpin,
@@ -147,6 +167,9 @@ where
 }
 
 /// Writes already serialized frame bytes (counterpart of [`read_frame_raw`]).
+///
+/// # Errors
+/// If the body is too large or writing fails.
 pub async fn write_frame_raw<W>(w: &mut W, body: &[u8]) -> Result<(), FrameError>
 where
     W: AsyncWrite + Unpin,

@@ -15,9 +15,12 @@ pub const MAX_RELAY_CHAIN: usize = 16;
 /// One process of the reported caller chain.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayProc {
+    /// Process id on the relay host.
     pub pid: u32,
+    /// Executable path.
     #[serde(default)]
     pub exe: Option<String>,
+    /// Command line arguments.
     #[serde(default)]
     pub cmdline: Vec<String>,
 }
@@ -25,12 +28,17 @@ pub struct RelayProc {
 /// The local peer of the relay as the relay saw it (unverified by the daemon).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayPeer {
+    /// Process id.
     pub pid: u32,
+    /// User id.
     pub uid: u32,
+    /// Executable path.
     #[serde(default)]
     pub exe: Option<String>,
+    /// Command line arguments.
     #[serde(default)]
     pub cmdline: Vec<String>,
+    /// Working directory.
     #[serde(default)]
     pub cwd: Option<String>,
     /// Process chain, innermost first (the first entry is the peer itself).
@@ -44,12 +52,16 @@ pub struct RelayPeer {
 /// First part of the handshake of a forwarded connection; signed by the relay key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayHello {
+    /// Host name of the relay.
     pub relay_host: String,
+    /// User the relay runs as.
     pub relay_user: String,
+    /// Machine id of the relay host.
     pub relay_machine_id: String,
     /// Inode of the relay's local listening socket: agents sign their Ed25519 challenge over
     /// this inode (the socket they connected to), not over the daemon's socket.
     pub relay_socket_inode: u64,
+    /// The connecting process.
     pub peer: RelayPeer,
     /// How the relay mapped the connection to this desktop (ADR 0018); reported, unverified.
     /// Absent from older relays. Not serialized when empty so that the signed bytes of an old
@@ -60,11 +72,15 @@ pub struct RelayHello {
 
 impl RelayHello {
     /// Canonical bytes covered by the signature (struct field order is fixed).
+    #[must_use]
     pub fn canonical(&self) -> Vec<u8> {
         serde_json::to_vec(self).unwrap_or_default()
     }
 
     /// Basic sanity limits so a (compromised) relay cannot flood audit/approval texts.
+    ///
+    /// # Errors
+    /// With the reason if a reported value is empty, too long or has control characters.
     pub fn validate(&self) -> Result<(), String> {
         let bad_text = |s: &str| s.is_empty() || s.len() > 255 || s.chars().any(char::is_control);
         if bad_text(&self.relay_host) || bad_text(&self.relay_user) {
@@ -122,6 +138,7 @@ impl RelayHello {
 ///
 /// Unlike [`super::auth_message`] it does not contain the daemon's socket inode: the relay
 /// reaches the daemon through a forwarded socket whose inode differs from the daemon's.
+#[must_use]
 pub fn relay_message(challenge: &[u8], hello: &RelayHello) -> Vec<u8> {
     let body = hello.canonical();
     let mut m = Vec::with_capacity(RELAY_DOMAIN.len() + challenge.len() + 4 + body.len());
@@ -134,6 +151,7 @@ pub fn relay_message(challenge: &[u8], hello: &RelayHello) -> Vec<u8> {
 
 /// `SHA256:<base64>` fingerprint of a base64 Ed25519 public key (what the approver compares
 /// with the output of `sesa relay status` on the remote host).
+#[must_use]
 pub fn key_fingerprint(public_key_b64: &str) -> String {
     let raw = B64.decode(public_key_b64).unwrap_or_default();
     let d = Sha256::digest(&raw);

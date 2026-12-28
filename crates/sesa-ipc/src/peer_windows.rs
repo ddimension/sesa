@@ -28,8 +28,10 @@ use windows_sys::Win32::System::Threading::{
 
 use super::{MAX_CHAIN_DEPTH, PeerCred, PeerError, ProcessInfo};
 
+/// Exit code that Windows reports for a running process.
 const STILL_ACTIVE: u32 = 259;
 
+/// Opens a process with the rights `access`.
 fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
     // SAFETY: plain call; a null handle is an error.
     let h = unsafe { OpenProcess(access, 0, pid) };
@@ -43,22 +45,31 @@ fn open(pid: u32, access: u32) -> io::Result<OwnedHandle> {
 
 impl PeerCred {
     /// Credentials of the client of a connected named-pipe **server** instance.
-    pub fn from_socket<S: AsRawHandle>(pipe: &S) -> Result<PeerCred, PeerError> {
+    ///
+    /// # Errors
+    /// If the client process of the pipe cannot be determined or opened.
+    pub fn from_socket<S: AsRawHandle>(pipe: &S) -> Result<Self, PeerError> {
         let mut pid = 0u32;
         // SAFETY: valid pipe handle and out pointer.
-        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+        if unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &raw mut pid) } == 0 {
             return Err(io::Error::last_os_error().into());
         }
         Self::from_pid(pid)
     }
 
     /// Credentials of the server process of a connected named-pipe **client**.
-    pub fn from_server_pipe<S: AsRawHandle>(pipe: &S) -> Result<PeerCred, PeerError> {
+    ///
+    /// # Errors
+    /// If the server process of the pipe cannot be determined or opened.
+    pub fn from_server_pipe<S: AsRawHandle>(pipe: &S) -> Result<Self, PeerError> {
         Self::from_pid(server_pid(pipe)?)
     }
 
     /// Refuses a process that was created after `at` (a `FILETIME`, when the connection was
     /// accepted): the pid of a client that has exited was reused.
+    ///
+    /// # Errors
+    /// If the creation time cannot be read or lies after `at`.
     pub fn check_created_before(&self, at: u64) -> Result<(), PeerError> {
         let Some(h) = &self.process else {
             return Ok(());
@@ -75,32 +86,38 @@ impl PeerCred {
 
     /// Credentials of a child process of this one: the daemon's ssh, on whose behalf it takes
     /// the channels of a stdio link (ADR 0040 point 9).
-    pub fn of_child(pid: u32) -> Result<PeerCred, PeerError> {
+    ///
+    /// # Errors
+    /// If the process or its user cannot be read.
+    pub fn of_child(pid: u32) -> Result<Self, PeerError> {
         Self::from_pid(pid)
     }
 
     /// Opens the process and reads its token user; the handle keeps the pid from being reused.
-    fn from_pid(pid: u32) -> Result<PeerCred, PeerError> {
+    fn from_pid(pid: u32) -> Result<Self, PeerError> {
         let process = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
         // SAFETY: a valid process handle.
         let user = UserId::from_raw(unsafe { process_user_sid(process.as_raw_handle()) }?);
-        Ok(PeerCred { pid, uid: user.numeric(), gid: 0, user, process: Some(process) })
+        Ok(Self { pid, uid: user.numeric(), gid: 0, user, process: Some(process) })
     }
 
     /// The peer runs as the same user (SID) as this process.
+    #[must_use]
     pub fn is_current_user(&self) -> bool {
         current_user_sid().is_ok_and(|me| me == self.user.as_str())
     }
 
     /// Process is still alive (without a handle: `true`).
+    #[must_use]
     pub fn is_alive(&self) -> bool {
         let Some(h) = &self.process else { return true };
         let mut code = 0u32;
         // SAFETY: valid handle and out pointer.
-        unsafe { GetExitCodeProcess(h.as_raw_handle(), &mut code) != 0 && code == STILL_ACTIVE }
+        unsafe { GetExitCodeProcess(h.as_raw_handle(), &raw mut code) != 0 && code == STILL_ACTIVE }
     }
 
     /// Checks that `info` is still the same process (creation time) and alive (handle).
+    #[must_use]
     pub fn verify(&self, info: &ProcessInfo) -> bool {
         info.pid == self.pid && self.is_alive() && verify_same_process(info)
     }
@@ -110,7 +127,7 @@ impl PeerCred {
 pub fn server_pid<S: AsRawHandle>(pipe: &S) -> io::Result<u32> {
     let mut pid = 0u32;
     // SAFETY: valid pipe handle and out pointer.
-    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0 {
+    if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut pid) } == 0 {
         return Err(io::Error::last_os_error());
     }
     Ok(pid)
@@ -120,11 +137,12 @@ pub fn server_pid<S: AsRawHandle>(pipe: &S) -> io::Result<u32> {
 pub fn now_filetime() -> u64 {
     let mut t = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     // SAFETY: valid out pointer.
-    unsafe { GetSystemTimeAsFileTime(&mut t) };
+    unsafe { GetSystemTimeAsFileTime(&raw mut t) };
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
 }
 
 /// `pid -> parent pid` of all processes.
+#[expect(clippy::cast_possible_truncation, reason = "the size of a small struct")]
 fn parents() -> io::Result<HashMap<u32, u32>> {
     // SAFETY: plain call.
     let h = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -138,11 +156,11 @@ fn parents() -> io::Result<HashMap<u32, u32>> {
     let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
     e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     // SAFETY: valid snapshot and a sized entry.
-    let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut e) };
+    let mut ok = unsafe { Process32FirstW(snapshot.as_raw_handle(), &raw mut e) };
     while ok != 0 {
         map.insert(e.th32ProcessID, e.th32ParentProcessID);
         // SAFETY: as above.
-        ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &mut e) };
+        ok = unsafe { Process32NextW(snapshot.as_raw_handle(), &raw mut e) };
     }
     Ok(map)
 }
@@ -152,17 +170,25 @@ fn creation_time(h: HANDLE) -> io::Result<u64> {
     let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
     let (mut created, mut exited, mut kernel, mut user) = (zero, zero, zero, zero);
     // SAFETY: valid handle and out pointers.
-    if unsafe { GetProcessTimes(h, &mut created, &mut exited, &mut kernel, &mut user) } == 0 {
+    if unsafe {
+        GetProcessTimes(h, &raw mut created, &raw mut exited, &raw mut kernel, &raw mut user)
+    } == 0
+    {
         return Err(io::Error::last_os_error());
     }
     Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
+/// Path of the program of the process behind `h`.
 fn image_path(h: HANDLE) -> Option<PathBuf> {
     let mut buf = vec![0u16; 32768];
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the length of a fixed buffer of 32768 units"
+    )]
     let mut len = buf.len() as u32;
     // SAFETY: the buffer has `len` elements.
-    if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+    if unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &raw mut len) } == 0 {
         return None;
     }
     Some(PathBuf::from(OsString::from_wide(&buf[..len as usize])))
@@ -178,7 +204,7 @@ fn split_command_line(line: &[u16]) -> Vec<String> {
     let z: Vec<u16> = line.iter().copied().chain([0]).collect();
     let mut n = 0i32;
     // SAFETY: NUL-terminated input; the result is LocalFree'd below.
-    let argv = unsafe { CommandLineToArgvW(z.as_ptr(), &mut n) };
+    let argv = unsafe { CommandLineToArgvW(z.as_ptr(), &raw mut n) };
     if argv.is_null() {
         return Vec::new();
     }
@@ -187,6 +213,10 @@ fn split_command_line(line: &[u16]) -> Vec<String> {
             // SAFETY: `argv` has `n` NUL-terminated strings.
             unsafe {
                 let p = *argv.add(i);
+                #[expect(
+                    clippy::maybe_infinite_iter,
+                    reason = "ends at the terminating NUL of the string"
+                )]
                 let len = (0..).take_while(|j| *p.add(*j) != 0).count();
                 String::from_utf16_lossy(std::slice::from_raw_parts(p, len))
             }
@@ -200,6 +230,7 @@ fn split_command_line(line: &[u16]) -> Vec<String> {
 /// Memory of another process (64-bit layout of its parameter block). Best effort.
 #[cfg(target_pointer_width = "64")]
 struct Parameters {
+    /// Handle with read access to the memory.
     process: OwnedHandle,
     /// Address of `RTL_USER_PROCESS_PARAMETERS` in that process.
     at: usize,
@@ -207,7 +238,9 @@ struct Parameters {
 
 #[cfg(target_pointer_width = "64")]
 impl Parameters {
-    fn open(pid: u32) -> Option<Parameters> {
+    /// Locates the parameter block of `pid`.
+    #[expect(clippy::cast_possible_truncation, reason = "the size of a small struct")]
+    fn open(pid: u32) -> Option<Self> {
         use windows_sys::Wdk::System::Threading::{
             NtQueryInformationProcess, ProcessBasicInformation,
         };
@@ -231,13 +264,14 @@ impl Parameters {
         if status != 0 || basic.PebBaseAddress.is_null() {
             return None;
         }
-        let mut params = Parameters { process: h, at: 0 };
+        let mut params = Self { process: h, at: 0 };
         let mut ptr = [0u8; 8];
         params.read_at(basic.PebBaseAddress as usize + PEB_PARAMETERS, &mut ptr)?;
         params.at = usize::from_ne_bytes(ptr);
         Some(params)
     }
 
+    /// Fills `buf` from `addr` of that process; `None` on a short read.
     fn read_at(&self, addr: usize, buf: &mut [u8]) -> Option<()> {
         use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
         let mut n = 0usize;
@@ -248,7 +282,7 @@ impl Parameters {
                 addr as *const _,
                 buf.as_mut_ptr().cast(),
                 buf.len(),
-                &mut n,
+                &raw mut n,
             )
         };
         (ok != 0 && n == buf.len()).then_some(())
@@ -271,6 +305,7 @@ impl Parameters {
 /// The handle values of the standard input and output of `pid`, as that process sees them
 /// (from its parameter block; 64-bit processes). `None` if it cannot be read.
 #[cfg(target_pointer_width = "64")]
+#[must_use]
 pub fn standard_handles(pid: u32) -> Option<[usize; 2]> {
     const STANDARD_INPUT: usize = 0x20;
     const STANDARD_OUTPUT: usize = 0x28;
@@ -296,7 +331,7 @@ fn peb_strings(pid: u32) -> Option<(Vec<String>, Option<PathBuf>)> {
     const COMMAND_LINE: usize = 0x70;
 
     let params = Parameters::open(pid)?;
-    let cmdline = params.string(COMMAND_LINE).map(|c| split_command_line(&c)).unwrap_or_default();
+    let cmdline = params.string(COMMAND_LINE).map_or_default(|c| split_command_line(&c));
     let cwd = params.string(CURRENT_DIRECTORY).filter(|c| !c.is_empty()).map(|c| {
         let mut s = OsString::from_wide(&c).to_string_lossy().into_owned();
         // `C:\x\` -> `C:\x`, but `C:\` stays.
@@ -313,6 +348,8 @@ fn peb_strings(_pid: u32) -> Option<(Vec<String>, Option<PathBuf>)> {
     None
 }
 
+/// Reads one process with the parent id the caller knows.
+#[expect(clippy::similar_names, reason = "`pid`, `ppid` and `sid` are the usual names")]
 fn read_with(pid: u32, ppid: u32) -> Result<ProcessInfo, PeerError> {
     let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let start_time_ticks = creation_time(h.as_raw_handle())?;
@@ -335,7 +372,11 @@ fn read_with(pid: u32, ppid: u32) -> Result<ProcessInfo, PeerError> {
 impl ProcessInfo {
     /// Reads one process. `start_time_ticks` is the creation time (FILETIME); command line and
     /// working directory only for processes of the same user.
-    pub fn read(pid: u32) -> Result<ProcessInfo, PeerError> {
+    ///
+    /// # Errors
+    /// If the process cannot be listed or opened.
+    #[expect(clippy::similar_names, reason = "`pid`, `ppid` and `sid` are the usual names")]
+    pub fn read(pid: u32) -> Result<Self, PeerError> {
         let ppid = parents()?.get(&pid).copied().unwrap_or(0);
         read_with(pid, ppid)
     }
@@ -343,6 +384,7 @@ impl ProcessInfo {
 
 /// Chain `pid`, parents, ... up to [`MAX_CHAIN_DEPTH`] levels. It ends at a parent that has
 /// exited, cannot be opened, or was created after its child (its pid was reused).
+#[must_use]
 pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
     let Ok(parents) = parents() else {
         return Vec::new();
@@ -350,6 +392,7 @@ pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
     walk(pid, |p| read_with(p, parents.get(&p).copied().unwrap_or(0)).ok())
 }
 
+/// [`process_chain`] with an injectable reader.
 fn walk(pid: u32, read: impl Fn(u32) -> Option<ProcessInfo>) -> Vec<ProcessInfo> {
     let mut chain: Vec<ProcessInfo> = Vec::new();
     let mut cur = pid;
@@ -365,6 +408,7 @@ fn walk(pid: u32, read: impl Fn(u32) -> Option<ProcessInfo>) -> Vec<ProcessInfo>
 }
 
 /// Re-reads the creation time (pid-reuse protection).
+#[must_use]
 pub fn verify_same_process(info: &ProcessInfo) -> bool {
     open(info.pid, PROCESS_QUERY_LIMITED_INFORMATION)
         .and_then(|h| creation_time(h.as_raw_handle()))
@@ -372,9 +416,11 @@ pub fn verify_same_process(info: &ProcessInfo) -> bool {
 }
 
 #[cfg(test)]
+#[expect(clippy::assert_is_empty, reason = "emptiness is what these tests state")]
 mod tests {
     use super::*;
 
+    #[expect(clippy::similar_names, reason = "`pid`, `ppid` and `sid` are the usual names")]
     fn p(pid: u32, ppid: u32, start: u64) -> ProcessInfo {
         ProcessInfo {
             pid,
