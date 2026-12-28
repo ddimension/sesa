@@ -914,11 +914,14 @@ impl Inner {
                 });
                 out(O::Unlocked)
             }
-            Err(sesa_backend::BackendError::Auth(m)) => {
+            Err(
+                e @ (sesa_backend::BackendError::Auth(_)
+                | sesa_backend::BackendError::SessionExpired(_)),
+            ) => {
                 drop(d);
                 self.quick_wipe(&account, "session no longer valid").await;
                 out(O::Wiped {
-                    reason: format!("{m}; unlock with the full login"),
+                    reason: format!("{e}; unlock with the full login"),
                 })
             }
             Err(e) => err(ErrorCode::Internal, e.to_string()),

@@ -6,6 +6,7 @@
   import type { AccountConfig, AccountStatus, AuthMethod, InstanceConfig, ProbeView, ServersView } from '../lib/types';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import LoginDialog from './LoginDialog.svelte';
+  import { SESSION_EXPIRED_LABEL } from '../lib/hints';
 
   let { api }: { api: Api } = $props();
 
@@ -33,6 +34,7 @@
   });
 
   const statusOf = (id: string) => statuses.find((s) => s.account === id)?.status;
+  const expired = (id: string) => !!statuses.find((s) => s.account === id)?.session_expired;
   const label = (s?: string) => (s === 'unlocked' ? 'unlocked' : s === 'locked' ? 'locked' : s === 'logged_out' ? 'logged out' : 'unknown');
   const cls = (s?: string) => (s === 'unlocked' ? 'ok' : s === 'locked' ? 'warn' : 'bad');
 
@@ -142,12 +144,12 @@
         <tr>
           <td class="cut" title={a.id}>{a.id}</td><td class="cut" title={a.instance}>{a.instance}</td><td class="cut" title={a.email}>{a.email}</td><td class="cut">{a.auth ?? (instSso(a.instance) ? 'sso' : 'password')}</td>
           <td>{a.default ? 'yes' : ''}</td>
-          <td><span class="pill {cls(st)}">{label(st)}</span></td>
+          <td><span class="pill {expired(a.id) ? 'bad' : cls(st)}">{expired(a.id) ? SESSION_EXPIRED_LABEL : label(st)}</span></td>
           <td class="act">
-            {#if st === 'unlocked'}
+            {#if st === 'unlocked' && !expired(a.id)}
               <button class="small" onclick={() => run(() => api.lock(a.id))}>Lock</button>
             {:else}
-              <button class="small primary" onclick={() => (loginFor = a.id)}>{st === 'locked' ? 'Unlock' : 'Log in'}</button>
+              <button class="small primary" onclick={() => (loginFor = a.id)}>{expired(a.id) ? 'Sign in' : st === 'locked' ? 'Unlock' : 'Log in'}</button>
             {/if}
             <button class="small" onclick={() => editAccount(a)}>Edit</button>
             <button class="small danger" onclick={() => (delAccount = a.id)}>Remove</button>

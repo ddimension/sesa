@@ -50,6 +50,7 @@ const ACCOUNT_KEYS: &[&str] = &[
     "default",
     "unlock",
     "quick_unlock",
+    "remember_two_factor",
 ];
 
 // --- export -------------------------------------------------------------------------------------

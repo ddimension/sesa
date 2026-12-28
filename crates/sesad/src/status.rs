@@ -59,6 +59,7 @@ impl Inner {
                 poll_interval_secs: info.poll_interval_secs,
                 recovered_error: info.recovered_error,
                 recovered_at: info.recovered_at,
+                session_expired: info.session_expired,
             });
         }
 

@@ -12,8 +12,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
 use common::{BASE_CONFIG, Client, H};
 use ed25519_dalek::SigningKey;
-use sesa_backend::NotificationsState;
 use sesa_backend::mock::MockItem;
+use sesa_backend::{NotificationsState, VaultBackend as _};
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId};
 use sesa_core::model::{RelayInfo, RelayTrust};
@@ -357,4 +357,44 @@ async fn legacy_trust_is_labelled() {
     h.daemon.store().put_agent(&rec).unwrap();
     let s = report(&mut ap, None).await;
     assert_eq!(s.relays[0].trust, "legacy");
+}
+
+/// An expired session is not "locked": agents and `sesa status` must ask for a sign-in.
+#[tokio::test]
+async fn expired_session_asks_for_a_sign_in() {
+    let h = harness().await;
+    let alice = AccountId::from("alice");
+    let b = h.factory.backend(&alice).unwrap();
+    b.expire_session();
+    b.lock().await.unwrap();
+    let mut ap = h.approver().await;
+    let r = ap
+        .call(Request::PlacementOptions {
+            account: Some(alice.clone()),
+        })
+        .await;
+    let Response::Error { code, message } = r else {
+        panic!("expected an error, got {r:?}");
+    };
+    assert_eq!(code, ErrorCode::Locked);
+    assert!(
+        message.contains(sesa_backend::SESSION_EXPIRED_MARK)
+            && message.contains("sesa login alice"),
+        "{message}"
+    );
+    let Response::Status { accounts } = ap.call(Request::Status).await else {
+        panic!("status");
+    };
+    assert!(
+        accounts
+            .iter()
+            .any(|a| a.account == alice && a.session_expired)
+    );
+    let report = report(&mut ap, None).await;
+    assert!(
+        report
+            .accounts
+            .iter()
+            .any(|a| a.account == alice && a.session_expired)
+    );
 }

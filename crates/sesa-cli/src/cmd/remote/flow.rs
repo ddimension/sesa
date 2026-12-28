@@ -270,7 +270,27 @@ async fn relay_state(ctx: &Ctx) -> Daemon {
         // A refused or cancelled check shows up as `presence_required` below.
         let _ = crate::cmd::presence::ensure(ctx, &c).await;
     }
+    // the GUI runs `remote list` every few seconds without a terminal: do not send a request
+    // that is bound to be refused (and audited)
+    if let Ok(p) = c.approver_presence().await
+        && let Some(d) = refused_without_asking(&p)
+    {
+        return d;
+    }
     classify(c.status_report(None).await.map(|r| r.relays))
+}
+
+/// The state the daemon would refuse a status request with, known from the presence answer.
+fn refused_without_asking(p: &sesa_client::proto::ApproverPresenceInfo) -> Option<Daemon> {
+    if p.class != sesa_client::proto::ApproverClassInfo::Cli {
+        None
+    } else if !p.cli_enabled {
+        Some(Daemon::CliDisabled)
+    } else if !p.presence_off && p.session.is_none() {
+        Some(Daemon::PresenceRequired)
+    } else {
+        None
+    }
 }
 
 // ---------------------------------------------------------------- remote scripts
@@ -1708,6 +1728,29 @@ fn write_remote_config_raw(t: &dyn Transport, file: &str, content: &str) -> Res<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_status_request_without_a_presence_session() {
+        use sesa_client::proto::{ApproverClassInfo, ApproverPresenceInfo};
+        let mut p = ApproverPresenceInfo {
+            class: ApproverClassInfo::Cli,
+            cli_enabled: true,
+            presence_off: false,
+            methods: Vec::new(),
+            session: None,
+        };
+        assert!(matches!(
+            refused_without_asking(&p),
+            Some(Daemon::PresenceRequired)
+        ));
+        p.presence_off = true;
+        assert!(refused_without_asking(&p).is_none());
+        p.cli_enabled = false;
+        assert!(matches!(
+            refused_without_asking(&p),
+            Some(Daemon::CliDisabled)
+        ));
+    }
 
     #[test]
     fn daemon_states() {

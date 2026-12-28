@@ -783,6 +783,8 @@ export interface AccountStatus {
   status: 'logged_out' | 'locked' | 'unlocked';
   quick_unlock?: QuickUnlockInfo | null;
   unlock_methods?: UnlockMethod[];
+  /** The server refused the refresh token: sign in again. */
+  session_expired?: boolean;
 }
 
 // --- P2.2 pages -------------------------------------------------------------------------
@@ -1220,6 +1222,7 @@ export interface StatusAccount {
   recovered_at?: string | null;
   /** Signed grant store of the account (ADR 0039); absent on older daemons. */
   grant_store?: GrantStoreReport;
+  session_expired?: boolean;
 }
 
 /** Mirrors `sesa_ipc::proto::GrantStoreReport`. */

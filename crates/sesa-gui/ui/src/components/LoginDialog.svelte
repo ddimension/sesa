@@ -61,7 +61,7 @@
     }
     try {
       const st = (await api.status()).find((a) => a.account === account);
-      q = st?.status === 'locked' ? st.quick_unlock : null;
+      q = st?.status === 'locked' && !st.session_expired ? st.quick_unlock : null;
       offerPin = !!st?.quick_unlock && st.quick_unlock.method === 'pin' && !st.quick_unlock.available;
     } catch {
       q = null;

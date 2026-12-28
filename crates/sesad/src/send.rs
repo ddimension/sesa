@@ -416,7 +416,8 @@ impl Inner {
         if backend.status().await != BackendStatus::Unlocked {
             return err(
                 ErrorCode::Locked,
-                format!("account `{}` is locked", ctx.account),
+                self.locked_text(&ctx.account, format!("account `{}` is locked", ctx.account))
+                    .await,
             );
         }
         if !backend.capabilities().sends {

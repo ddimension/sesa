@@ -122,6 +122,19 @@ pub enum TokenResult {
     Failed(TokenFailure),
 }
 
+/// Form fields that answer a two-factor prompt with a TOTP code; `remember` asks the server for
+/// a token that replaces the code at later sign-ins.
+pub fn totp_fields(code: &str, remember: bool) -> Vec<(&'static str, String)> {
+    let mut v = vec![
+        ("two_factor_provider", PROVIDER_TOTP.to_owned()),
+        ("two_factor_token", code.trim().to_owned()),
+    ];
+    if remember {
+        v.push(("two_factor_remember", "1".to_owned()));
+    }
+    v
+}
+
 /// Fields identifying this device in token requests.
 pub fn device_fields(device_id: Uuid) -> Vec<(&'static str, String)> {
     vec![
@@ -153,6 +166,18 @@ pub async fn token_request(http: &Http, form: Vec<(&'static str, String)>) -> Re
     Ok(TokenResult::Failed(classify_token_failure(status, &body)))
 }
 
+/// Only an explicit refusal ends the session: a restarting server or proxy (404, 502, 503) must
+/// not cost the user the refresh token and with it a new sign-in with two-factor code.
+pub fn refresh_failure(f: TokenFailure) -> BackendError {
+    match f {
+        TokenFailure::RateLimited => BackendError::RateLimited { retry_after: None },
+        TokenFailure::Other(s, _) if !matches!(s, 400 | 401) => {
+            BackendError::Network(format!("token refresh failed: http {s}"))
+        }
+        _ => BackendError::Auth("session expired".into()),
+    }
+}
+
 /// Refresh-token grant. `Err(Auth)` if the refresh token is rejected.
 pub async fn refresh(http: &Http, refresh_token: &SecretString) -> Result<TokenResponse> {
     let form = vec![
@@ -162,10 +187,7 @@ pub async fn refresh(http: &Http, refresh_token: &SecretString) -> Result<TokenR
     ];
     match token_request(http, form).await? {
         TokenResult::Ok(t) => Ok(t),
-        TokenResult::Failed(TokenFailure::RateLimited) => {
-            Err(BackendError::RateLimited { retry_after: None })
-        }
-        TokenResult::Failed(_) => Err(BackendError::Auth("session expired".into())),
+        TokenResult::Failed(f) => Err(refresh_failure(f)),
     }
 }
 
@@ -225,6 +247,32 @@ pub fn server_password_hash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refusal_expires_the_session() {
+        let refused = |s| refresh_failure(TokenFailure::Other(s, String::new()));
+        for s in [400, 401] {
+            assert!(matches!(refused(s), BackendError::Auth(_)), "{s}");
+        }
+        for s in [404, 408, 500, 502, 503, 504] {
+            assert!(matches!(refused(s), BackendError::Network(_)), "{s}");
+        }
+        assert!(matches!(
+            refresh_failure(TokenFailure::RateLimited),
+            BackendError::RateLimited { .. }
+        ));
+    }
+
+    #[test]
+    fn totp_answer_asks_to_be_remembered_only_when_allowed() {
+        let has = |r| {
+            totp_fields(" 123456 ", r)
+                .iter()
+                .any(|f| f.0 == "two_factor_remember")
+        };
+        assert!(has(true) && !has(false));
+        assert_eq!(totp_fields(" 123456 ", true)[1].1, "123456");
+    }
 
     #[test]
     fn classify() {

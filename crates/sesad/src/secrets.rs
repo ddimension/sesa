@@ -295,7 +295,8 @@ impl Inner {
         if entry.backend.status().await != BackendStatus::Unlocked {
             return Err(err(
                 ErrorCode::Locked,
-                format!("inbox account `{account}` is locked"),
+                self.locked_text(&account, format!("inbox account `{account}` is locked"))
+                    .await,
             ));
         }
         Ok((account, entry.backend))
@@ -1012,7 +1013,10 @@ impl Inner {
             }
             if e.backend.status().await != BackendStatus::Unlocked {
                 if account.is_some() {
-                    return err(ErrorCode::Locked, "account is locked");
+                    return err(
+                        ErrorCode::Locked,
+                        self.locked_text(&id, "account is locked").await,
+                    );
                 }
                 continue;
             }
@@ -1165,7 +1169,11 @@ impl Inner {
         };
         let backend = src.backend.clone();
         if backend.status().await != BackendStatus::Unlocked {
-            return err(ErrorCode::Locked, "inbox account is locked");
+            return err(
+                ErrorCode::Locked,
+                self.locked_text(&e.account, "inbox account is locked")
+                    .await,
+            );
         }
         let res = match meta.kind {
             InboxKind::New => self.place_new(&e, &meta, &placement, &backend).await,
@@ -1345,7 +1353,11 @@ impl Inner {
             if t.backend.status().await != BackendStatus::Unlocked {
                 return Err(err(
                     ErrorCode::Locked,
-                    format!("account `{target_account}` is locked"),
+                    self.locked_text(
+                        &target_account,
+                        format!("account `{target_account}` is locked"),
+                    )
+                    .await,
                 ));
             }
             t.backend
@@ -1560,7 +1572,11 @@ impl Inner {
         if tb.status().await != BackendStatus::Unlocked {
             return Err(err(
                 ErrorCode::Locked,
-                format!("account `{}` is locked", t_ref.account),
+                self.locked_text(
+                    &t_ref.account,
+                    format!("account `{}` is locked", t_ref.account),
+                )
+                .await,
             ));
         }
         let (target_ref, summary) =
@@ -1733,7 +1749,11 @@ impl Inner {
             return err(ErrorCode::NotFound, "inbox account is not configured");
         };
         if acc.backend.status().await != BackendStatus::Unlocked {
-            return err(ErrorCode::Locked, "inbox account is locked");
+            return err(
+                ErrorCode::Locked,
+                self.locked_text(&e.account, "inbox account is locked")
+                    .await,
+            );
         }
         for g in self.store.all_grants().unwrap_or_default() {
             if g.secret_id == Some(secret_id) {

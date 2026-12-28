@@ -86,8 +86,13 @@ pub(super) async fn status(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+pub const SESSION_EXPIRED_LABEL: &str = "session expired \u{2014} sign in again";
+
 /// `locked (quick unlock available: pin)` etc.
 pub fn state_label(a: &sesa_client::proto::AccountStatus) -> String {
+    if a.session_expired {
+        return SESSION_EXPIRED_LABEL.to_owned();
+    }
     let base = format!("{:?}", a.status).to_lowercase();
     match (&a.quick_unlock, a.status) {
         (Some(q), BackendStatus::Locked) if q.available => {
@@ -354,18 +359,23 @@ pub async fn unlock(ctx: &Ctx, a: UnlockArgs) -> Res<u8> {
     let c = ctx.approver().await?;
     let accounts = c.status().await?;
     let account = pick_account(&accounts, a.account.as_deref(), |s| {
-        s.status != BackendStatus::Unlocked
+        s.status != BackendStatus::Unlocked || s.session_expired
     })?;
     let Some(st) = accounts.iter().find(|s| s.account.as_str() == account) else {
         return Err(CliError::err(format!(
             "account `{account}` is not configured"
         )));
     };
-    if st.status == BackendStatus::Unlocked {
+    if st.status == BackendStatus::Unlocked && !st.session_expired {
         println!("account `{account}` is already unlocked");
         return Ok(EXIT_OK);
     }
-    if let Some(q) = st.quick_unlock.as_ref().filter(|q| q.available) {
+    // quick unlock needs the session, so an expired one goes straight to the full sign-in
+    if let Some(q) = st
+        .quick_unlock
+        .as_ref()
+        .filter(|q| q.available && !st.session_expired)
+    {
         let interactive = std::io::stdin().is_terminal() && !ctx.json;
         let mut attempts = 0;
         loop {

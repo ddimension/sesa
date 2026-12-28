@@ -22,6 +22,7 @@ default = true
 # unlock = ["password", "device"]  # allowed unlock methods in the order offered (default ["password"]);
 #                                  # "device" = login with device: approve on another logged-in device
 # quick_unlock = true              # override [quick_unlock] enabled for this account
+# remember_two_factor = false      # ask for the TOTP code at every sign-in (default true)
 
 # Instance without SSO: `auth` defaults to "password" (2FA via TOTP prompt if enabled).
 [[account]]

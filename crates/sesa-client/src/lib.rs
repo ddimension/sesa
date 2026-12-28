@@ -18,6 +18,7 @@ pub mod error;
 pub mod exec;
 pub mod fsutil;
 pub mod hub_attach;
+pub mod local_agent;
 pub mod logon_task;
 pub mod masker;
 pub mod paths;
@@ -52,6 +53,7 @@ pub use sesa_ipc::forward;
 pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};
 
 // Re-exports so dependents need only this crate for the wire types.
+pub use sesa_backend::SESSION_EXPIRED_MARK;
 pub use sesa_backend::{
     BackendStatus, CollectionInfo, FolderInfo, ItemKind, ItemSummary, NotificationsState, OrgInfo,
     SyncMode,

@@ -605,7 +605,7 @@ impl Inner {
         let limit = a.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let snaps = self.snapshots(None).await;
         if snaps.is_empty() {
-            return err(ErrorCode::Locked, "no account is unlocked");
+            return err(ErrorCode::Locked, self.none_unlocked_text().await);
         }
         let query = a
             .query

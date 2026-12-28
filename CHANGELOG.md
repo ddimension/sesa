@@ -5,11 +5,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- `[[account]] remember_two_factor` (default `true`): set to `false` to be asked for the TOTP code at every sign-in. The remember token is now removed when the account is removed from the configuration.
 - `ssh_exec` / `sesa ssh`: secrets and `files` work against Windows hosts with `cmd` or PowerShell as the login shell (no Git Bash needed), through a fixed `powershell -EncodedCommand` bootstrap that receives its script, with the command, over stdin (no extra length limit, and the command is not in the remote process command line; `cmd.exe` still limits a `cmd` command to about 8000 characters). New `shell` parameter / `--shell`; by default the shell the facts probe detected (shown by `list_hosts` and `sesa hosts show`). The approved string carries `--shell cmd|powershell` for such runs, so grant patterns made for these hosts without the marker no longer match. A failed POSIX run that looks like Windows says which parameter to pass. The facts probe command changed (it starts with `echo %OS%`); run `sesa hosts probe <host>` once for hosts recorded before. Update daemon and clients together. `ssh_su_exec` is refused for Windows shells.
 - CI: `scripts/build-static.sh` retries the image build (the base image mirror fails now and then).
 - Docs: step-by-step installation guides from zero including Claude Code for [Linux](docs/install-linux.md) and [Windows 11](docs/install-windows.md), linked from the README.
 
 ### Fixed
+- TOTP code asked again and again: a server or proxy that was just restarting (HTTP 404, 502, 503 on the token refresh) counted as "session expired", sesa dropped its refresh token and the next unlock was a full sign-in with two-factor code. Only a refusal (400/401) ends the session now. The log also says whether a remember token was stored or the server returned none.
+- An expired session was reported as "The vault is locked" (or looked unlocked in the GUI). CLI, MCP and GUI now say that the session expired and to sign in again, `sesa status --json` has `session_expired` per account, and `sesa login` / **Sign in** work although the account is still unlocked.
+- `ssh_exec` with `[ssh_exec] local_agent` failed with a bare `Permission denied` when the calling process had no `SSH_AUTH_SOCK` (e.g. `sesa mcp`): the standard agent sockets of systemd, GNOME keyring and gcr are used then, with a clear error if there is none.
+- GUI: the Remote hosts list polled the daemon through `sesa remote list` with a request that was always refused, writing an `approver_session_denied` audit entry every 5 seconds.
 - Vaultwarden 1.38 (ported from #2 by dnehring7; older servers still work):
   - accounts with the new V2 encryption could not log in ("Please update your app"): sesa now reads `accountKeys` of the sync and sends `Bitwarden-Client-Version` 2026.11.5;
   - creating a Send failed with HTTP 422 (`authType` is now sent);

@@ -63,10 +63,13 @@ impl From<sesa_client::Error> for CliError {
             E::Connect { .. } => {
                 c.hint = Some("is `sesad` running? (see `sesa --help`, --socket)".into())
             }
+            // the expired-session message already says what to do
             E::Server {
                 code: ErrorCode::Locked,
-                ..
-            } => c.hint = Some("unlock the account with `sesa login <account>`".into()),
+                message,
+            } if !message.contains(sesa_client::SESSION_EXPIRED_MARK) => {
+                c.hint = Some("unlock the account with `sesa login <account>`".into())
+            }
             E::Server {
                 code: ErrorCode::PresenceRequired,
                 ..

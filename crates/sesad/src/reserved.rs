@@ -86,6 +86,9 @@ impl VaultBackend for Guarded {
     async fn lock(&self) -> Result<()> {
         self.inner.lock().await
     }
+    async fn forget_remember_token(&self) -> Result<()> {
+        self.inner.forget_remember_token().await
+    }
     async fn sync(&self) -> Result<()> {
         self.inner.sync().await
     }

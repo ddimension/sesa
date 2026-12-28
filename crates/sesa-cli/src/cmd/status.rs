@@ -177,6 +177,7 @@ pub fn render(r: &StatusReport) -> String {
     ]];
     for a in &r.accounts {
         let state = match (&a.quick_unlock, a.status) {
+            _ if a.session_expired => super::approver::SESSION_EXPIRED_LABEL.to_owned(),
             (Some(q), BackendStatus::Locked) if q.available => {
                 format!("locked (quick unlock: {})", q.method.as_str())
             }
@@ -543,6 +544,7 @@ mod tests {
                 hostname: None,
             },
             accounts: vec![AccountReport {
+                session_expired: false,
                 grant_store: Default::default(),
                 account: "alice".into(),
                 instance: "home".into(),

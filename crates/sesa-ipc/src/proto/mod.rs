@@ -551,6 +551,9 @@ pub struct AccountStatus {
     /// Unlock methods allowed for a full unlock, in the order offered.
     #[serde(default)]
     pub unlock_methods: Vec<UnlockMethod>,
+    /// The server refused the refresh token: sign in again (the keys may still be loaded).
+    #[serde(default)]
+    pub session_expired: bool,
 }
 
 /// Window of the status counters (`Request::StatusReport`).
@@ -793,6 +796,9 @@ pub struct AccountReport {
     /// When `recovered_error` was resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovered_at: Option<DateTime<Utc>>,
+    /// See [`AccountStatus::session_expired`].
+    #[serde(default)]
+    pub session_expired: bool,
 }
 
 /// A paired relay (remote host) in the status report.

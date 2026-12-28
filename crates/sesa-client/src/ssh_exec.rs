@@ -79,6 +79,10 @@ pub struct Destination {
     pub proxy_command: bool,
     /// `ssh -G` reports a `KnownHostsCommand` other than `none`.
     pub known_hosts_command: bool,
+    /// `IdentityAgent` of the ssh configuration (`ssh -G` prints it only when set).
+    pub identity_agent: Option<String>,
+    /// The `IdentityFile`s ssh would try.
+    pub identity_files: Vec<String>,
 }
 
 /// How `ssh` authenticates.
@@ -993,6 +997,8 @@ pub fn parse_ssh_g(out: &str) -> Destination {
             }
             "user" if d.user.is_none() => d.user = Some(v.to_owned()),
             "knownhostscommand" if !v.eq_ignore_ascii_case("none") => d.known_hosts_command = true,
+            "identityagent" if v != "SSH_AUTH_SOCK" => d.identity_agent = Some(v.to_owned()),
+            "identityfile" => d.identity_files.push(v.to_owned()),
             _ => {}
         }
     }
@@ -2621,7 +2627,11 @@ async fn run_discovery(
     dspec.ssh = Some(SshPlan {
         prefix,
         command: DISCOVER_COMMAND.to_owned(),
-        env: Vec::new(),
+        // the destination does not authenticate here, the hops before it do
+        env: local_agent_env(None, agent, before)
+            .map_err(usage)?
+            .into_iter()
+            .collect(),
         sshpass_id: None,
         sshpass: None,
         copy: None,
@@ -2700,6 +2710,15 @@ async fn run_announced(
             "this destination goes through a ProxyCommand of your ssh configuration (see `ssh -G`): sesa does not hand a vault password to ssh then, because a password prompt of the proxy could not be told apart from the destination's. Use a key login for this host, or name the route with `jump` (sesa then builds and hardens it itself).".into(),
         ));
     }
+    let mut env = env;
+    env.extend(
+        local_agent_env(
+            (identity == Identity::LocalAgent).then_some(dest),
+            agent,
+            hops,
+        )
+        .map_err(ExecError::Usage)?,
+    );
     let ssh_version = local_ssh_version().await;
     // the name the managed known_hosts stores the keys under (`host`, or `[host]:port`):
     // with `HostKeyAlias` ssh looks the alias up as it is, without adding the port
@@ -2840,6 +2859,13 @@ async fn run_announced(
         shell,
     });
     let mut result = run_approved_ssh(client, spec, approved).await;
+    if identity == Identity::LocalAgent
+        && let Ok(ExecResult::Ran(o)) = &mut result
+        && o.unmasked_exit_code == 255
+        && o.stderr.contains("Permission denied (")
+    {
+        o.warnings.push(crate::local_agent::REFUSED_NOTE.to_owned());
+    }
     if wraps_secrets
         && !shell.is_windows()
         && let Ok(ExecResult::Ran(o)) = &mut result
@@ -2918,6 +2944,25 @@ fn askpass_program(dir: &PrivDir, opts: &SshOptions) -> Result<PathBuf, ExecErro
         }
         Ok(copy)
     }
+}
+
+/// `SSH_AUTH_SOCK` for the ssh child when the destination or a hop logs in with the user's agent
+/// and this process has none (the inner ssh of a route inherits it).
+fn local_agent_env(
+    dest: Option<&Destination>,
+    agent: &crate::SshExecAgent,
+    hops: &[(crate::route::Hop, Destination)],
+) -> Result<Option<(String, String)>, String> {
+    let via = hops
+        .iter()
+        .zip(&agent.hops)
+        .filter(|(_, a)| a.socket.is_none() && a.local_agent)
+        .map(|((_, d), _)| d);
+    let mut env = None;
+    for d in dest.into_iter().chain(via) {
+        env = env.or(crate::local_agent::env_for(d)?);
+    }
+    Ok(env)
 }
 
 /// The identity ssh authenticates with: the one-shot agent socket of a vault key (its public
@@ -3096,7 +3141,15 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
     )
     .map_err(ExecError::Usage)?;
     prefix[0] = local_program("ssh").map_err(ExecError::Usage)?;
-    let (output, error) = probe_output(&prefix, &[]).await;
+    let env: Vec<_> = local_agent_env(
+        (identity == Identity::LocalAgent).then_some(&probe_dest),
+        agent,
+        &[],
+    )
+    .map_err(ExecError::Usage)?
+    .into_iter()
+    .collect();
+    let (output, error) = probe_output(&prefix, &env).await;
     client
         .host_probe_facts(agent.id.clone(), output, error)
         .await?;

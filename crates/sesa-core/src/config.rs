@@ -492,6 +492,9 @@ pub struct AccountConfig {
     /// Overrides `[quick_unlock] enabled` for this account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quick_unlock: Option<bool>,
+    /// Keep the server's "remember this device" token after a two-factor sign-in (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remember_two_factor: Option<bool>,
 }
 
 /// Deprecated with the grant mirror (ADR 0039): still accepted so that old configuration files

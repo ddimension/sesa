@@ -277,6 +277,7 @@ struct State {
     fail_next: Option<BackendError>,
     /// `create_item` / `create_folder` answer `Forbidden` (an account that cannot create items).
     deny_create: bool,
+    session_expired: bool,
     /// Every call this predicate accepts fails with an internal error (until cleared).
     fail_while: Option<fn(&Call) -> bool>,
     stale_agent_fields: Vec<(Uuid, Vec<(String, String)>)>,
@@ -412,6 +413,7 @@ impl MockBackend {
                 calls: Vec::new(),
                 fail_next: None,
                 deny_create: false,
+                session_expired: false,
                 fail_while: None,
                 stale_agent_fields: Vec::new(),
                 folders: Vec::new(),
@@ -484,6 +486,10 @@ impl MockBackend {
     /// Every following call that `pred` accepts fails (`None` clears it).
     pub fn fail_while(&self, pred: Option<fn(&Call) -> bool>) {
         self.st().fail_while = pred;
+    }
+    /// The server refused the refresh token; the next full login clears it.
+    pub fn expire_session(&self) {
+        self.st().session_expired = true;
     }
     pub fn set_deny_create(&self, deny: bool) {
         self.st().deny_create = deny;
@@ -765,6 +771,7 @@ impl VaultBackend for MockBackend {
                 {
                     let mut s = self.st();
                     s.status = BackendStatus::Unlocked;
+                    s.session_expired = false;
                     s.last_sync = Some(Utc::now());
                 }
                 return Ok(());
@@ -793,6 +800,7 @@ impl VaultBackend for MockBackend {
         {
             let mut s = self.st();
             s.status = BackendStatus::Unlocked;
+            s.session_expired = false;
             s.last_sync = Some(Utc::now());
         }
         Ok(())
@@ -844,6 +852,7 @@ impl VaultBackend for MockBackend {
         let s = self.st();
         let up = s.status == BackendStatus::Unlocked;
         crate::SyncInfo {
+            session_expired: s.session_expired,
             last_sync: s.last_sync.filter(|_| up),
             notifications: if up {
                 crate::NotificationsState::Connected

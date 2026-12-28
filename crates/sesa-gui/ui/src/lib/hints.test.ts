@@ -39,6 +39,8 @@ describe('notices and hubs', () => {
   });
   it('queues the accounts that are not unlocked', () => {
     expect(unlockQueue([{ account: 'x', status: 'unlocked' }, { account: 'y', status: 'locked' }, { account: 'z', status: 'logged_out' }])).toEqual(['y', 'z']);
+    // unlocked keys with a refused refresh token still need a sign-in
+    expect(unlockQueue([{ account: 'x', status: 'unlocked', session_expired: true }])).toEqual(['x']);
   });
 });
 

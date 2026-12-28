@@ -12,6 +12,7 @@
   import RemotesSection from './RemotesSection.svelte';
   import SetupCheck from './SetupCheck.svelte';
   import LoginDialog from './LoginDialog.svelte';
+  import { needsLogin, SESSION_EXPIRED_LABEL } from '../lib/hints';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
     PROBLEM_KEYS, PROBLEM_LABELS, WINDOWS, agoLabel, durationLabel, notificationsClass, notificationsLabel, recoveredNote, sum, syncCounters, syncModeNote, trustLabel,
@@ -215,10 +216,10 @@
                 <td class="cut" title={clean(a.account)}>{clean(a.account)}</td>
                 <td class="cut mono" title={clean(a.instance_url)}>{clean(a.instance_url)}</td>
                 <td class="cut">{clean(a.auth)}</td>
-                <td class="cut"><span class="pill {stateClass(a.status)}">{stateLabel(a.status)}</span>{#if a.status === 'locked' && a.quick_unlock?.available} <span class="muted" title="Quick unlock ({a.quick_unlock.method}) is available">quick</span>{/if}</td>
+                <td class="cut" title={a.session_expired ? SESSION_EXPIRED_LABEL : ''}><span class="pill {a.session_expired ? 'bad' : stateClass(a.status)}">{a.session_expired ? SESSION_EXPIRED_LABEL : stateLabel(a.status)}</span>{#if a.status === 'locked' && !a.session_expired && a.quick_unlock?.available} <span class="muted" title="Quick unlock ({a.quick_unlock.method}) is available">quick</span>{/if}</td>
                 <td class="cut" title={a.last_sync ? ts(a.last_sync) : ''}>{a.last_sync ? agoLabel(a.last_sync, now) : '-'}</td>
                 <td class="cut"><span class="pill {notificationsClass(a)}">{notificationsLabel(a.notifications)}</span></td>
-                <td>{#if a.status !== 'unlocked'}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{/if}</td>
+                <td>{#if needsLogin(a)}<button class="small primary" onclick={() => (loginFor = a.account)}>{a.session_expired ? 'Sign in' : a.status === 'locked' ? 'Unlock' : 'Log in'}</button>{/if}</td>
               </tr>
               {#if a.status === 'unlocked' && (syncModeNote(a) || syncCounters(a))}
                 <tr><td colspan="7" class="muted sync-note">

@@ -8,7 +8,7 @@
   import { onDaemonEvents } from '../lib/live';
   import { clean, ts } from '../lib/format';
   import { stateClass, stateHint, stateLabel } from '../lib/hubs';
-  import { unlockQueue } from '../lib/hints';
+  import { needsLogin, SESSION_EXPIRED_LABEL, unlockQueue } from '../lib/hints';
   import { agoLabel, durationLabel } from '../lib/status';
   import type { HubTarget, StatusReport } from '../lib/types';
   import HeldConfig from './HeldConfig.svelte';
@@ -84,7 +84,8 @@
     loginFor = null;
     void load().then(() => {
       // continue only when the account just handled is unlocked now; a cancel or a failure ends the run
-      const done = report?.accounts.find((a) => a.account === acc)?.status === 'unlocked';
+      const now = report?.accounts.find((a) => a.account === acc);
+      const done = !!now && !needsLogin(now);
       if (done && queue.length > 0) {
         loginFor = queue[0];
         queue = queue.slice(1);
@@ -130,11 +131,11 @@
             <tr>
               <td class="cut" title={clean(a.account)}>{clean(a.account)}</td>
               <td class="cut mono" title={clean(a.instance_url)}>{clean(a.instance_url)}</td>
-              <td class="cut"><span class="pill {accState(a.status)}">{a.status === 'logged_out' ? 'logged out' : a.status}</span></td>
+              <td class="cut"><span class="pill {a.session_expired ? 'bad' : accState(a.status)}">{a.session_expired ? SESSION_EXPIRED_LABEL : a.status === 'logged_out' ? 'logged out' : a.status}</span></td>
               <td class="cut" title={a.last_sync ? ts(a.last_sync) : ''}>{a.last_sync ? agoLabel(a.last_sync, now) : '-'}</td>
               <td>
-                {#if a.status !== 'unlocked'}
-                  <button class="small primary" disabled={!hub.can_unlock} title={hub.can_unlock ? '' : 'This desktop has no unlock right on the hub (can_unlock)'} onclick={() => (loginFor = a.account)}>{a.status === 'locked' ? 'Unlock' : 'Log in'}</button>
+                {#if needsLogin(a)}
+                  <button class="small primary" disabled={!hub.can_unlock} title={hub.can_unlock ? '' : 'This desktop has no unlock right on the hub (can_unlock)'} onclick={() => (loginFor = a.account)}>{a.session_expired ? 'Sign in' : a.status === 'locked' ? 'Unlock' : 'Log in'}</button>
                 {:else}
                   <button class="small" disabled={!hub.can_unlock} title={hub.can_unlock ? '' : 'This desktop has no unlock right on the hub (can_unlock)'} onclick={() => lockAccount(a.account)}>Lock</button>
                 {/if}

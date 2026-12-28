@@ -156,7 +156,7 @@ State directory (mode 0700):
 |---|---|
 | `sesa.db` | SQLite: agents (token hash for bearer agents only; key-paired agents have none), grants (every row signed, ADR 0039), metadata. No secret values. |
 | `audit.jsonl` | append-only audit log, one JSON event per line (no values) |
-| `devices/<account>.json` | written by the SDK backend (0600, dir 0700): stable device id and, after a TOTP login, the two-factor remember token (plain text, see the [threat model](security/threat-model.md)). Delete to forget the device (the next login asks for TOTP again). |
+| `devices/<account>.json` | written by the SDK backend (0600, dir 0700): stable device id and, after a TOTP login, the two-factor remember token (plain text, see the [threat model](security/threat-model.md)). Delete to forget the device (the next login asks for TOTP again); see [two-factor codes and expired sessions](#two-factor-codes-and-expired-sessions). |
 | `approver.key` | approver secret: 32 random bytes, base64url, mode 0600, created on first start. Local clients (CLI, GUI) authenticate as approver by reading this file (`sesad::approver::read`, which refuses group/other-accessible files). Delete it and restart to rotate. |
 
 The socket is created with mode 0600 inside a 0700 directory. A stale socket file is removed only if nothing answers on it; a second daemon on the same socket refuses to start. Connections from another uid are dropped.
@@ -336,6 +336,12 @@ url_to_agent = false    # default false: the URL goes only to the approver
 - **Login with device:** `unlock = ["password", "device"]` per account, `device_login_timeout_secs` (default 300) globally.
 - **Keyring:** the remember token is stored in the Secret Service (service `sesa`, key `remember-token:<instance>:<account>`). Without a keyring (headless) it falls back to `devices/<account>.json` with a log warning; an existing file token is migrated and the file copy removed after a successful write. `SESA_KEYRING=off` forces the file (used by the e2e script).
 - Token requests are logged (`token request`, grant type only) to make "no login needed" testable.
+
+### Two-factor codes and expired sessions
+
+- **When a sign-in (and with it a code) is needed.** Lock and unlock only need the master password (or quick unlock): the refresh token stays in the memory of `sesad`. A full sign-in happens after a restart of `sesad` (reboot, package update), and when the server refuses the refresh token. sesa never writes the refresh token to disk.
+- **Remember token.** After a TOTP sign-in sesa asks the server to remember the device and sends that token instead of a code at the next sign-in. It is kept in the keyring (file fallback, see above), dropped when the server rejects it or the account is removed from the configuration, and turned off per account with `remember_two_factor = false` in `[[account]]`. The log of `sesad` says `two-factor remember token stored`, or `the server returned no remember token` (the server has remembering disabled, for Vaultwarden `DISABLE_2FA_REMEMBER`). SSO sign-ins ask for codes in the browser; how often is up to the identity provider.
+- **"session of account ... expired".** The server refused the refresh token (revoked device or sessions, changed password, expired SSO session). `sesa status` and the GUI show `session expired — sign in again` for the account; items already loaded stay readable until a lock, writes and sync fail. Run `sesa login <account>` or use **Sign in** in the GUI. Errors that are no refusal (server or proxy restarting: 404, 502, 503) keep the session and are retried.
 
 ## Approver presence, headless servers and test mode (S1a)
 

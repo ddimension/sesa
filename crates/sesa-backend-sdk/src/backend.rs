@@ -116,6 +116,7 @@ struct Inner {
     email: String,
     auth: AuthMethod,
     unlock: Vec<UnlockMethod>,
+    remember_two_factor: bool,
     http: Http,
     device: Mutex<DeviceState>,
     tokens: Mutex<Option<Tokens>>,
@@ -182,6 +183,7 @@ impl SdkBackend {
             inner: Arc::new(Inner {
                 account: account.id.clone(),
                 email: account.email.trim().to_lowercase(),
+                remember_two_factor: account.remember_two_factor.unwrap_or(true),
                 auth,
                 unlock: if account.unlock.is_empty() {
                     vec![UnlockMethod::Password]
@@ -362,13 +364,25 @@ impl Inner {
 
     // ---- tokens ----
 
+    fn expired(&self) -> BackendError {
+        BackendError::SessionExpired(self.account.to_string())
+    }
+
+    fn session_expired(&self) -> bool {
+        self.sync_state.lock().is_ok_and(|s| s.session_expired)
+    }
+
     async fn store_tokens(&self, t: &TokenResponse) -> Result<()> {
         *self.tokens.lock().await = Some(Tokens::from_response(t));
-        if let Some(rt) = &t.two_factor_token {
+        self.set_sync_state(|s| s.session_expired = false);
+        if let Some(rt) = &t.two_factor_token
+            && self.remember_two_factor
+        {
             self.device
                 .lock()
                 .await
                 .set_remember_token(Some(rt.clone()))?;
+            tracing::info!(account = %self.account, "two-factor remember token stored");
         }
         Ok(())
     }
@@ -378,7 +392,7 @@ impl Inner {
         let rt = g
             .as_ref()
             .and_then(|t| t.refresh.clone())
-            .ok_or_else(|| BackendError::Auth("session expired".into()))?;
+            .ok_or_else(|| self.expired())?;
         match auth::refresh(&self.http, &rt).await {
             Ok(r) => {
                 let mut t = Tokens::from_response(&r);
@@ -389,9 +403,11 @@ impl Inner {
                 tracing::debug!(account = %self.account, "access token refreshed");
                 Ok(())
             }
-            Err(BackendError::Auth(m)) => {
+            Err(BackendError::Auth(_)) => {
                 *g = None;
-                Err(BackendError::Auth(m))
+                self.set_sync_state(|s| s.session_expired = true);
+                tracing::warn!(account = %self.account, "session expired: the server refused the refresh token");
+                Err(self.expired())
             }
             Err(e) => Err(e),
         }
@@ -400,7 +416,11 @@ impl Inner {
     async fn access_token(&self) -> Result<SecretString> {
         let mut g = self.tokens.lock().await;
         if g.is_none() {
-            return Err(BackendError::NotUnlocked);
+            return Err(if self.session_expired() {
+                self.expired()
+            } else {
+                BackendError::NotUnlocked
+            });
         }
         if g.as_ref().is_some_and(|t| t.expires_within(REFRESH_MARGIN)) {
             self.refresh_locked(&mut g).await?;
@@ -420,7 +440,7 @@ impl Inner {
         }
         if let Err(e) = self.refresh_locked(&mut g).await {
             drop(g);
-            if matches!(e, BackendError::Auth(_)) {
+            if matches!(e, BackendError::SessionExpired(_)) {
                 self.teardown(Some(BackendEvent::LoggedOut)).await;
             }
             return Err(e);
@@ -481,7 +501,7 @@ impl Inner {
         base: Vec<(&'static str, String)>,
         two_factor: bool,
     ) -> Result<()> {
-        let remember = if two_factor {
+        let remember = if two_factor && self.remember_two_factor {
             self.device.lock().await.remember_token()
         } else {
             None
@@ -499,7 +519,16 @@ impl Inner {
             let mut form = base.clone();
             form.extend(extra.iter().cloned());
             match auth::token_request(&self.http, form).await? {
-                TokenResult::Ok(t) => return self.store_tokens(&t).await,
+                TokenResult::Ok(t) => {
+                    // Says why the next sign-in will ask for a code again.
+                    if prompts > 0 && self.remember_two_factor && t.two_factor_token.is_none() {
+                        tracing::info!(
+                            account = %self.account,
+                            "the server returned no remember token (disabled on the server?)"
+                        );
+                    }
+                    return self.store_tokens(&t).await;
+                }
                 TokenResult::Failed(
                     f @ (TokenFailure::RateLimited | TokenFailure::InvalidCredentials),
                 ) => {
@@ -534,11 +563,7 @@ impl Inner {
                     prompts += 1;
                     // A code of an already used 30 s step is rejected as invalid: prompt again.
                     let code = ui.totp_code(&self.account).await?;
-                    extra = vec![
-                        ("two_factor_provider", PROVIDER_TOTP.into()),
-                        ("two_factor_token", code.trim().to_owned()),
-                        ("two_factor_remember", "1".into()),
-                    ];
+                    extra = auth::totp_fields(&code, self.remember_two_factor);
                 }
             }
         }
@@ -1913,7 +1938,8 @@ impl VaultBackend for SdkBackend {
             return Err(BackendError::Unsupported);
         }
         let _g = i.login_lock.lock().await;
-        if i.sdk().is_ok() {
+        // Still unlocked with an expired session: a sign-in is the only way back.
+        if i.sdk().is_ok() && !i.session_expired() {
             return Ok(());
         }
         // Reuse a refresh token kept across lock().
@@ -1922,7 +1948,7 @@ impl VaultBackend for SdkBackend {
             if g.as_ref().is_some_and(|t| t.refresh.is_some()) {
                 match i.refresh_locked(&mut g).await {
                     Ok(()) => true,
-                    Err(BackendError::Auth(_)) => false,
+                    Err(BackendError::SessionExpired(_)) => false,
                     Err(e) => return Err(e),
                 }
             } else {
@@ -1974,6 +2000,10 @@ impl VaultBackend for SdkBackend {
         Ok(())
     }
 
+    async fn forget_remember_token(&self) -> Result<()> {
+        self.inner.device.lock().await.set_remember_token(None)
+    }
+
     async fn export_user_key(&self) -> Result<SecretString> {
         let sdk = self.inner.sdk()?;
         let k = sdk
@@ -1993,7 +2023,7 @@ impl VaultBackend for SdkBackend {
             return Ok(());
         }
         if i.tokens.lock().await.is_none() {
-            return Err(BackendError::Auth("session expired".into()));
+            return Err(i.expired());
         }
         let (sync, rev) = i.fetch_sync().await?;
         let sdk = i.new_sdk();

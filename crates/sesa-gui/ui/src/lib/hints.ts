@@ -36,8 +36,13 @@ export const showTrayNotice = (missing: boolean, dismissed: boolean): boolean =>
 /** Attached hubs whose vault is locked and that this desktop may unlock. */
 export const lockedHubs = (hubs: HubTarget[]): HubTarget[] => hubs.filter((h) => h.state === 'attached' && h.locked === true && h.can_unlock);
 
+export const SESSION_EXPIRED_LABEL = 'session expired \u2014 sign in again';
+
+/** Locked, logged out, or unlocked with an expired session. */
+export const needsLogin = (a: { status: string; session_expired?: boolean }): boolean => a.status !== 'unlocked' || !!a.session_expired;
+
 /** Accounts that "Unlock all" works through, in list order (a logged-out account needs a login too). */
-export const unlockQueue = (accounts: { account: string; status: string }[]): string[] => accounts.filter((a) => a.status !== 'unlocked').map((a) => a.account);
+export const unlockQueue = (accounts: { account: string; status: string; session_expired?: boolean }[]): string[] => accounts.filter(needsLogin).map((a) => a.account);
 
 export type CheckTone = 'ok' | 'warn' | 'bad' | 'muted';
 export const checkTone = (status: string): CheckTone => (status === 'ok' ? 'ok' : status === 'warn' ? 'warn' : status === 'fail' || status === 'error' ? 'bad' : 'muted');

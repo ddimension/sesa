@@ -2412,7 +2412,11 @@ impl State {
                     self.record_use(&c, g.grant_id).await;
                 }
                 let mut out = ran_result(&o);
-                if user_named && o.exit_code == 255 && o.stderr.contains("Permission denied") {
+                let agent_refused = sesa_client::local_agent::REFUSED_NOTE;
+                if o.warnings.iter().any(|w| w == agent_refused) {
+                    out.data["login_note"] = json!(agent_refused);
+                } else if user_named && o.exit_code == 255 && o.stderr.contains("Permission denied")
+                {
                     out.text.push('\n');
                     out.text.push_str(USER_LOGIN_NOTE);
                     out.data["login_note"] = json!(USER_LOGIN_NOTE);
@@ -2894,6 +2898,13 @@ fn client_err(e: ClientError) -> ToolOut {
         )),
         ClientError::Server {
             code: ErrorCode::Locked,
+            message,
+        } if message.contains(sesa_client::SESSION_EXPIRED_MARK) => ToolOut::err(format!(
+            "{}. Tell the user and wait.",
+            message.trim_end_matches('.')
+        )),
+        ClientError::Server {
+            code: ErrorCode::Locked,
             ..
         } => ToolOut::err(
             "The vault is locked. Tell the user to unlock it (`sesa login <account>`) and wait.",
@@ -2929,6 +2940,19 @@ mod tests {
 
     fn args(v: Value) -> Result<ShareParams, String> {
         share_params(serde_json::from_value::<ShareArgs>(v).map_err(|e| e.to_string())?)
+    }
+
+    #[test]
+    fn expired_session_is_not_reported_as_locked() {
+        let out = client_err(ClientError::Server {
+            code: ErrorCode::Locked,
+            message: format!(
+                "the session of account a {}",
+                sesa_client::SESSION_EXPIRED_MARK
+            ),
+        });
+        assert!(out.is_error && out.text.contains(sesa_client::SESSION_EXPIRED_MARK));
+        assert!(!out.text.contains("vault is locked"));
     }
 
     #[test]

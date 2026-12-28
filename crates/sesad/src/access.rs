@@ -269,7 +269,7 @@ pub(crate) fn rejected(code: GrantRejection) -> Response {
 
 pub fn backend_err(e: &BackendError) -> Response {
     let code = match e {
-        BackendError::NotUnlocked => ErrorCode::Locked,
+        BackendError::NotUnlocked | BackendError::SessionExpired(_) => ErrorCode::Locked,
         BackendError::NotFound | BackendError::FieldUnavailable { .. } => ErrorCode::NotFound,
         BackendError::Ambiguous(_) => ErrorCode::Ambiguous,
         BackendError::Forbidden => ErrorCode::Forbidden,
@@ -335,6 +335,30 @@ pub(crate) enum UriResolution {
 }
 
 impl Inner {
+    /// `fallback`, unless `account` is unusable because its session expired: then the user
+    /// needs to hear that a sign-in is needed, not an unlock.
+    pub(crate) async fn locked_text(
+        &self,
+        account: &AccountId,
+        fallback: impl Into<String>,
+    ) -> String {
+        match self.accounts.get(account) {
+            Some(e) if e.backend.sync_info().await.session_expired => {
+                BackendError::SessionExpired(account.to_string()).to_string()
+            }
+            _ => fallback.into(),
+        }
+    }
+
+    pub(crate) async fn none_unlocked_text(&self) -> String {
+        for (account, e) in self.accounts.all() {
+            if e.backend.sync_info().await.session_expired {
+                return BackendError::SessionExpired(account.to_string()).to_string();
+            }
+        }
+        "no account is unlocked".to_owned()
+    }
+
     /// Items of the unlocked accounts with a login URI that matches `q` (the agent's search
     /// scope is not applied, see ADR 0011). A missing match is an error response.
     pub(crate) async fn resolve_uri(
@@ -350,7 +374,7 @@ impl Inner {
         // matching item of every unlocked account is a candidate.
         let snaps = self.snapshots(None).await;
         if snaps.is_empty() {
-            return Err(err(ErrorCode::Locked, "no account is unlocked"));
+            return Err(err(ErrorCode::Locked, self.none_unlocked_text().await));
         }
         let mut hits: Vec<(AccountId, InstanceId, uuid::Uuid)> = Vec::new();
         for s in &snaps {
@@ -469,7 +493,9 @@ impl Inner {
         let backend = entry.backend;
         if backend.status().await != BackendStatus::Unlocked {
             return Err(Response::AccessDenied {
-                reason: format!("account `{account}` is locked"),
+                reason: self
+                    .locked_text(&account, format!("account `{account}` is locked"))
+                    .await,
             });
         }
         let mk = |scope: VaultScope| ItemRef {
@@ -1480,7 +1506,7 @@ impl Inner {
         };
         if entry.backend.status().await != BackendStatus::Unlocked {
             return Response::AccessDenied {
-                reason: "account is locked".into(),
+                reason: self.locked_text(&ctx.account, "account is locked").await,
             };
         }
         let summary = match entry.backend.resolve(&ctx.resolved).await {
@@ -1858,7 +1884,11 @@ impl Inner {
                 return bad("the account of this grant is not configured");
             };
             if entry.backend.status().await != BackendStatus::Unlocked {
-                return err(ErrorCode::Locked, "account is locked");
+                return err(
+                    ErrorCode::Locked,
+                    self.locked_text(&g.item.item_ref.account, "account is locked")
+                        .await,
+                );
             }
             let summary = match entry.backend.resolve(&g.item.item_ref).await {
                 Ok(s) => s,

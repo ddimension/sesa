@@ -507,6 +507,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             let mut accounts = Vec::new();
             for (account, e) in inner.accounts.all() {
                 accounts.push(AccountStatus {
+                    session_expired: e.backend.sync_info().await.session_expired,
                     quick_unlock: inner.quick_info(&account).await,
                     unlock_methods: e.cfg.unlock.clone(),
                     account,
@@ -884,7 +885,10 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                 }
                 if e.backend.status().await != BackendStatus::Unlocked {
                     if account.is_some() {
-                        return err(ErrorCode::Locked, "account is locked");
+                        return err(
+                            ErrorCode::Locked,
+                            inner.locked_text(&id, "account is locked").await,
+                        );
                     }
                     continue;
                 }

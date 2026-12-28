@@ -102,6 +102,7 @@ fn instance(url: &str, sso: bool) -> InstanceConfig {
 
 fn account(id: &str, email: &str, auth: AuthMethod) -> AccountConfig {
     AccountConfig {
+        remember_two_factor: None,
         id: id.into(),
         instance: "test".into(),
         email: email.into(),
@@ -632,6 +633,12 @@ async fn bob_totp_and_remember_token() {
     );
     drop(b2);
 
+    // a sign-in with the remember token gets no new one; the stored one must stay valid
+    let b2 = sdkb_file(&inst, &acct, d.path()).unwrap();
+    b2.login_and_unlock(&ui2).await.unwrap();
+    assert_eq!(ui2.totp_prompts.load(Ordering::SeqCst), 0);
+    drop(b2);
+
     // rejected remember token: falls back to the TOTP prompt (and stores a new token)
     let txt = std::fs::read_to_string(&dev).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&txt).unwrap();
@@ -652,6 +659,25 @@ async fn bob_totp_and_remember_token() {
             .contains("remember_token")
     );
     b3.lock().await.unwrap();
+    drop(b3);
+
+    // opted out: the stored token is not sent and none is stored
+    let mut opted_out = acct.clone();
+    opted_out.remember_two_factor = Some(false);
+    std::fs::write(&dev, format!(r#"{{"device_id":"{dev_id}"}}"#)).unwrap();
+    let ui4 = Ui {
+        password: env.get("VW_BOB_MASTER_PASSWORD"),
+        totp_secret: Some(env.get("VW_BOB_TOTP_SECRET")),
+        ..Default::default()
+    };
+    let b4 = sdkb_file(&inst, &opted_out, d.path()).unwrap();
+    b4.login_and_unlock(&ui4).await.unwrap();
+    assert!(ui4.totp_prompts.load(Ordering::SeqCst) >= 1);
+    assert!(
+        !std::fs::read_to_string(&dev)
+            .unwrap()
+            .contains("remember_token")
+    );
 }
 
 /// Alice via SSO (headless Keycloak), then unlock with the master password.

@@ -276,7 +276,10 @@ fn classify(e: &BackendError) -> Failure {
         BackendError::RateLimited { retry_after } => Failure::Retry {
             after: *retry_after,
         },
-        BackendError::NotUnlocked | BackendError::Auth(_) | BackendError::NotFound => Failure::Drop,
+        BackendError::NotUnlocked
+        | BackendError::Auth(_)
+        | BackendError::SessionExpired(_)
+        | BackendError::NotFound => Failure::Drop,
         _ => Failure::FullSync,
     }
 }

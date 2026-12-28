@@ -22,6 +22,10 @@ use uuid::Uuid;
 /// Result type of backend operations.
 pub type Result<T> = std::result::Result<T, BackendError>;
 
+/// Part of the [`BackendError::SessionExpired`] message by which clients recognize it (the error
+/// code stays `Locked` so that older clients still parse the answer).
+pub const SESSION_EXPIRED_MARK: &str = "expired (the server refused the refresh token)";
+
 /// Error of a vault backend. Messages never contain secrets.
 #[derive(Debug, thiserror::Error)]
 pub enum BackendError {
@@ -51,6 +55,11 @@ pub enum BackendError {
     TwoFactorRequired,
     #[error("authentication failed: {0}")]
     Auth(String),
+    /// The server refused the refresh token: only a new sign-in helps (not the same as locked).
+    #[error(
+        "the session of account {0} {SESSION_EXPIRED_MARK}: sign in again with `sesa login {0}` or in the sesa GUI, then retry"
+    )]
+    SessionExpired(String),
     #[error("network error: {0}")]
     Network(String),
     #[error("rate limited")]
@@ -316,6 +325,9 @@ pub struct SyncInfo {
     /// When `recovered_error` was resolved.
     #[serde(default)]
     pub recovered_at: Option<DateTime<Utc>>,
+    /// The refresh token was rejected; cleared by the next sign-in.
+    #[serde(default)]
+    pub session_expired: bool,
 }
 
 impl SyncInfo {
@@ -556,6 +568,11 @@ pub trait VaultBackend: Send + Sync {
         Ok(())
     }
     fn subscribe(&self) -> tokio::sync::broadcast::Receiver<BackendEvent>;
+
+    /// Drops the stored two-factor "remember" token (the account is removed).
+    async fn forget_remember_token(&self) -> Result<()> {
+        Ok(())
+    }
 
     /// Sync and notification state for the status page (default: nothing known).
     async fn sync_info(&self) -> SyncInfo {

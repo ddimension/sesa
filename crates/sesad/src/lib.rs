@@ -345,6 +345,12 @@ impl Inner {
             if let Err(e) = backend.lock().await {
                 tracing::warn!(account = %id, "lock on removal failed: {e}");
             }
+            // only when the account is gone, not when its definition changed
+            if !cfg.accounts.iter().any(|a| a.id == id)
+                && let Err(e) = backend.forget_remember_token().await
+            {
+                tracing::warn!(account = %id, "removing the remember token failed: {e}");
+            }
             let mut ev = inner.ev(AuditKind::Locked);
             ev.detail = Some(format!("account={id} removed from configuration"));
             inner.audit.record(ev);

@@ -699,6 +699,7 @@ fn responses() -> Vec<Response> {
         },
         Response::Status {
             accounts: vec![AccountStatus {
+                session_expired: false,
                 account: "alice".into(),
                 instance: "home".into(),
                 status: BackendStatus::Locked,
