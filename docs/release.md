@@ -1,6 +1,6 @@
 # Releases and CI
 
-The repository is public (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` and `windows-latest` runners. No secrets are used: the workflows only need the automatic `GITHUB_TOKEN`, and the `bitwarden/sdk-internal` git dependency is public.
+The repository is public (`github.com/ddimension/sesa`); CI and releases run on GitHub Actions with hosted `ubuntu-24.04` and `windows-latest` runners. CI and the build need no secrets beyond the automatic `GITHUB_TOKEN` (the `bitwarden/sdk-internal` git dependency is public); publishing uses the optional ones listed under [Secrets](#secrets).
 
 ## CI (`.github/workflows/ci.yml`)
 
@@ -54,7 +54,8 @@ Triggered by a pushed tag `v*`, or called by CI (`workflow_call` with input `tag
 | `build-windows` | after `build-musl`: `sesa_X.Y.Z_x64.msi` and `sesa-X.Y.Z-x86_64-pc-windows-msvc.zip` ([Windows MSI](#windows-msi)), installed and removed on the runner before upload |
 | `smoke-rpm` | installs both RPMs in an `almalinux:10` container (`scripts/smoke-rpm.sh`); `release` needs it, so a broken RPM blocks the release |
 | `sbom` | CycloneDX JSON bills of materials from `cargo-cyclonedx`, one per program and platform: `sesa-X.Y.Z.cdx.json` (CLI), `sesad-X.Y.Z.cdx.json`, `sesa-gui-X.Y.Z.cdx.json` for Linux (`--target x86_64-unknown-linux-gnu`, also describing the dependencies of the musl builds) and `sesa-X.Y.Z-x86_64-pc-windows-msvc.cdx.json`, `sesad-…`, `sesa-gui-…` for Windows (with the Windows-only crates). Rust dependencies only: neither the npm packages of the GUI frontend nor the WebView2 bootstrapper are listed |
-| `release` | downloads only this workflow's artifacts (`asset-*`, `release-notes`; a run called by CI also holds CI's), `SHA256SUMS` over all assets; creates the GitHub Release as a **prerelease** with `gh release create` (or edits and re-uploads with `--clobber` if it exists, so a failed run can be re-run); then triggers the APT repository import (below) |
+| `release` | downloads only this workflow's artifacts (`asset-*`, `release-notes`; a run called by CI also holds CI's), `SHA256SUMS` over all assets; writes `latest.json` when the MSI is signed (`scripts/latest-json.sh`, [ADR 0041](adr/0041-update-notifications-and-signed-updates.md); it fails on a signature of another key or version); creates the GitHub Release as a normal release marked **latest** with `gh release create` (or edits and re-uploads with `--clobber` if it exists, so a failed run can be re-run; re-running an older tag makes that one "latest"; a version with a suffix such as `0.5.0-rc1` is published as a prerelease, never "latest"); then triggers the APT repository import (below) |
+| `winget` | after `release`: [winget](#winget) |
 
 **RPM packages (AlmaLinux 10 / EL10, x86_64).** Release assets only, no dnf repository.
 
@@ -73,7 +74,7 @@ CI installs the Tauri CLI with `npm ci` from the lockfile in `.github/tauri-cli/
 - The bundler (WiX 3) installs `sesa-gui.exe` and the shortcut from its own template; `crates/sesa-gui/wix/sesa.wxs` adds the other programs, the remote payload, `PATH`, the fixed install folder (the template's folder dialog is skipped and `INSTALLDIR` is overridden) and four custom actions: end running sesa programs (`taskkill`, as SYSTEM; upgrade, repair, uninstall), `sesad --install-autostart` / `--remove-autostart` and removal of the GUI's `Run` value (as the installing user; not removed during an upgrade). Their failures are logged and ignored; the smoke test checks the results.
 - `-MuslDir` holds the static Linux `sesa` and `sesad` (checked against its `SHA256SUMS` if there is one). Without it the MSI has no `remote` folder.
 - The MSI version is the workspace version without a pre-release suffix (MSI needs numbers; major and minor at most 255).
-- The MSI is not signed. The pinned Tauri CLI version (2.13.1) keeps the bundler template the fragment relies on; check `sesa.wxs` when raising it.
+- The MSI has no Authenticode signature. The release job signs it for the in-app update with `tauri signer sign --app-version X.Y.Z` (`sesa_X.Y.Z_x64.msi.sig`); the CI workflow does not. The pinned Tauri CLI version (2.13.1) keeps the bundler template the fragment relies on; check `sesa.wxs` when raising it.
 
 The `.zip` holds the plain `sesa.exe`, `sesad.exe`, `sesa-gui.exe`, `LICENSE.txt` and `README.md` (no installation steps).
 
@@ -83,6 +84,32 @@ Only the `release` job has `permissions: contents: write`; all other jobs are re
 
 Check a downloaded release: `sha256sum -c SHA256SUMS --ignore-missing`. On Windows: `Get-FileHash .\sesa_X.Y.Z_x64.msi` and compare with `SHA256SUMS`.
 
+## Secrets
+
+All optional; a release without them succeeds and skips the step.
+
+| Secret | Used for |
+|---|---|
+| `APT_REPO_DISPATCH_TOKEN` | immediate APT import (above) |
+| `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | minisign signature of the MSI and `latest.json`. Without them installed GUIs see no new release. Key handling and rotation: [ADR 0041](adr/0041-update-notifications-and-signed-updates.md) |
+| `WINGET_TOKEN` | GitHub classic token with `public_repo` for pull requests to `microsoft/winget-pkgs` |
+
+CI passes each of them on to the called release workflow (`secrets:` in `ci.yml`).
+
+## winget
+
+Package identifier `ddimension.sesa`. The `winget` job downloads `wingetcreate.exe` (it checks Microsoft's signature) and runs `wingetcreate update ddimension.sesa --version X.Y.Z --urls <MSI URL> --submit`. It skips without `WINGET_TOKEN` or while `manifests/d/ddimension/sesa` does not exist in winget-pkgs. No winget manifests are attached to the release: `wingetcreate` can only derive them from an accepted package or interactively.
+
+**First submission (by hand, once, on Windows):**
+
+```powershell
+winget install wingetcreate
+wingetcreate new https://github.com/ddimension/sesa/releases/download/vX.Y.Z/sesa_X.Y.Z_x64.msi
+# identifier ddimension.sesa, publisher ddimension, name sesa, license GPL-3.0-or-later; submit at the end
+```
+
+It opens a pull request in `microsoft/winget-pkgs` that Microsoft reviews. After it is merged, set the secret `WINGET_TOKEN`.
+
 ## Not verified locally
 
-The workflows cannot run outside GitHub. Locally verified: `actionlint` (v1.7.12) is clean, `scripts/check-version.sh` and `scripts/changelog-notes.sh`, the commands of the lint, test and GUI jobs, and the `cargo cyclonedx` invocation. Not run: the hosted-runner steps themselves (the Windows jobs and `scripts/build-msi.ps1` / `smoke-msi.ps1` (PowerShell syntax checked and `sesa.wxs` compiled and linked with WiX 3.14 under mono, no MSI built), the RPM jobs and the `tauri build --bundles rpm` output (desktop file name, dependency list) on the runner, rust-cache paths, `taiki-e/install-action`, `tauri build` bundling for `.deb`/`.AppImage`, the Docker static build on a runner, the whole `deb` job of `ci.yml` (lintian version on the runner, `pkaction` and `systemd-analyze verify --user` availability), `gh release create`). Expect to adjust them on the first runs.
+The workflows cannot run outside GitHub. Locally verified: `actionlint` (v1.7.12) is clean, `scripts/check-version.sh` and `scripts/changelog-notes.sh`, the commands of the lint, test and GUI jobs, and the `cargo cyclonedx` invocation. Not run: the hosted-runner steps themselves (the Windows jobs and `scripts/build-msi.ps1` / `smoke-msi.ps1` (PowerShell syntax checked and `sesa.wxs` compiled and linked with WiX 3.14 under mono, no MSI built), the RPM jobs and the `tauri build --bundles rpm` output (desktop file name, dependency list) on the runner, rust-cache paths, `taiki-e/install-action`, `tauri build` bundling for `.deb`/`.AppImage`, the Docker static build on a runner, the whole `deb` job of `ci.yml` (lintian version on the runner, `pkaction` and `systemd-analyze verify --user` availability), `gh release create`), the MSI signing step, the `winget` job and the in-app update itself (needs a signed release newer than an installed one). Expect to adjust them on the first runs.

@@ -125,7 +125,7 @@ The approver role is enforced by the daemon (S1a, [ADR 0023](docs/adr/0023-appro
 
 ## Releases and CI
 
-GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a prerelease with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, the Windows 11 MSI and a zip of the Windows programs, `SHA256SUMS` and CycloneDX SBOMs. Procedure and details: [docs/release.md](docs/release.md). Downloads on the [releases page](https://github.com/ddimension/sesa/releases).
+GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)): `.github/workflows/ci.yml` checks formatting, clippy, tests and the GUI on every push to `main` and pull request; a push to `main` with a new version (or a pushed tag `vX.Y.Z`) runs `.github/workflows/release.yml`, which publishes a release with `sesa` and `sesad` (glibc and static musl tarballs), the GUI as `.deb`, `.AppImage` and `.rpm`, the Debian and AlmaLinux 10 (RPM) packages of `sesa`, the Windows 11 MSI and a zip of the Windows programs, `SHA256SUMS` and CycloneDX SBOMs. The GUI announces new releases; on Windows it can install them after checking their signature ([ADR 0041](docs/adr/0041-update-notifications-and-signed-updates.md); `[update] check = false` switches it off). Procedure and details: [docs/release.md](docs/release.md). Downloads on the [releases page](https://github.com/ddimension/sesa/releases).
 
 ## Documentation
 

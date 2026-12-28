@@ -196,10 +196,29 @@ pub async fn run(opts: Opts) -> Vec<Check> {
         );
     }
     v.extend(local::gui(&opts.paths, info, daemon.as_ref(), path_env.as_deref()).await);
+    v.extend(update_check(&opts.paths));
     v.extend(config_checks(&opts.paths, info));
     v.extend(hubs::hub_side(&opts.paths, info, daemon.is_some()));
     v.extend(hubs::desktop_side(&opts, info, daemon.is_some()).await);
     v
+}
+
+/// `update.available` from what the GUI saw last; the doctor itself asks nobody.
+fn update_check(p: &Resolved) -> Option<Check> {
+    let current = sesa_core::version::current();
+    let release = crate::update::available(&p.config_file, &p.state_dir, &current)?;
+    let how = if cfg!(windows) {
+        "use \"Install update\" on the Status page of the sesa GUI"
+    } else {
+        "see the Status page of the sesa GUI or docs/install-linux.md, \"Updates\""
+    };
+    Some(
+        Check::info(
+            "update.available",
+            format!("sesa {} is available (this is {current})", release.version),
+        )
+        .fix(how),
+    )
 }
 
 /// The systemd user unit `sesad.service` (for `sesa hub setup`).

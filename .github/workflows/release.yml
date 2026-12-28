@@ -1,5 +1,5 @@
 # Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, the Windows MSI, checksums and an SBOM and publish them
-# as a GitHub prerelease. See docs/release.md. Nothing is built or published unless the tag matches the version
+# as the latest GitHub release. See docs/release.md. Nothing is built or published unless the tag matches the version
 # declared in the repository (scripts/check-version.sh) and CHANGELOG.md has a section for it.
 name: Release
 
@@ -17,6 +17,13 @@ on:
     secrets:
       # a called workflow sees only the secrets its caller passes on
       APT_REPO_DISPATCH_TOKEN:
+        required: false
+      # signs the MSI for the in-app update (ADR 0041)
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
+        required: false
+      WINGET_TOKEN:
         required: false
 
 permissions:
@@ -283,6 +290,21 @@ jobs:
         run: |
           $msi = (Get-ChildItem dist\*.msi).FullName
           ./scripts/smoke-msi.ps1 -Msi $msi -LogDir msi-logs -ExpectRemote
+      # The signature of the Tauri updater (minisign), not an Authenticode signature. Without the
+      # secret (forks) the release has no .sig and no latest.json.
+      - name: Sign the MSI for the in-app update
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; the MSI is not signed for in-app updates"
+            exit 0
+          fi
+          # --app-version: clients require the signature to name the version (requireSignedVersion)
+          tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_x64.msi"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
@@ -294,6 +316,7 @@ jobs:
           name: asset-windows
           path: |
             dist/*.msi
+            dist/*.msi.sig
             dist/*.zip
           if-no-files-found: error
 
@@ -364,13 +387,16 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: publish GitHub prerelease
+    name: publish GitHub release
     needs: [verify, build-gnu, build-musl, build-gui, build-windows, smoke-rpm, sbom]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       # Only this workflow's assets: called by CI, the run also holds the artifacts of the CI jobs.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -381,9 +407,15 @@ jobs:
           name: release-notes
           path: release-notes
       - name: Checksums
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
         run: |
           mkdir -p assets
           find artifacts -type f -exec cp {} assets/ \;
+          sig="assets/sesa_${VERSION}_x64.msi.sig"
+          if [ -f "$sig" ]; then
+            scripts/latest-json.sh "$VERSION" "$sig" release-notes/notes.md > assets/latest.json
+          fi
           cd assets
           sha256sum -- * > ../SHA256SUMS
           mv ../SHA256SUMS .
@@ -395,11 +427,16 @@ jobs:
           VERSION: ${{ needs.verify.outputs.version }}
           GH_REPO: ${{ github.repository }}
         run: |
+          # a suffixed version (0.5.0-rc1) stays a prerelease, so the updater never offers it
+          case "$VERSION" in
+            *-*) kind=(--prerelease) edit=(--prerelease) ;;
+            *) kind=(--latest) edit=(--prerelease=false --latest) ;;
+          esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" --prerelease --title "sesa $VERSION" --notes-file release-notes/notes.md
+            gh release edit "$TAG" "${edit[@]}" --title "sesa $VERSION" --notes-file release-notes/notes.md
             gh release upload "$TAG" assets/* --clobber
           else
-            gh release create "$TAG" assets/* --verify-tag --prerelease --title "sesa $VERSION" \
+            gh release create "$TAG" assets/* --verify-tag "${kind[@]}" --title "sesa $VERSION" \
               --notes-file release-notes/notes.md
           fi
       # Publish the .deb files in the APT repository (ddimension/debian_repository,
@@ -418,3 +455,40 @@ jobs:
           jq -n '{event_type: "release-import", client_payload: {repo: "ddimension/sesa"}}' |
             GH_TOKEN=$TOKEN gh api repos/ddimension/debian_repository/dispatches --input - \
             || echo "::warning::could not trigger the APT repository import; the import every 6 hours will pick it up"
+
+  # Proposes the new version to winget-pkgs. Only updates a package that is already there; the first
+  # submission is made by hand (docs/release.md).
+  winget:
+    name: winget update
+    needs: [verify, release]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Submit the version with wingetcreate
+        shell: pwsh
+        env:
+          # read by wingetcreate, so that it is on no command line
+          WINGET_CREATE_GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          if (-not $env:WINGET_CREATE_GITHUB_TOKEN) {
+            Write-Host '::notice::WINGET_TOKEN is not set; nothing is submitted to winget'
+            exit 0
+          }
+          gh api repos/microsoft/winget-pkgs/contents/manifests/d/ddimension/sesa --silent
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::notice::ddimension.sesa is not (yet) found in winget-pkgs; submit the first version by hand'
+            exit 0
+          }
+          $tool = Join-Path $env:RUNNER_TEMP 'wingetcreate.exe'
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile $tool
+          # it receives a token: only run what Microsoft signed
+          $signature = Get-AuthenticodeSignature $tool
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+            throw 'wingetcreate.exe is not signed by Microsoft'
+          }
+          $url = "https://github.com/$env:REPO/releases/download/v$env:VERSION/sesa_$($env:VERSION)_x64.msi"
+          & $tool update ddimension.sesa --version $env:VERSION --urls $url --submit
+          exit $LASTEXITCODE

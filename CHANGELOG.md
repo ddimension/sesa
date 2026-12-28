@@ -5,10 +5,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Update notification ([ADR 0041](docs/adr/0041-update-notifications-and-signed-updates.md)): `sesa-gui` reads `latest.json` of the latest GitHub release after start and daily, announces a newer version once and shows it with its release notes on the Status page; `sesa doctor` reports it (`update.available`). Opt out with `[update] check = false` (no request at all).
+- Windows: **Install update** on the Status page downloads the MSI of the new release, verifies its minisign signature and runs it (UAC prompt; `sesad` is restarted). Releases carry `sesa_X.Y.Z_x64.msi.sig` and `latest.json`. From the version that first contains this, later releases can be installed with one click.
+- Release workflow: proposes new versions to winget (`ddimension.sesa`) once the package is accepted and `WINGET_TOKEN` is set.
 - `[[account]] remember_two_factor` (default `true`): set to `false` to be asked for the TOTP code at every sign-in. The remember token is now removed when the account is removed from the configuration.
 - `ssh_exec` / `sesa ssh`: secrets and `files` work against Windows hosts with `cmd` or PowerShell as the login shell (no Git Bash needed), through a fixed `powershell -EncodedCommand` bootstrap that receives its script, with the command, over stdin (no extra length limit, and the command is not in the remote process command line; `cmd.exe` still limits a `cmd` command to about 8000 characters). New `shell` parameter / `--shell`; by default the shell the facts probe detected (shown by `list_hosts` and `sesa hosts show`). The approved string carries `--shell cmd|powershell` for such runs, so grant patterns made for these hosts without the marker no longer match. A failed POSIX run that looks like Windows says which parameter to pass. The facts probe command changed (it starts with `echo %OS%`); run `sesa hosts probe <host>` once for hosts recorded before. Update daemon and clients together. `ssh_su_exec` is refused for Windows shells.
 - CI: `scripts/build-static.sh` retries the image build (the base image mirror fails now and then).
 - Docs: step-by-step installation guides from zero including Claude Code for [Linux](docs/install-linux.md) and [Windows 11](docs/install-windows.md), linked from the README.
+
+### Changed
+- Releases are published as normal GitHub releases marked "latest" instead of prereleases; a version with a suffix (`0.5.0-rc1`) stays a prerelease and is never offered as an update.
 
 ### Fixed
 - TOTP code asked again and again: a server or proxy that was just restarting (HTTP 404, 502, 503 on the token refresh) counted as "session expired", sesa dropped its refresh token and the next unlock was a full sign-in with two-factor code. Only a refusal (400/401) ends the session now. The log also says whether a remember token was stored or the server returned none.

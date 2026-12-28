@@ -1651,3 +1651,12 @@ export interface RekeyPreview {
   old: HostKeyInfo[];
   new: HostKeyInfo[];
 }
+
+export interface UpdateInfo {
+  version: string;
+  current: string;
+  /** First lines of the release notes. */
+  notes: string;
+  url: string;
+  install: 'msi' | 'windows' | 'deb' | 'rpm' | 'appimage' | 'other';
+}

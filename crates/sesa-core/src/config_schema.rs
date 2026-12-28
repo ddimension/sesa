@@ -130,6 +130,11 @@ pub const SECTIONS: &[SectionInfo] = &[
         help: "Daemon start and login with device.",
     },
     SectionInfo {
+        id: "update",
+        title: "Updates",
+        help: "Notification about new releases.",
+    },
+    SectionInfo {
         id: "policy",
         title: "Policy",
         help: "Limits for grants and approvals.",
@@ -639,6 +644,12 @@ const DEFS: &[Def] = &[
         "device_login_timeout_secs",
         k_secs_day,
         "How long \"login with device\" waits for the approval on the other device.",
+    ),
+    // update
+    def(
+        "update.check",
+        k_bool,
+        "The GUI asks github.com for the latest release at start and once a day and notifies about a newer version. false: no request at all.",
     ),
     // policy
     def(

@@ -392,3 +392,6 @@ jobs:
       tag: ${{ needs.auto-tag.outputs.tag }}
     secrets:
       APT_REPO_DISPATCH_TOKEN: ${{ secrets.APT_REPO_DISPATCH_TOKEN }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}

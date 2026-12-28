@@ -6,6 +6,11 @@
       "help": "Daemon start and login with device."
     },
     {
+      "id": "update",
+      "title": "Updates",
+      "help": "Notification about new releases."
+    },
+    {
       "id": "policy",
       "title": "Policy",
       "help": "Limits for grants and approvals."
@@ -144,6 +149,23 @@
       "help": "How long \"login with device\" waits for the approval on the other device.",
       "guarded": true,
       "guard_key": "device_login_timeout",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": false
+    },
+    {
+      "key": "update.check",
+      "section": "update",
+      "kind": {
+        "type": "bool"
+      },
+      "default": true,
+      "nullable": false,
+      "null_label": null,
+      "unit": null,
+      "help": "The GUI asks github.com for the latest release at start and once a day and notifies about a newer version. false: no request at all.",
+      "guarded": false,
+      "guard_key": null,
       "restart": false,
       "relay_only": false,
       "host_specific": false

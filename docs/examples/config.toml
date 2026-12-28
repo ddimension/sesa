@@ -184,6 +184,11 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [sync]
 # poll_interval = "5m"          # 30s..1h
 
+# Update notification of the GUI (ADR 0041): one GET to github.com at start and once a day for
+# the latest release. false = no request at all. Not guarded.
+# [update]
+# check = true
+
 # Relay mode on a REMOTE host (ADR 0016, docs/integration/remote-ssh.md). Present = the CLI
 # starts `sesad --relay` (no vault) that forwards agent connections to the laptop daemon through
 # an SSH-forwarded socket (ssh -R <upstream>:<laptop sesad.sock>). Pair once: `sesa relay pair`.

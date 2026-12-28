@@ -43,6 +43,8 @@ tokio = { version = "1", default-features = false, features = ["rt", "sync", "ti
 
 [target.'cfg(windows)'.dependencies]
 sesa-platform = { path = "../sesa-platform" }
+# installs the signed MSI of a new release (ADR 0041)
+tauri-plugin-updater = { version = "2.14", default-features = false, features = ["rustls-tls", "system-proxy"] }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Security",

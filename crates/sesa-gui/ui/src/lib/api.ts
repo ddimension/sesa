@@ -57,6 +57,7 @@ import type {
   SendResult,
   RemoteAddOutcome,
   RemotesList,
+  UpdateInfo,
   HubTargets,
   HubAttachPlan,
   HubAttachResult,
@@ -193,6 +194,10 @@ export interface Api {
   /** Enables/disables quick unlock; a `pin` wraps the key now (account must be unlocked). */
   setQuickUnlock(account: string, enable: boolean, method?: QuickMethod, pin?: string, lifetimeSecs?: number): Promise<void>;
   openUrl(url: string): Promise<void>;
+  /** A newer release, if the update check is on and knows one (ADR 0041). */
+  updateInfo(): Promise<UpdateInfo | null>;
+  /** Windows MSI installs only: installs it; returns only on failure. */
+  updateInstall(): Promise<void>;
   settingsInfo(): Promise<SettingsView>;
   /** Schema of config.toml (sections, types, defaults, help, guarded flags). */
   settingsSchema(): Promise<SettingsSchema>;

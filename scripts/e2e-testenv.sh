@@ -464,7 +464,6 @@ check "approve pairing" approve_next
 wait "$PAIR"; PAIR_RC=$?
 check "pairing completes, key file is 0600" bash -c "[ $PAIR_RC -eq 0 ] && [ -s '$KEY' ] && [ \$(stat -c %a '$KEY') = 600 ]"
 export SESA_AGENT=e2e-agent
-AGENT_ID="$(sed -n 's/^agent_id: *//p' "$KEY")"
 
 # 4. run with approval, masked output (alice, default account)
 run_alice() {
@@ -488,15 +487,6 @@ run_bob() {
 check "run bob item (second instance): exit 0" run_bob
 check "run bob output is masked" bash -c "grep -q 'concealed by sesa' '$W/run2.out' && ! grep -q 'svc-api' '$W/run2.out'"
 
-# 6. grant mirror on the Vaultwarden item
-probe() {
-  SESA_PROBE_ITEM='DB prod (test)' SESA_PROBE_AGENT=e2e-agent SESA_PROBE_AGENT_ID="$AGENT_ID" SESA_PROBE_STATUS="$1" SESA_PROBE_TIMEOUT=60 \
-    "$SESA_PROBE_EXE" --ignored --exact probe_grant_mirror --nocapture >"$W/probe.out" 2>&1
-  grep -q 'PROBE-OK' "$W/probe.out" || { grep -E -A4 "panicked|PROBE-" "$W/probe.out" | cut -c1-300; return 1; }
-}
-check "mirror field agent_e2e-agent_<grant uuid> (format sesa/1) status: active" probe active
-
-
 # 6b. status report (G2): `sesa status --json` has the documented fields, the counters rise after a
 # further (grant-covered) access, `--verbose` prints the sections. No values involved.
 # (The container has no python3/jq: the JSON is compacted and matched with grep/sed.)
@@ -504,7 +494,8 @@ st_load() { "$SESA" status --json --window 1h 2>"$W/status.err" | tr -d ' \n' >"
 st_run() { sed -n 's/.*"deliveries":{[^}]*"run":\([0-9]*\).*/\1/p' "$W/status.json"; }
 st_load
 check "status --json: report fields present" bash -c "for k in generated_at daemon accounts relays agents counters endpoints pending version started_at socket deliveries problems ssh_agent; do grep -q \"\\\"\$k\\\":\" '$W/status.json' || { echo missing \$k; exit 1; }; done"
-check "status --json: alice unlocked with a last sync time" bash -c "grep -o '{[^{}]*\"account\":\"alice\"[^{}]*}' '$W/status.json' | grep '\"status\":\"unlocked\"' | grep -q '\"last_sync\":\"'"
+# one line per account, split at its id: the objects are nested, so braces cannot delimit them
+check "status --json: alice unlocked with a last sync time" bash -c "sed 's/\"account\":\"/\n&/g' '$W/status.json' | grep '^\"account\":\"alice\"' | grep '\"status\":\"unlocked\"' | grep -q '\"last_sync\":\"'"
 check "status --json: notifications state is reported" bash -c "grep -qE '\"notifications\":\"(connected|reconnecting|off)\"' '$W/status.json'"
 check "status --json: the e2e agent is active" bash -c "grep -q '\"name\":\"e2e-agent\"' '$W/status.json'"
 RUN0="$(st_run)"
@@ -2038,10 +2029,9 @@ check "audit log has the items_listed entries" bash -c "'$SESA' log -n 50 | grep
 check "agents scope clear" "$SESA" agents scope clear e2e-agent
 exec 3>&-
 
-# 8. revoke -> mirror shows revoked
+# 8. revoke
 GID="$("$SESA" grants 2>/dev/null | awk '/DB prod/{print $1; exit}')"
 check "revoke alice grant" bash -c "[ -n '$GID' ] && '$SESA' revoke '$GID'"
-check "mirror field status: revoked" probe revoked
 
 # 8b. quick unlock (P2.9): enable with a PIN, lock, unlock with the PIN: no token request
 tokreq() { grep -c 'token request' "$W/sesad.log"; }

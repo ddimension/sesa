@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { LOCAL, type AccountInput, type ApprovalFocus, type Api, type Unsubscribe } from './api';
-import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant } from './types';
+import type { HostInfo, RekeyPreview, ConnState, DaemonVersionStatus, InboxEntry, PlacedItem, Placement, AccountPlacements, CreateGrantInput, DaemonEvent, PendingConfig, Grant, GrantChanges, LoginEvent, MapEntry, PendingApproval, QuickMethod, QuickUnlockOutcome, SendDecisionInput, SendInfo, SendResult, HubTargets, HubAttachPlan, HubAttachResult, SelfStatus, DoctorCheck, StatusReport, GrantsRekeyed, GrantsAdoptReport, AdoptSelection, PurgedGrant, UpdateInfo } from './types';
 
 function on<T>(name: string, cb: (payload: T) => void): Promise<Unsubscribe> {
   return listen<T>(name, (e) => cb(e.payload));
@@ -106,6 +106,8 @@ export class TauriApi implements Api {
   setQuickUnlock = (account: string, enable: boolean, method?: QuickMethod, pin?: string, lifetimeSecs?: number) =>
     this.l<void>('set_quick_unlock', { account, enable, method: method ?? null, pin: pin ?? null, lifetimeSecs: lifetimeSecs ?? null });
   openUrl = (url: string) => this.p<void>('open_url', { url });
+  updateInfo = () => this.l<UpdateInfo | null>('update_info');
+  updateInstall = () => this.l<void>('update_install');
   settingsInfo = () => this.l<Awaited<ReturnType<Api['settingsInfo']>>>('settings_info');
   settingsSchema = () => this.p<Awaited<ReturnType<Api['settingsSchema']>>>('settings_schema');
   settingsGet = () => this.t<Awaited<ReturnType<Api['settingsGet']>>>('settings_get');

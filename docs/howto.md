@@ -54,7 +54,7 @@ Step-by-step guides from zero, including Claude Code: [Linux](install-linux.md),
 
 ### From a GitHub release
 
-A tag `vX.Y.Z` publishes a prerelease with these assets (details: [release.md](release.md)):
+A tag `vX.Y.Z` publishes a release with these assets (details: [release.md](release.md)):
 
 **Debian / Ubuntu (amd64), recommended:** the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) carries every release (`sesa`: `sesad` + `sesa` in `/usr/bin`, polkit policy, systemd user unit; `sesa-gui`); updates come with `apt upgrade`:
 

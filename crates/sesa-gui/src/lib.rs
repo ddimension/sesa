@@ -11,6 +11,7 @@ pub mod os;
 pub mod pages;
 pub mod remotes;
 pub mod source;
+pub mod update;
 pub mod windows;
 
 /// Command line: `--version`, `--help`, `--background`. Returns the exit code if the process

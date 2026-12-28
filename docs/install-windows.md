@@ -97,6 +97,17 @@ What happens:
 
 Details: [operations](operations.md#install-upgrade-and-remove-on-windows).
 
+## 7. Updates
+
+The sesa GUI checks `github.com` for a new release after start and once a day, notifies you and shows it on the **Status** page. **Install update** there downloads the MSI, checks its signature and runs it: confirm the administrator prompt; `sesad` and all sesa programs are stopped (accounts lock, reconnect the MCP server afterwards) and the GUI starts again. A copy run from the zip is only notified. To switch the check off: `sesa config set update.check false` (or Settings, Updates).
+
+**winget** (once the package is accepted):
+
+```powershell
+winget install ddimension.sesa
+winget upgrade ddimension.sesa
+```
+
 ## Troubleshooting
 
 | Symptom | Fix |

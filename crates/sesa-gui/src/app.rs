@@ -339,11 +339,15 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
 /// Runs the application until the user quits.
 pub fn run(background: bool) {
     crate::hints::init_start();
-    let result = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             let _ = windows::open_dashboard(app);
         }))
-        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_notification::init());
+    // The updater only installs, and only the MSI: the notification is our own fetch (ADR 0041).
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    let result = builder
         .invoke_handler(tauri::generate_handler![
             commands::connection,
             commands::status,
@@ -399,6 +403,8 @@ pub fn run(background: bool) {
             commands::close_approval,
             commands::release_approval,
             commands::app_info,
+            crate::update::update_info,
+            crate::update::update_install,
             pages::pick_output,
             pages::profile_list,
             pages::profile_load,
@@ -469,6 +475,7 @@ pub fn run(background: bool) {
             let core = Core::new(paths, sink);
             app.manage(core.clone());
             app.manage(Arc::new(Logins::default()));
+            tauri::async_runtime::spawn(crate::update::run(handle.clone(), core.clone()));
             let starter = core.clone();
             tauri::async_runtime::spawn(async move {
                 // Start sesad if it is not running (config `autostart_daemon`, once at startup).

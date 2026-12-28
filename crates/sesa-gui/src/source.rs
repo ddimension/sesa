@@ -156,6 +156,9 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("mapping_suggest", Pure),
     ("open_url", Pure),
     ("app_info", Pure),
+    // --- updates of this computer's GUI
+    ("update_info", LocalOnly),
+    ("update_install", LocalOnly),
     // --- usability hints, doctor and the attach wizard's terminal (this computer only)
     ("app_self_status", LocalOnly),
     ("dismiss_hint", LocalOnly),
@@ -235,6 +238,7 @@ mod tests {
             include_str!("pages.rs"),
             include_str!("hubs.rs"),
             include_str!("hints.rs"),
+            include_str!("update.rs"),
         ]
         .into_iter()
         .flat_map(commands_in)

@@ -13,6 +13,16 @@
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBQ0E1REQ2NjREOUM1NDkKUldSSnhkbGsxbDNLQ3EyK2R3b3ZjRTRpNVF2aUVOWTFSWExvNm9LTXhacXpQVzlEbHYzdDdCWnMK",
+      "endpoints": ["https://github.com/ddimension/sesa/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": false,
     "icon": ["icons/icon.png", "icons/icon.ico"]

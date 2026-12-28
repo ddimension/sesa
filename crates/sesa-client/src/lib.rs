@@ -37,6 +37,7 @@ pub mod su;
 pub mod su_secrets;
 pub mod sys;
 pub mod token;
+pub mod update;
 pub mod valuefile;
 pub mod verify;
 

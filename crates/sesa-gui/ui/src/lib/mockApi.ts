@@ -79,6 +79,7 @@ import type {
   OidcCaller,
   SshSignInfo,
   UnlockMethod,
+  UpdateInfo,
 } from './types';
 
 export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain', 'findings', 'findingsrunning', 'findingsfailed', 'findingsdeep', 'sshexec', 'sshexecfindings'] as const;
@@ -1479,6 +1480,12 @@ export class MockApi implements Api {
   loginInput = async (): Promise<void> => {};
   loginCancel = async (): Promise<void> => {};
   openUrl = async (): Promise<void> => {};
+  // layout harness: `?mock&update=deb` (or msi, rpm, ...) shows the update banner
+  updateInfo = async (): Promise<UpdateInfo | null> => {
+    const install = new URLSearchParams(location.search).get('update') as UpdateInfo['install'] | null;
+    return install ? { version: '9.9.9', current: '0.4.0', notes: '### Added\n- Something new.', url: 'https://github.com/ddimension/sesa/releases', install } : null;
+  };
+  updateInstall = async (): Promise<void> => {};
   settingsInfo = async (): Promise<SettingsView> => SETTINGS;
   // Settings editor: `?weaken` makes every guarded change away from the initial values a held (weakening) change.
   private mockCfg = mockValues();

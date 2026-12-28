@@ -920,6 +920,21 @@ impl SyncConfig {
     }
 }
 
+/// `[update]`: the notification about new releases (ADR 0041).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateConfig {
+    /// The GUI asks GitHub for the latest release at start and daily (default true). Not
+    /// guarded.
+    pub check: bool,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self { check: true }
+    }
+}
+
 /// Sharing a secret with a third party through a Bitwarden Send (P2.12, ADR 0015).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1807,6 +1822,8 @@ pub struct Config {
     pub send: SendConfig,
     /// Vault sync polling fallback.
     pub sync: SyncConfig,
+    /// Update notification of the GUI.
+    pub update: UpdateConfig,
     /// Relay mode (remote host); `None` = normal daemon.
     pub relay: Option<RelayConfig>,
     /// Hub mode (headless `sesad --hub`, outbound tunnels to gateways, ADR 0027); `None` = no
@@ -1845,6 +1862,7 @@ impl Default for Config {
             limits: LimitsConfig::default(),
             send: SendConfig::default(),
             sync: SyncConfig::default(),
+            update: UpdateConfig::default(),
             relay: None,
             hub: None,
             ssh_forward: SshForwardConfig::default(),

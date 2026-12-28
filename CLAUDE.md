@@ -44,3 +44,5 @@ Current status, open decisions and next candidates: `docs/roadmap.md` (section "
 ## Credentials via sesa
 
 - `GitHub token sesa APT dispatch` (sesa item): token that lets the sesa release workflow trigger the APT import in `ddimension/debian_repository`. The same value is the GitHub Actions secret `APT_REPO_DISPATCH_TOKEN` in `ddimension/sesa`; rotate both together. Not needed locally.
+- `sesa updater signing key` (password) and `sesa updater signing private key` (private key): Tauri updater minisign key; same values as the GitHub Actions secrets `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` / `TAURI_SIGNING_PRIVATE_KEY` in `ddimension/sesa`; rotate together. A new key pair needs the new `pubkey` in `crates/sesa-gui/tauri.conf.json`, and installed clients then reject updates signed with it (ADR 0041).
+- `WINGET_TOKEN` (planned): the user's GitHub classic PAT with `public_repo` for winget-pkgs submissions; GitHub Actions secret of `ddimension/sesa`.

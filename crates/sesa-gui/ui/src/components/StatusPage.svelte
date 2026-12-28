@@ -12,6 +12,7 @@
   import RemotesSection from './RemotesSection.svelte';
   import SetupCheck from './SetupCheck.svelte';
   import LoginDialog from './LoginDialog.svelte';
+  import UpdateBanner from './UpdateBanner.svelte';
   import { needsLogin, SESSION_EXPIRED_LABEL } from '../lib/hints';
   import ConfirmDialog from './ConfirmDialog.svelte';
   import {
@@ -169,6 +170,7 @@
 {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
 
 <div class="scroll body">
+<UpdateBanner {api} />
 <SetupCheck {api} {store} />
 {#if store.hubs.length > 0}<h2 class="srchead">This computer</h2>{/if}
 {#if !report}

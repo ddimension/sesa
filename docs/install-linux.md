@@ -84,6 +84,16 @@ What happens:
 - **Upgrade:** `sudo apt update && sudo apt install --only-upgrade sesa sesa-gui`, then `systemctl --user restart sesad` (locks all accounts) and quit and restart the GUI (closing the window keeps it running). A running Claude Code keeps the old `sesa mcp`: reconnect it (`/mcp`, sesa, Reconnect) or restart Claude Code.
 - **Remove:** `systemctl --user disable --now sesad; sudo apt remove sesa sesa-gui`. Configuration (`~/.config/sesa`) and state (`~/.local/state/sesa`) stay; delete them by hand for a clean slate.
 
+## 7. Updates
+
+The sesa GUI checks `github.com` for a new release after start and once a day, notifies you and shows it on the **Status** page with the way to update:
+
+- APT: `sudo apt update && sudo apt install --only-upgrade sesa sesa-gui` (the repository can be a few hours behind the release).
+- AlmaLinux / EL: download both RPMs from the release page, `sudo dnf install ./sesa-*.rpm`.
+- AppImage: download the new file and replace the old one.
+
+Then restart the daemon and the GUI (see above). To switch the check off: `sesa config set update.check false` (or Settings, Updates). `sesa doctor` shows `update.available` when the GUI has seen a newer release.
+
 ## Troubleshooting
 
 | Symptom | Fix |
