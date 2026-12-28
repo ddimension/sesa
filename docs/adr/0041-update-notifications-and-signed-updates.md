@@ -24,7 +24,7 @@ The check is one `GET` of a public file on `github.com` (which redirects to GitH
 ## Key handling
 
 - Private key and password are the GitHub Actions secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` of `ddimension/sesa`, with a copy in the maintainer's vault. Without them (forks) a release has no `.sig` and no `latest.json`.
-- Public key id `0ACA5DD664D9C549`.
+- Public key id `07113D08607C2622`.
 - **Rotation** needs a new key pair and the new `pubkey` in `tauri.conf.json`. Installed versions trust only the old key and reject updates signed with the new one: ship one release signed with the old key that carries the new public key, or ask users to install the next MSI by hand (the only way after a key loss or leak).
 
 ## Limits

@@ -15,7 +15,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBBQ0E1REQ2NjREOUM1NDkKUldSSnhkbGsxbDNLQ3EyK2R3b3ZjRTRpNVF2aUVOWTFSWExvNm9LTXhacXpQVzlEbHYzdDdCWnMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA3MTEzRDA4NjA3QzI2MjIKUldRaUpueGdDRDBSQjJjQWR3cnp5ODRqT01hZGxFd3ZsMzJ6MlE1OFNjd1hWb3dzbW5lTWdrMTAK",
       "endpoints": ["https://github.com/ddimension/sesa/releases/latest/download/latest.json"],
       "requireSignedVersion": true,
       "windows": {
