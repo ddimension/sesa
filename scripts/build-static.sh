@@ -32,6 +32,7 @@ source "$SCRIPT_DIR/container.sh"
 command -v docker >/dev/null || fail "docker or podman is required for the static build (or use --no-static with build.sh)"
 cd "$PROJECT_DIR"
 
+source "$SCRIPT_DIR/docker-image.sh"
 IMAGE="sesa-build-musl:alpine"
 DOCKERFILE="contrib/build/Dockerfile.musl"
 R="$SESA_RELEASE_ROOT"
@@ -43,16 +44,7 @@ WANT="$(sha256sum "$DOCKERFILE" | cut -d' ' -f1)"
 HAVE="$(docker image inspect "$IMAGE" --format '{{ index .Config.Labels "sesa.dockerfile" }}' 2>/dev/null || true)"
 if [ "$HAVE" != "$WANT" ]; then
   info "Building image $IMAGE (first run takes a minute)"
-  # the registry mirror fails now and then (HTTP errors on the base image): retry
-  ok=0
-  for attempt in 1 2 3; do
-    if docker build -q --label "sesa.dockerfile=$WANT" -f "$DOCKERFILE" -t "$IMAGE" contrib/build >/dev/null; then
-      ok=1
-      break
-    fi
-    [ "$attempt" -lt 3 ] && { info "docker build failed (attempt $attempt), retrying in $((attempt * 20)) s"; sleep $((attempt * 20)); }
-  done
-  [ "$ok" = 1 ] || fail "docker build failed"
+  build_image "$IMAGE" "$DOCKERFILE" "$WANT" || fail "docker build failed"
 fi
 
 VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)"

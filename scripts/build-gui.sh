@@ -33,6 +33,7 @@ source "$SCRIPT_DIR/container.sh"
 command -v docker >/dev/null || fail "docker or podman is required for the GUI build"
 cd "$PROJECT_DIR"
 
+source "$SCRIPT_DIR/docker-image.sh"
 IMAGE="sesa-build-gui:trixie"
 DOCKERFILE="contrib/build/Dockerfile.gui"
 R="$SESA_RELEASE_ROOT"
@@ -45,8 +46,7 @@ WANT="$(sha256sum "$DOCKERFILE" | cut -d' ' -f1)"
 HAVE="$(docker image inspect "$IMAGE" --format '{{ index .Config.Labels "sesa.dockerfile" }}' 2>/dev/null || true)"
 if [ "$HAVE" != "$WANT" ]; then
   info "Building image $IMAGE (first run takes a few minutes)"
-  docker build -q --label "sesa.dockerfile=$WANT" -f "$DOCKERFILE" -t "$IMAGE" contrib/build >/dev/null \
-    || fail "docker build failed"
+  build_image "$IMAGE" "$DOCKERFILE" "$WANT" || fail "docker build failed"
 fi
 
 VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)"

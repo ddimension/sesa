@@ -1,9 +1,11 @@
 # Build container for the Tauri GUI (crates/sesa-gui). Debian 13 = host distribution, so the
 # resulting binary links against the same glibc/webkit2gtk-4.1 runtime libraries as the host.
 # Build: scripts/build-gui.sh (tag sesa-build-gui:trixie). See docs/adr/0006-gui-build-container.md.
-FROM docker.io/library/node:26-trixie-slim AS node
+# LIBRARY: registry mirror of the Docker library images (scripts/docker-image.sh).
+ARG LIBRARY=mirror.gcr.io/library
+FROM ${LIBRARY}/node:26-trixie-slim AS node
 
-FROM debian:trixie
+FROM ${LIBRARY}/debian:trixie
 
 ARG RUST_TOOLCHAIN=1.101.0
 ENV DEBIAN_FRONTEND=noninteractive \
