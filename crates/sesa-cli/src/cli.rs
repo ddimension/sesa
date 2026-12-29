@@ -996,7 +996,7 @@ pub struct DecideArgs {
     /// Extend this existing grant of the agent instead of creating a new grant
     #[arg(long, value_name = "GRANT")]
     pub extend: Option<String>,
-    /// Note; use `reprompt-confirmed` for items requiring a master password re-prompt
+    /// Note for the decision (master password re-prompt items need none: it is added)
     #[arg(long)]
     pub note: Option<String>,
     /// New grants: every use of the grant needs a fresh confirmation
@@ -1089,7 +1089,7 @@ pub struct ApproveArgs {
     /// Pairing only: give the new agent no search scope
     #[arg(long, requires = "request_id", conflicts_with = "scope")]
     pub no_scope: bool,
-    /// Note; `reprompt-confirmed` for re-prompt items
+    /// Note for the decision (re-prompt items need none: it is added)
     #[arg(long, requires = "request_id")]
     pub note: Option<String>,
     /// New grants: every use of the grant needs a fresh confirmation
@@ -1252,7 +1252,7 @@ pub struct GrantAddArgs {
     /// Bind to a relay host (`*` = any caller, local or remote); default: the agent's host
     #[arg(long, value_name = "HOST")]
     pub host: Option<String>,
-    /// `reprompt-confirmed` for items that require a master password re-prompt
+    /// Note (master password re-prompt items need none: it is added)
     #[arg(long)]
     pub note: Option<String>,
     /// Every use of the grant needs a fresh confirmation (`--confirm-each-use=false` = off)
@@ -1301,7 +1301,7 @@ pub struct GrantDuplicateArgs {
     /// Bind the copy to this relay host (`*` = any); default: the original's
     #[arg(long, value_name = "HOST")]
     pub host: Option<String>,
-    /// `reprompt-confirmed` for items that require a master password re-prompt
+    /// Note (master password re-prompt items need none: it is added)
     #[arg(long)]
     pub note: Option<String>,
     /// Container binding of the copy (replaces the original's)

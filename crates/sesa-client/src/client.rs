@@ -641,6 +641,16 @@ pub struct SearchPage {
     pub next_cursor: Option<String>,
 }
 
+/// Note the daemon requires to approve or create a grant for a master password re-prompt item.
+/// The approver's own action is the confirmation, so the clients add it themselves.
+pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
+
+/// True if the daemon refused only because the re-prompt note is missing (it refuses before
+/// it changes anything, so the call can be repeated with the note).
+fn wants_reprompt_note(note: Option<&str>, e: &Error) -> bool {
+    note.is_none() && e.to_string().contains(REPROMPT_NOTE)
+}
+
 /// Parameters of an approver-created grant (`sesa grants add`).
 #[derive(Debug, Clone)]
 pub struct CreateGrantParams {
@@ -2248,6 +2258,37 @@ impl Client {
     /// Fails if the daemon is unreachable or refuses the request.
     pub async fn review_deep(&self, request_id: RequestId) -> Result<()> {
         self.call_ok(Request::ReviewDeep { request_id }).await
+    }
+
+    /// [`Self::decide`], repeated once with [`REPROMPT_NOTE`] if the daemon refuses an
+    /// approval without a note because of a re-prompt item. A given note is left alone.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is unreachable or refuses the request.
+    pub async fn decide_confirming(&self, mut d: DecideParams) -> Result<()> {
+        match self.decide(d.clone()).await {
+            Err(e) if d.approve && wants_reprompt_note(d.note.as_deref(), &e) => {
+                d.note = Some(REPROMPT_NOTE.into());
+                self.decide(d).await
+            }
+            r => r,
+        }
+    }
+
+    /// [`Self::create_grant`] with the same re-prompt handling as [`Self::decide_confirming`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon is unreachable or refuses the request.
+    pub async fn create_grant_confirming(&self, mut p: CreateGrantParams) -> Result<Grant> {
+        match self.create_grant(p.clone()).await {
+            Err(e) if wants_reprompt_note(p.note.as_deref(), &e) => {
+                p.note = Some(REPROMPT_NOTE.into());
+                self.create_grant(p).await
+            }
+            r => r,
+        }
     }
 
     /// Sends a decision.

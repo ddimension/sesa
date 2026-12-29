@@ -4,6 +4,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The approver no longer types the item name for master password re-prompt items (GUI and CLI);
+  approving is the confirmation. The items stay tagged as re-prompt items.
+- `sesa decide --approve`, `sesa approve <id>`, `sesa grants add` and `sesa grants duplicate` no
+  longer need `--note reprompt-confirmed` for re-prompt items.
+
+### Fixed
+
+- Creating or duplicating a grant for a re-prompt item in the GUI was refused.
+
 ## [0.4.5] - 2026-12-28
 
 ### Added

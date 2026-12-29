@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sesa_client::DecideParams;
 use sesa_client::ItemSummary;
+use sesa_client::REPROMPT_NOTE;
 use sesa_client::proto::{ListedItem, PendingApproval, PendingKind, SendDecision, SendDeliver};
 use sesa_core::duration::{GrantDuration, check_renew};
 use sesa_core::ids::{GrantId, RequestId};
@@ -17,11 +18,8 @@ use sesa_core::model::{OutputMode, glob_match};
 use sesa_core::policy::ApprovalReason;
 use sesa_core::selector::FieldSelector;
 
-/// Note the daemon requires when approving a re-prompt item.
-pub const REPROMPT_NOTE: &str = "reprompt-confirmed";
-
 /// Decision as sent by the frontend. The frontend never sends the daemon's `note`; the
-/// re-prompt confirmation is derived here from `reprompt_name`.
+/// re-prompt confirmation is derived from the approved items (see [`reprompt_note`]).
 #[derive(Debug, Clone, Deserialize)]
 pub struct DecideInput {
     /// Request being decided.
@@ -46,9 +44,6 @@ pub struct DecideInput {
     /// Glob over the command line; empty or `None` = any command.
     #[serde(default)]
     pub command_pattern: Option<String>,
-    /// Item name typed by the user (re-prompt items).
-    #[serde(default)]
-    pub reprompt_name: Option<String>,
     /// Extend this existing grant of the agent instead of creating a new one.
     #[serde(default)]
     pub extend_grant: Option<GrantId>,
@@ -58,10 +53,6 @@ pub struct DecideInput {
     /// Item-less request with several targets: one item per group of targets.
     #[serde(default)]
     pub groups: Vec<PickGroupInput>,
-    /// Names of the re-prompt items typed by the user (item-less and multi-part requests,
-    /// where several items may be involved).
-    #[serde(default)]
-    pub reprompt_names: Vec<String>,
     /// Pairing requests: the search scope for the new agent (the GUI always sends it; `None`
     /// would apply the agent's own proposal).
     #[serde(default)]
@@ -101,7 +92,7 @@ pub struct PickGroupInput {
 
 impl DecideInput {
     /// Validates the input and builds the client parameters (without the re-prompt note, see
-    /// [`check_reprompt`]). A denial ignores everything but the request id.
+    /// [`reprompt_note`]). A denial ignores everything but the request id.
     ///
     /// # Errors
     /// A value is invalid, or `unlimited` is not confirmed.
@@ -261,42 +252,11 @@ pub fn chosen_items<'a>(
     out
 }
 
-/// Re-prompt rule for several items: every re-prompt item among `items` needs its exact name
-/// in `typed`. Returns the note to send, or `None` if no item needs a confirmation.
-///
-/// # Errors
-/// A re-prompt item's name was not typed.
-pub fn check_reprompt_all(
-    items: &[&ListedItem],
-    typed: &[String],
-) -> Result<Option<String>, String> {
-    let mut note = None;
-    for li in items.iter().filter(|i| i.item.reprompt) {
-        if !typed.contains(&li.item.name) {
-            return Err(format!(
-                "type the item name \"{}\" to approve a re-prompt item",
-                li.item.name
-            ));
-        }
-        note = Some(REPROMPT_NOTE.to_owned());
-    }
-    Ok(note)
-}
-
-/// Re-prompt rule: approving a re-prompt item requires typing its exact name. Returns the
-/// note to send (`reprompt-confirmed`) or `None` if no confirmation is needed.
-///
-/// # Errors
-/// The typed name does not match the re-prompt item.
-pub fn check_reprompt(
-    item: Option<&ListedItem>,
-    typed: Option<&str>,
-) -> Result<Option<String>, String> {
-    match item.filter(|i| i.item.reprompt) {
-        None => Ok(None),
-        Some(li) if typed == Some(li.item.name.as_str()) => Ok(Some(REPROMPT_NOTE.to_owned())),
-        Some(_) => Err("type the item name to approve a re-prompt item".into()),
-    }
+/// Re-prompt rule: approving is the confirmation, so the note the daemon requires
+/// (`reprompt-confirmed`) is returned whenever one of `items` is a re-prompt item.
+#[must_use]
+pub fn reprompt_note<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> Option<String> {
+    items.into_iter().any(|i| i.item.reprompt).then(|| REPROMPT_NOTE.to_owned())
 }
 
 /// True for the light confirmation of one use of a live grant (I1): no grant parameters apply.
@@ -757,11 +717,9 @@ mod tests {
             mapping: None,
             output_mode: Some(OutputMode::ExitCodeOnly),
             command_pattern: Some("  psql *  ".into()),
-            reprompt_name: None,
             extend_grant: None,
             groups: vec![],
             item: None,
-            reprompt_names: vec![],
             scope: None,
             host: None,
             relay_trust: None,
@@ -960,10 +918,10 @@ mod tests {
     }
 
     #[test]
-    fn reprompt_requires_exact_name() {
+    fn reprompt_note_follows_the_item_flag() {
         use sesa_client::ItemSummary;
         use sesa_core::item_ref::VaultScope;
-        let li = ListedItem {
+        let mut li = ListedItem {
             account: sesa_core::ids::AccountId::new("alice"),
             item: ItemSummary {
                 id: uuid::Uuid::nil(),
@@ -978,22 +936,11 @@ mod tests {
             outside_scope: false,
             confirm_always: false,
         };
-        assert!(check_reprompt(Some(&li), None).is_err());
-        assert!(check_reprompt(Some(&li), Some("prod db")).is_err());
-        assert_eq!(
-            check_reprompt(Some(&li), Some("Prod DB")).unwrap().as_deref(),
-            Some(REPROMPT_NOTE)
-        );
-        assert_eq!(check_reprompt(None, None).unwrap(), None);
+        assert_eq!(reprompt_note([&li]).as_deref(), Some(REPROMPT_NOTE));
+        assert_eq!(reprompt_note(None), None);
 
-        // several items: every re-prompt item needs its name
-        assert!(check_reprompt_all(&[&li], &[]).is_err());
-        assert!(check_reprompt_all(&[&li], &["other".into()]).is_err());
-        assert_eq!(
-            check_reprompt_all(&[&li], &["Prod DB".into()]).unwrap().as_deref(),
-            Some(REPROMPT_NOTE)
-        );
-        assert_eq!(check_reprompt_all(&[], &[]).unwrap(), None);
+        li.item.reprompt = false;
+        assert_eq!(reprompt_note([&li]), None);
     }
 
     #[test]

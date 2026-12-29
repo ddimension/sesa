@@ -82,7 +82,7 @@ export function splitParts(parts: PendingPart[]): { open: PendingPart[]; covered
   return { open: parts.filter((p) => p.why), covered: parts.filter((p) => !p.why) };
 }
 
-/** Re-prompt items among the chosen groups and the open parts (names to type before approving). */
+/** Re-prompt items among the chosen groups and the open parts (names shown as a hint). */
 export function repromptNames(groups: ChosenGroup[], parts: PendingPart[], items: ListedItem[]): string[] {
   const names = new Set(groups.filter((g) => g.reprompt).map((g) => g.itemName));
   for (const p of parts.filter((x) => x.why)) {

@@ -33,7 +33,7 @@ The approval window shows:
 - Item and fields (never values) and the reason submitted by the agent
 - Selection of the duration and the renewal interval
 
-Security behavior: the default action is "Deny", buttons become active only after about 1 s, and without a response the request is denied after a timeout. "Unlimited" requires an additional confirmation. For items with `reprompt=1`, the master password or OS authentication is also required.
+Security behavior: the default action is "Deny", buttons become active only after about 1 s, and without a response the request is denied after a timeout. "Unlimited" requires an additional confirmation. For items with `reprompt=1`, the master password or OS authentication is also required. (2026-12-29: not implemented this way and the typed item name was dropped; re-prompt items are tagged and approving is the confirmation.)
 
 Approver channels: Tauri window, OS notification plus tray badge, `sesa approve` on the TTY, web UI. The approver role verifies the executable and signature of the GUI or CLI and requires its own approver secret.
 

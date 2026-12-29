@@ -132,7 +132,7 @@
   });
 
   let ctx = $state<ApprovalContext | null>(null);
-  // The item could not be read: Approve is not held back any longer (the daemon still validates, e.g. a re-prompt name).
+  // The item could not be read: Approve is not held back any longer (the daemon still validates).
   let ctxFailed = $state(false);
   let rows = $state<Row[]>([]);
   let duration = $state(DEFAULT_DURATION);
@@ -140,8 +140,6 @@
   let renewText = $state('1h');
   // the user edited the renew interval (only then, or with a loaded context, it is sent)
   let renewTouched = false;
-  // a decision failed because the item needs a re-prompt although its context is unknown
-  let repromptNeeded = $state(false);
   let outputMode = $state<OutputMode>('masked');
   let patternChoice = $state<PatternChoice>('any');
   let customPattern = $state('');
@@ -151,7 +149,6 @@
   // the duration reset() chose for a new grant
   let baseDuration = DEFAULT_DURATION;
   let wasExtending = false;
-  let repromptName = $state('');
   let confirmReveal = $state(false);
   // new grants made by this approval ask for a confirmation of every use
   let confirmEachUse = $state(false);
@@ -168,7 +165,6 @@
   let items = $state<ListedItem[]>([]);
   let accounts = $state<AccountStatus[]>([]);
   let groups = $state<ChosenGroup[]>([]);
-  let typedNames = $state<Record<string, string>>({});
   // extend an existing grant instead of creating a new one
   let extendMode = $state<'new' | 'extend'>('new');
   let extendId = $state('');
@@ -309,11 +305,6 @@
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
   const errs = $derived(problems(rows));
   const renewSecs = $derived(parseRenew(renewText));
-  // Name to type for a re-prompt item: from the loaded item, or (after a failed load that the
-  // daemon answered with a re-prompt error) from the request.
-  const repromptTarget = $derived(
-    ctx?.reprompt ? (ctx.item?.item.name ?? null) : access && repromptNeeded ? (access.item_display ?? access.item) : null,
-  );
   const edited = $derived(ctx ? isEdited(rows, ctx.requested) : false);
 
   // (Re)initialise the form whenever the displayed request changes.
@@ -382,7 +373,6 @@
     ctx = null;
     renewText = '1h';
     renewTouched = false;
-    repromptNeeded = false;
     ctxFailed = false;
     error = null;
     const isHelper = (p?.kind.type === 'access' || p?.kind.type === 'pick_item') && !!p.kind.helper;
@@ -401,14 +391,12 @@
     if (p?.kind.type === 'send') sendEdit = initSendEdit(p.kind);
     customPattern = '';
     patternTouched = false;
-    repromptName = '';
     confirmReveal = false;
     confirmEachUse = false;
     showEditor = false;
     hostChoice = 'bound';
     sshLimit = p?.kind.type === 'access' && p.kind.ssh ? defaultLimit(p.kind.ssh) : 'any';
     groups = [];
-    typedNames = {};
     items = [];
     extendMode = 'new';
     extendId = '';
@@ -463,7 +451,7 @@
     await loadContext(p, key, sa);
   }
 
-  // The item (for the field editor and re-prompt items); a failure can be retried.
+  // The item (for the field editor and the re-prompt tag); a failure can be retried.
   async function loadContext(p: Tagged<PendingApproval>, key: string, sa: Api) {
     ctxFailed = false;
     try {
@@ -510,7 +498,7 @@
     };
   });
 
-  // The item is only needed for re-prompt items and the field editor; a renewal or a light confirmation never needs it.
+  // The item is only needed for the re-prompt tag and the field editor; a renewal or a light confirmation never needs it.
   const loadingItem = $derived(access !== null && !ctx && !ctxFailed && !renewing && !useConf);
   const approveText = $derived.by(() => {
     if (loadingItem) return 'Loading item\u2026';
@@ -529,7 +517,6 @@
     if (busy) out.push('busy');
     if (pick || multi) {
       if (!pickComplete(pickTargets, groups)) out.push('targets');
-      if (rpNames.some((n) => typedNames[n] !== n)) out.push('reprompt');
     }
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
@@ -545,7 +532,6 @@
     if (access && !renewing && !ssh && !useConf) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
-      if (repromptTarget !== null && repromptName !== repromptTarget) out.push('reprompt');
     }
     if (oidc && grantish && !extending && claimProblems(claimRows).length > 0) out.push('claims');
     if (reveal && !confirmReveal) out.push('reveal');
@@ -615,8 +601,6 @@
             confirm_unlimited: confirmUnlimited,
             output_mode: ssh ? undefined : outputMode,
             command_pattern: sentPattern,
-            reprompt_name: access && (ctx?.reprompt || repromptNeeded) ? repromptName : undefined,
-            reprompt_names: rpNames.length > 0 ? rpNames : undefined,
             extend_grant: extending ? extendId : undefined,
             // an extension keeps the flag of the grant; it can only be switched on here
             confirm_each_use: confirmEachUse ? true : undefined,
@@ -642,11 +626,7 @@
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
       await sa.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
-      if (stillCurrent(key)) {
-        error = String(e);
-        // the item could not be read, so the re-prompt was unknown: ask for the name now
-        if (access && !ctx && /re-?prompt/i.test(error)) repromptNeeded = true;
-      }
+      if (stillCurrent(key)) error = String(e);
     } finally {
       busy = false;
     }
@@ -1366,17 +1346,8 @@
           I confirm: unlimited access until revoked
         </label>
       {/if}
-      {#if access && !renewing && repromptTarget !== null}
-        <div class="opt">
-          <label for="rp">Type the item name "{repromptTarget}" to approve</label>
-          <input id="rp" type="text" bind:value={repromptName} autocomplete="off" />
-        </div>
-      {/if}
       {#each rpNames as n (n)}
-        <div class="opt">
-          <label for="rp-{n}">Re-prompt item: type the item name "{n}" to approve</label>
-          <input id="rp-{n}" type="text" value={typedNames[n] ?? ''} oninput={(e) => (typedNames = { ...typedNames, [n]: e.currentTarget.value })} autocomplete="off" />
-        </div>
+        <div class="opt"><span class="tag">master password re-prompt item</span> {clean(n)}</div>
       {/each}
       {#if reveal}
         <label class="check warn">

@@ -46,9 +46,9 @@ pub mod verify;
 pub use agent_key::{AgentCreds, AgentKey, CredSources, ENV_AGENT, load_creds, load_oidc_token};
 pub use client::{
     AccessOutcome, AccessParams, CaptureApproval, Client, CreateGrantParams, CreateSecretParams,
-    CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, Reload, ResponseStream,
-    SearchPage, SearchParams, SendApproved, ShareOutcome, ShareParams, SshAgentStatus,
-    SshExecAgent, SshExecOpen, SshExecOpenParams, VerifyOutcome, VerifyParams,
+    CreatedSecret, DecideParams, HelperParams, LoginStream, PairOutcome, REPROMPT_NOTE, Reload,
+    ResponseStream, SearchPage, SearchParams, SendApproved, ShareOutcome, ShareParams,
+    SshAgentStatus, SshExecAgent, SshExecOpen, SshExecOpenParams, VerifyOutcome, VerifyParams,
 };
 pub use error::{Error, Result};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};

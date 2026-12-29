@@ -16,9 +16,8 @@ use tauri::{AppHandle, State};
 
 use crate::core::{ConnState, Core};
 use crate::logic::{
-    self, DecideInput, MapEntry, SendDecisionInput, build_send_decision, check_reprompt,
-    check_reprompt_all, check_ssh_decision, chosen_items, find_item, is_renewal,
-    is_use_confirmation,
+    self, DecideInput, MapEntry, SendDecisionInput, build_send_decision, check_ssh_decision,
+    chosen_items, find_item, is_renewal, is_use_confirmation, reprompt_note,
 };
 use crate::source::Source;
 use crate::windows;
@@ -111,7 +110,7 @@ pub struct ApprovalContext {
     /// (unknown agent, failed lookup): the frontend then sends an interval only when the user
     /// edited it, so an approval never overwrites an interval it could not see.
     pub renew_known: bool,
-    /// The item has the re-prompt flag: approving needs its name typed.
+    /// The item has the re-prompt flag (shown as a hint).
     pub reprompt: bool,
 }
 
@@ -194,7 +193,8 @@ fn item_account(p: &PendingApproval) -> Option<AccountId> {
 }
 
 /// Sends the decision. Re-validates everything the frontend claims (unlimited and reveal
-/// confirmation, re-prompt item name) so a buggy or compromised frontend cannot skip it.
+/// confirmation) so a buggy or compromised frontend cannot skip it, and adds the re-prompt
+/// note from the approved items.
 ///
 /// # Errors
 /// The input is invalid, a confirmation is missing, the request is gone or the daemon refuses.
@@ -245,7 +245,7 @@ pub async fn decide(
             }
             let client = core.client_for(source.as_deref()).await?;
             let items = client.list_items(item_account(p)).await.unwrap_or_default();
-            params.note = check_reprompt(find_item(&items, p), input.reprompt_name.as_deref())?;
+            params.note = reprompt_note(find_item(&items, p));
         } else if matches!(&p.kind, PendingKind::PickItem { .. } | PendingKind::Multi { .. }) {
             let mode = match &p.kind {
                 PendingKind::PickItem { mode, .. } | PendingKind::Multi { mode, .. } => *mode,
@@ -257,10 +257,11 @@ pub async fn decide(
             let client = core.client_for(source.as_deref()).await?;
             let items = client.list_items(None).await.unwrap_or_default();
             let chosen = chosen_items(&items, p, &input);
-            params.note = check_reprompt_all(&chosen, &input.reprompt_names)?;
+            params.note = reprompt_note(chosen);
         }
     }
-    core.client_for(source.as_deref()).await?.decide(params).await.map_err(err)
+    // An item that could not be resolved here gets the note on the daemon's refusal.
+    core.client_for(source.as_deref()).await?.decide_confirming(params).await.map_err(err)
 }
 
 /// Result of approving a send request, for the approver's result dialog only. URL and
@@ -523,7 +524,7 @@ pub struct CreateGrantInput {
     /// Host binding of the grant.
     #[serde(default)]
     pub host: Option<String>,
-    /// `reprompt-confirmed` for re-prompt items (the UI asks for the item name first).
+    /// Normally `None`: `reprompt-confirmed` is added for re-prompt items.
     #[serde(default)]
     pub note: Option<String>,
     /// Every use of the grant needs a fresh confirmation (I1).
@@ -552,7 +553,7 @@ pub async fn create_grant(
         .map_err(|e: sesa_core::duration::DurationError| e.to_string())?;
     core.client_for(source.as_deref())
         .await?
-        .create_grant(sesa_client::CreateGrantParams {
+        .create_grant_confirming(sesa_client::CreateGrantParams {
             agent_id: input.agent_id,
             item: input.item,
             mapping: input.mapping,

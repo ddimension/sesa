@@ -807,7 +807,7 @@ pub async fn decide(ctx: &Ctx, a: DecideArgs) -> Res<u8> {
         }
         Some(v)
     };
-    c.decide(sesa_client::DecideParams {
+    c.decide_confirming(sesa_client::DecideParams {
         scope,
         request_id,
         approve: a.approve,
@@ -1127,7 +1127,7 @@ pub async fn grant_add(ctx: &Ctx, a: GrantAddArgs) -> Res<u8> {
     let agent_id = resolve_agent(&c, &a.agent).await?;
     let duration: GrantDuration = a.expires.as_deref().unwrap_or("1h").parse()?;
     let g = c
-        .create_grant(sesa_client::CreateGrantParams {
+        .create_grant_confirming(sesa_client::CreateGrantParams {
             agent_id,
             item: a.item,
             mapping: a.map,
@@ -1187,7 +1187,7 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
         a.cwd_prefix.map(Into::into).or_else(|| g.bindings.cwd_prefix.clone())
     };
     let n = c
-        .create_grant(sesa_client::CreateGrantParams {
+        .create_grant_confirming(sesa_client::CreateGrantParams {
             agent_id: g.agent_id,
             item: g.item.item_ref.to_string(),
             mapping: a.map.unwrap_or_else(|| g.mapping.to_string()),

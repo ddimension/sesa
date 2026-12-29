@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 use console::{Key, Term};
 use dialoguer::{Confirm, Input, Select};
 use sesa_client::proto::{
-    Event, GrantHandle, ListedItem, PendingApproval, PendingKind, TargetHint,
+    Event, GrantHandle, ListedItem, PendingApproval, PendingKind, PendingPart, TargetHint,
 };
-use sesa_client::{Client, DecideParams};
+use sesa_client::{Client, DecideParams, REPROMPT_NOTE};
 use sesa_core::duration::{GrantDuration, format_secs, parse_renew};
 use sesa_core::ids::{GrantId, RequestId};
 use sesa_core::item_ref::ItemKey;
@@ -27,8 +27,6 @@ use crate::picker::{choose_fields, choose_item, item_reference, name_targets, se
 
 /// Keys are ignored for this long after a request is shown (protects against type-ahead).
 pub const DEBOUNCE: Duration = Duration::from_secs(1);
-/// Audit context sent when the approver confirmed an item with master password re-prompt.
-const REPROMPT_NOTE: &str = "reprompt-confirmed";
 /// Grant durations offered by the menu.
 const DURATIONS: [&str; 8] = ["once", "15m", "1h", "8h", "1d", "7d", "30d", "unlimited"];
 
@@ -1399,10 +1397,13 @@ async fn pick_item(
         .and_then(|a| a.into_iter().find(|s| s.account == li.account))
         .map(|s| s.instance);
     let reference = item_reference(li, instance.as_ref());
+    // The name is only displayed ("Picked:"), so it carries the re-prompt tag.
+    let tag = if li.item.reprompt { "  (master password re-prompt item)" } else { "" };
+    let name = format!("{}{tag}", li.item.name);
     if continuing {
-        st.more.push((reference, li.item.name.clone(), mapping));
+        st.more.push((reference, name, mapping));
     } else {
-        st.picked = Some((reference, li.item.name.clone()));
+        st.picked = Some((reference, name));
         st.mapping = Some(mapping);
     }
     Ok(())
@@ -1416,6 +1417,34 @@ fn pick_extend(existing: &[GrantHandle], current: Option<GrantId>) -> Res<Option
         current.and_then(|c| existing.iter().position(|g| g.grant_id == c)).map_or(0, |i| i + 1);
     let i = Select::new().with_prompt("Approve as").items(&labels).default(default).interact()?;
     Ok(if i == 0 { None } else { Some(existing[i - 1].grant_id) })
+}
+
+/// Approving is the confirmation for master password re-prompt items: the note the daemon
+/// requires, if one of `items` is such an item.
+fn reprompt_note<'a>(items: impl IntoIterator<Item = &'a ListedItem>) -> Option<String> {
+    items.into_iter().any(|i| i.item.reprompt).then(|| REPROMPT_NOTE.into())
+}
+
+/// The listed items of the parts of a multi-part request that need approval (matched by name).
+fn part_items<'a>(
+    items: &'a [ListedItem],
+    parts: &'a [PendingPart],
+) -> impl Iterator<Item = &'a ListedItem> {
+    parts.iter().filter(|x| x.why.is_some()).flat_map(|part| {
+        items.iter().filter(|li| part.item_display.as_deref() == Some(li.item.name.as_str()))
+    })
+}
+
+/// Tags the re-prompt items among the parts of a multi-part request that need approval.
+fn reprompt_part_lines(p: &PendingApproval, items: &[ListedItem]) -> String {
+    let PendingKind::Multi { parts, .. } = &p.kind else {
+        return String::new();
+    };
+    let mut o = String::new();
+    for li in part_items(items, parts).filter(|i| i.item.reprompt) {
+        let _ = writeln!(o, "Item:     {}  (master password re-prompt item)", clean(&li.item.name));
+    }
+    o
 }
 
 /// Looks up the listed item the request refers to.
@@ -1846,7 +1875,12 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
     }
     eprint!("\x07");
     loop {
-        print!("{}{}", render_request(&p, &st, item.as_ref()), repick_line(&p));
+        print!(
+            "{}{}{}",
+            render_request(&p, &st, item.as_ref()),
+            reprompt_part_lines(&p, &items),
+            repick_line(&p)
+        );
         let shown = Instant::now();
         let Some(key) = read_key_debounced(shown) else {
             return Ok(Flow::Quit);
@@ -2117,60 +2151,19 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     {
                         continue;
                     }
-                    // Re-prompt items among the picked ones need the typed item name.
-                    let mut reprompt_ok = true;
-                    for (r, _) in &groups {
-                        let li = items.iter().find(|li| {
+                    let picked = groups.iter().filter_map(|(r, _)| {
+                        items.iter().find(|li| {
                             r.parse::<sesa_core::item_ref::ItemRefInput>().is_ok_and(|x| {
                                 matches!(&x.item, ItemKey::Id(u) if *u == li.item.id)
                                     && x.account.as_ref().is_none_or(|a| a == &li.account)
                             })
-                        });
-                        if let Some(li) = li.filter(|i| i.item.reprompt) {
-                            let typed: String = Input::new()
-                                .with_prompt(format!(
-                                    "Re-prompt item: type the item name \"{}\" to approve",
-                                    li.item.name
-                                ))
-                                .allow_empty(true)
-                                .interact_text()?;
-                            if typed != li.item.name {
-                                eprintln!("name does not match; not approved");
-                                reprompt_ok = false;
-                                break;
-                            }
-                            d.note = Some(REPROMPT_NOTE.into());
-                        }
-                    }
-                    if !reprompt_ok {
-                        continue;
-                    }
-                    if let PendingKind::Multi { parts, .. } = &p.kind {
-                        // Named parts that need approval and sit on re-prompt items.
-                        for part in parts.iter().filter(|x| x.why.is_some()) {
-                            let li = items.iter().find(|li| {
-                                part.item_display.as_deref() == Some(li.item.name.as_str())
-                            });
-                            if let Some(li) = li.filter(|i| i.item.reprompt) {
-                                let typed: String = Input::new()
-                                    .with_prompt(format!(
-                                        "Re-prompt item: type the item name \"{}\" to approve",
-                                        li.item.name
-                                    ))
-                                    .allow_empty(true)
-                                    .interact_text()?;
-                                if typed != li.item.name {
-                                    eprintln!("name does not match; not approved");
-                                    reprompt_ok = false;
-                                    break;
-                                }
-                                d.note = Some(REPROMPT_NOTE.into());
-                            }
-                        }
-                    }
-                    if !reprompt_ok {
-                        continue;
-                    }
+                        })
+                    });
+                    let parts = match &p.kind {
+                        PendingKind::Multi { parts, .. } => parts.as_slice(),
+                        _ => &[],
+                    };
+                    d.note = reprompt_note(picked.chain(part_items(&items, parts)));
                     send(c, d).await;
                     return Ok(Flow::Next);
                 }
@@ -2186,30 +2179,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     {
                         continue;
                     }
-                    let mut ok = true;
-                    for part in parts.iter().filter(|x| x.why.is_some()) {
-                        let li = items
-                            .iter()
-                            .find(|li| part.item_display.as_deref() == Some(li.item.name.as_str()));
-                        if let Some(li) = li.filter(|i| i.item.reprompt) {
-                            let typed: String = Input::new()
-                                .with_prompt(format!(
-                                    "Re-prompt item: type the item name \"{}\" to approve",
-                                    li.item.name
-                                ))
-                                .allow_empty(true)
-                                .interact_text()?;
-                            if typed != li.item.name {
-                                eprintln!("name does not match; not approved");
-                                ok = false;
-                                break;
-                            }
-                            d.note = Some(REPROMPT_NOTE.into());
-                        }
-                    }
-                    if !ok {
-                        continue;
-                    }
+                    d.note = reprompt_note(part_items(&items, parts));
                     send(c, d).await;
                     return Ok(Flow::Next);
                 }
@@ -2233,19 +2203,8 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
                     {
                         continue;
                     }
-                    if !renewing && let Some(li) = item.as_ref().filter(|i| i.item.reprompt) {
-                        let typed: String = Input::new()
-                            .with_prompt(format!(
-                                "Re-prompt item: type the item name \"{}\" to approve",
-                                li.item.name
-                            ))
-                            .allow_empty(true)
-                            .interact_text()?;
-                        if typed != li.item.name {
-                            eprintln!("name does not match; not approved");
-                            continue;
-                        }
-                        d.note = Some(REPROMPT_NOTE.into());
+                    if !renewing {
+                        d.note = reprompt_note(item.as_ref());
                     }
                 }
                 send(c, d).await;

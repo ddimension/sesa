@@ -17,7 +17,8 @@ use chrono::Utc;
 use sesa_client::exec::{ExecCommand, ExecResult, ExecSpec, run_with_secrets};
 use sesa_client::proto::{ClientKind, LoginPromptKind};
 use sesa_client::{
-    AccessOutcome, AccessParams, Client, DecideParams, Event, PairOutcome, SecretValue,
+    AccessOutcome, AccessParams, Client, CreateGrantParams, DecideParams, Event, PairOutcome,
+    SecretValue,
 };
 use sesa_core::config::Config;
 use sesa_core::duration::GrantDuration;
@@ -54,7 +55,7 @@ struct H {
 }
 
 impl H {
-    async fn start(factory: MockFactory) -> Self {
+    async fn start(factory: impl Into<Arc<MockFactory>>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let cfg_path = dir.path().join("config.toml");
         std::fs::write(&cfg_path, CONFIG).unwrap();
@@ -62,7 +63,7 @@ impl H {
             Config::from_toml_str(CONFIG).unwrap(),
             dir.path().join("state"),
             dir.path().join("run/sesad.sock"),
-            Arc::new(factory),
+            factory.into(),
         );
         opts.clock = Arc::new(TestClock::new(Utc::now()));
         opts.config_path = Some(cfg_path);
@@ -700,4 +701,47 @@ async fn exec_attachment_lines_are_masked_and_tmpfs_is_removed_after_timeout() {
     s.file_mode = None;
     let e = run_with_secrets(&agent, s).await.unwrap_err().to_string();
     assert!(e.contains("--file"), "{e}");
+}
+
+#[tokio::test]
+async fn reprompt_items_need_no_note_from_the_approver() {
+    let factory = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(Arc::clone(&factory)).await;
+    let approver = h.approver().await;
+    let (agent, _) = h.pair(&approver, "strict-agent").await;
+    let mut item = sesa_backend::mock::MockItem::login("strict", "u", "strict-pw");
+    item.reprompt = true;
+    factory.backend(&sesa_core::ids::AccountId::new("alice")).unwrap().add_item(item);
+    let agent_id = approver.list_agents().await.unwrap()[0].id;
+
+    let grant = CreateGrantParams {
+        agent_id,
+        item: "strict".into(),
+        mapping: "P=password".into(),
+        reason: Some("test".into()),
+        duration: GrantDuration::Once,
+        output_mode: None,
+        command_pattern: None,
+        cwd_prefix: None,
+        container: None,
+        host: None,
+        note: None,
+        confirm_each_use: false,
+        claims: Vec::new(),
+    };
+    assert!(approver.create_grant(grant.clone()).await.is_err());
+    // An explicit note is sent as given, without a second attempt.
+    let wrong = CreateGrantParams { note: Some("other".into()), ..grant.clone() };
+    assert!(approver.create_grant_confirming(wrong).await.is_err());
+    approver.create_grant_confirming(grant).await.unwrap();
+
+    // The same for the decision on a request (here: for more than the grant above).
+    let request = AccessParams { item: Some("strict".into()), ..params("U=username", false) };
+    let AccessOutcome::Pending { request_id } = agent.access(request).await.unwrap() else {
+        panic!("expected a pending request")
+    };
+    let mut d = DecideParams::deny(request_id);
+    d.approve = true;
+    assert!(approver.decide(d.clone()).await.is_err());
+    approver.decide_confirming(d).await.unwrap();
 }

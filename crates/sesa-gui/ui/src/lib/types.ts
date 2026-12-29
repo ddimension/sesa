@@ -719,15 +719,12 @@ export interface DecideInput {
   mapping?: string;
   output_mode?: OutputMode;
   command_pattern?: string;
-  reprompt_name?: string;
   /** Extend this existing grant instead of creating a new one (P2.6b). */
   extend_grant?: Id;
   /** Item chosen for an item-less request, with `mapping` (P2.6b). */
   item?: string;
   /** Item-less request with several targets: one item per group of targets (P2.6c). */
   groups?: PickGroup[];
-  /** Names of the re-prompt items typed by the user (item-less and multi-part requests). */
-  reprompt_names?: string[];
   /** Pairing requests: search scope of the new agent (the GUI always sends it). */
   scope?: ScopeEntry[];
   /** Remote requests: `*` widens the new grant/agent to any host; absent = bound to the relay host. */
