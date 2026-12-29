@@ -1746,7 +1746,7 @@ pub fn exact_issue(command: &str) -> Option<&'static str> {
     let c = command.trim();
     if c.is_empty() {
         None
-    } else if c.contains(['*', '?']) {
+    } else if sesa_core::model::without_proxy_redaction(c).contains(['*', '?']) {
         Some("contains wildcard characters (* or ?)")
     } else if c.contains(['\n', '\r']) {
         Some("has several lines")

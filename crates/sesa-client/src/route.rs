@@ -15,9 +15,12 @@
 //! environment is set by `sesa-askpass.exe --sesa-env` (there is no `env`, see
 //! [`crate::askpass::env_wrapper`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use sesa_core::proxy::ProxyUrl;
 
 use crate::exec::shell_quote;
+use crate::proxy_connect::helper_proxy;
 use crate::ssh_exec::{
     Destination, Identity, PasswordAuth, SshTarget, Via, build_prefix_via, harden_prefix,
     resolve_destination,
@@ -187,14 +190,19 @@ pub fn parse_config_jump(value: &str) -> Result<Vec<String>, String> {
 
 /// The route the user's ssh configuration gives `dest` through `ProxyJump` (outermost first),
 /// followed hop by hop: the first hop's own `ProxyJump` goes in front. A `ProxyCommand` on a
-/// hop cannot be hardened and is refused.
+/// hop cannot be hardened and is refused, unless it is exactly the `sesa proxy-connect` helper
+/// (returned as the proxy of the route) or the call names its own proxy.
 ///
 /// # Errors
 ///
 /// Fails for invalid, too long or `ProxyCommand` chains, or if `ssh -G` fails.
-pub async fn config_route(dest: &Destination) -> Result<Vec<String>, String> {
+pub async fn config_route(
+    dest: &Destination,
+    proxy_given: bool,
+    helper: &Path,
+) -> Result<(Vec<String>, Option<ProxyUrl>), String> {
     let Some(pj) = &dest.proxy_jump else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     };
     let mut route = parse_config_jump(pj)?;
     loop {
@@ -205,14 +213,22 @@ pub async fn config_route(dest: &Destination) -> Result<Vec<String>, String> {
         }
         let first = parse_hop(&route[0])?;
         let d = resolve_destination(&first.target()).await?;
+        // the outermost hop may use the proxy helper (ADR 0047); a proxy of the call replaces
+        // whatever ProxyCommand it has
         if d.proxy_command {
+            if proxy_given {
+                return Ok((route, None));
+            }
+            if let Some(p) = d.proxy_command_line.as_deref().and_then(|l| helper_proxy(l, helper)) {
+                return Ok((route, Some(p)));
+            }
             return Err(format!(
                 "the jump host `{}` uses a ProxyCommand in your ssh configuration; sesa cannot harden that. Pass the route explicitly with `jump`",
                 clean(&route[0])
             ));
         }
         match &d.proxy_jump {
-            None => return Ok(route),
+            None => return Ok((route, None)),
             Some(v) => {
                 let mut front = parse_config_jump(v)?;
                 front.append(&mut route);
@@ -342,23 +358,26 @@ fn proxy_command_line_for(words: &[String], windows: bool) -> Result<String, Str
 ///
 /// Fails if a hop's command cannot be built.
 pub fn build_proxy_command(
+    outer: Option<String>,
     hops: &[HopLaunch],
     ssh_program: &str,
     env_program: &str,
     version: Option<(u32, u32)>,
 ) -> Result<String, String> {
-    build_proxy_command_for(hops, ssh_program, env_program, version, cfg!(windows))
+    build_proxy_command_for(outer, hops, ssh_program, env_program, version, cfg!(windows))
 }
 
 /// [`build_proxy_command`] for one platform. The hop's own argv is built for the running one.
 fn build_proxy_command_for(
+    outer: Option<String>,
     hops: &[HopLaunch],
     ssh_program: &str,
     env_program: &str,
     version: Option<(u32, u32)>,
     windows: bool,
 ) -> Result<String, String> {
-    let mut inner: Option<String> = None;
+    // the outermost hop's own way out: the proxy helper (ADR 0047), else a direct connection
+    let mut inner: Option<String> = outer;
     for h in hops {
         let via = Via {
             proxy: Some(inner.take().unwrap_or_else(|| "none".to_owned())),
@@ -382,7 +401,7 @@ fn build_proxy_command_for(
         words.extend(argv);
         inner = Some(proxy_command_line_for(&words, windows)?);
     }
-    inner.ok_or_else(|| "the route has no hops".to_owned())
+    inner.filter(|_| !hops.is_empty()).ok_or_else(|| "the route has no hops".to_owned())
 }
 
 #[cfg(test)]
@@ -581,7 +600,8 @@ mod tests {
             launch("bastion", "inner:22", "/run/u/kh-1"),
             launch("inner", "target:22", "/run/u/kh-2"),
         ];
-        let c = build_proxy_command(&hops, "/usr/bin/ssh", "/usr/bin/env", Some((9, 6))).unwrap();
+        let c =
+            build_proxy_command(None, &hops, "/usr/bin/ssh", "/usr/bin/env", Some((9, 6))).unwrap();
         // the outermost command is the LAST hop's; it names the first hop as its ProxyCommand
         assert!(c.starts_with("/usr/bin/ssh -T "), "{c}");
         assert!(c.contains("-W target:22"), "{c}");
@@ -615,17 +635,17 @@ mod tests {
         let mut h = launch("h-1.example", "t:22", "/run/u/kh");
         h.target.user = Some("u+x".into());
         h.target.port = Some(2200);
-        let c = build_proxy_command(&[h], "/usr/bin/ssh", "/usr/bin/env", None).unwrap();
+        let c = build_proxy_command(None, &[h], "/usr/bin/ssh", "/usr/bin/env", None).unwrap();
         assert!(c.contains("-l u+x"), "{c}");
         assert!(c.contains("-p 2200"), "{c}");
         // a path with a quote is quoted, not interpreted
         let mut h = launch("h", "t:22", "/run/u/k'h");
         h.known_hosts = Some(PathBuf::from("/run/u/k'h"));
-        let c = build_proxy_command(&[h], "/usr/bin/ssh", "/usr/bin/env", None).unwrap();
+        let c = build_proxy_command(None, &[h], "/usr/bin/ssh", "/usr/bin/env", None).unwrap();
         assert!(c.contains("'UserKnownHostsFile=/run/u/k'\\''h'"), "{c}");
         // `%` in a path is refused
         let h = launch("h", "t:22", "/run/u/k%h");
-        assert!(build_proxy_command(&[h], "/usr/bin/ssh", "/usr/bin/env", None).is_err());
+        assert!(build_proxy_command(None, &[h], "/usr/bin/ssh", "/usr/bin/env", None).is_err());
     }
 
     // Unix forms; the Windows ones have their own tests.
@@ -641,7 +661,7 @@ mod tests {
             ("SESA_ASKPASS_SOCKET".into(), "/run/u/a-1.sock".into()),
         ];
         let b = launch("t", "x:22", "/run/u/kh-2");
-        let c = build_proxy_command(&[a, b], "ssh", "/usr/bin/env", None).unwrap();
+        let c = build_proxy_command(None, &[a, b], "ssh", "/usr/bin/env", None).unwrap();
         // only the password hop gets an `env` prefix with ITS socket
         assert_eq!(c.matches("SESA_ASKPASS_SOCKET=").count(), 1, "{c}");
         assert!(c.contains("/usr/bin/env SSH_ASKPASS=/run/u/ap"), "{c}");

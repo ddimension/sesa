@@ -174,6 +174,8 @@ pub struct Announced {
     pub su_tail: Vec<(String, Option<Uuid>)>,
     /// The jump hosts of the route (`-J a,b`, J1), as the client announced them.
     pub jump: Vec<String>,
+    /// The proxy of `--proxy` in its canonical form without the password (ADR 0047).
+    pub proxy: Option<String>,
     /// `ssh-session`: the profile or template of the session; `rest` holds the commands.
     pub session: Option<SessionSource>,
 }
@@ -282,6 +284,16 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
         }
         None => (None, body),
     };
+    let (proxy, body) = match body.strip_prefix("--proxy ") {
+        Some(r) => {
+            let (url, rest) = r.split_once(' ')?;
+            if !sesa_core::proxy::ProxyUrl::is_canonical_marker(url) {
+                return None;
+            }
+            (Some(url.to_owned()), rest)
+        }
+        None => (None, body),
+    };
     let (target, rest) = body.split_once(verb.sep())?;
     if target.starts_with('-') || target.contains(sesa_core::model::SSH_TARGET_REFUSED) {
         return None;
@@ -352,6 +364,7 @@ pub fn parse_announced(command: &str, name: &str) -> Option<Announced> {
         su_user,
         su_tail,
         jump,
+        proxy,
         session,
     })
 }
@@ -446,6 +459,11 @@ pub fn build_command_fwd(
     }
     if let Some(p) = &a.port {
         s.push_str("-p ");
+        s.push_str(p);
+        s.push(' ');
+    }
+    if let Some(p) = &a.proxy {
+        s.push_str("--proxy ");
         s.push_str(p);
         s.push(' ');
     }
@@ -951,6 +969,21 @@ mod tests {
     fn the_shell_marker_is_the_daemons_alone() {
         use sesa_ipc::proto::RemoteShell::{Cmd, Powershell};
         assert_eq!(with_shell_marker("ssh web1 dir", Cmd), "ssh --shell cmd web1 dir");
+        let a =
+            parse_announced("ssh -p 22 --proxy socks5h://u:***@p:1080 web1 id", "web1").unwrap();
+        assert_eq!(a.proxy.as_deref(), Some("socks5h://u:***@p:1080"));
+        assert_eq!(
+            build_command(&a, Some("SHA256:abc"), None, None),
+            "ssh -i SHA256:abc -p 22 --proxy socks5h://u:***@p:1080 web1 id"
+        );
+        for bad in [
+            "ssh --proxy socks5h://u:clear@p:1080 web1 id",
+            "ssh --proxy ftp://p:1 web1 id",
+            "ssh --proxy socks5://p:1;x web1 id",
+            "ssh --proxy socks5://p:1 -p 22 web1 id",
+        ] {
+            assert_eq!(parse_announced(bad, "web1"), None, "{bad}");
+        }
         assert_eq!(
             with_shell_marker("ssh -A -i SHA256:a -p 22 web1 dir", Powershell),
             "ssh -A --shell powershell -i SHA256:a -p 22 web1 dir"

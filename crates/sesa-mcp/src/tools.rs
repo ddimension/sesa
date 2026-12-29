@@ -364,6 +364,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault (name, UUID or vw:// reference) to authenticate with. Usually omit it: sesa then chooses the key or password login for the host (see the tool description)."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions) to reach the destination through, outermost first, each `[user@]host[:port]` or an alias of the user's ssh config (like `ssh -J`). sesa builds and hardens the route itself and logs in to every hop with its own vault key, password or the user's agent; the approval names every hop and its host key. Usually omit it: a ProxyJump in the user's ssh config and the route remembered in the host inventory (list_hosts `via`) apply automatically. Hop names may only contain letters, digits, `.`, `_`, `-` (and `+` in the user)."},
+                    "proxy": {"type": "string", "description": "Reach the host through an EXISTING SOCKS or HTTP proxy (sesa opens no proxy or tunnel itself): `socks5h://host:port` (the proxy resolves the name; the usual choice), `socks5://`, `socks4a://`, `socks4://` or `http://host:port` (HTTP CONNECT). Use this instead of a ProxyCommand, nc, ncat, socat or connect-proxy. The approval names the proxy (`--proxy <url>`, a password shown as `***`). Credentials: prefer the environment variable SESA_PROXY_AUTH (`user:password`, set by the user) over `user:password@` in the URL, which ends up in your transcript. With `jump` the proxy carries the first hop only."},
                     "forward_agent": {"type": "boolean", "description": "Forward sesa's agent identity to the destination (like `ssh -A`, but only to the destination, never to jump hosts). Default false. Set it ONLY when the remote command itself has to ssh or git onward (for example `git pull` over ssh on the host, or `ssh db1 ...` from there). The remote command can then use the vault SSH keys in YOUR search scope, but EVERY signature it asks for is approved by the user separately (shown as forwarded via this host, with the onward host key); the approval of this command never covers them. Your own SSH_AUTH_SOCK and the user's keys are never forwarded. The user may restrict the hosts ([ssh_exec] forward_agent_hosts). Needs OpenSSH 8.2 or newer on this machine. Do not use it to \"be safe\" or by default."},
                     "shell": {"type": "string", "enum": ["posix", "cmd", "powershell"], "description": "The remote host's login shell, used to deliver secrets and `files`: `cmd` or `powershell` for a Windows host (no Git Bash needed), `posix` otherwise. Omit it: sesa uses what it detected for the host (list_hosts `facts.shell`; unknown before the first successful connection, then `posix`). The command is interpreted by that shell; for cmd/powershell the approved string carries `--shell <shell>` after `ssh`. Without secrets the login shell runs the command unchanged."},
                     "grant": {"type": "string", "description": "grant_id of an earlier result: its secrets are passed to the remote command; for a command grant (pattern like `ssh web1 systemctl status *`) it approves this command."},
@@ -398,6 +399,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions) to reach the destination through, outermost first, each `[user@]host[:port]` or an alias of the user's ssh config (like `ssh -J`). sesa builds and hardens the route itself and logs in to every hop with its own vault key, password or the user's agent; the approval names every hop and its host key. Usually omit it: a ProxyJump in the user's ssh config and the route remembered in the host inventory (list_hosts `via`) apply automatically. Hop names may only contain letters, digits, `.`, `_`, `-` (and `+` in the user)."},
+                    "proxy": {"type": "string", "description": "Reach the host through an EXISTING SOCKS or HTTP proxy (sesa opens no proxy or tunnel itself): `socks5h://host:port` (the proxy resolves the name; the usual choice), `socks5://`, `socks4a://`, `socks4://` or `http://host:port` (HTTP CONNECT). Use this instead of a ProxyCommand, nc, ncat, socat or connect-proxy. The approval names the proxy (`--proxy <url>`, a password shown as `***`). Credentials: prefer the environment variable SESA_PROXY_AUTH (`user:password`, set by the user) over `user:password@` in the URL, which ends up in your transcript. With `jump` the proxy carries the first hop only."},
                     "forward_agent": {"type": "boolean", "description": "Forward sesa's agent identity to the destination (like `ssh -A`, but only to the destination, never to jump hosts). Default false. Set it ONLY when the remote command itself has to ssh or git onward (for example `git pull` over ssh on the host, or `ssh db1 ...` from there). The remote command can then use the vault SSH keys in YOUR search scope, but EVERY signature it asks for is approved by the user separately (shown as forwarded via this host, with the onward host key); the approval of this command never covers them. Your own SSH_AUTH_SOCK and the user's keys are never forwarded. The user may restrict the hosts ([ssh_exec] forward_agent_hosts). Needs OpenSSH 8.2 or newer on this machine. Do not use it to \"be safe\" or by default."},
                     "grant": {"type": "string", "description": "grant_id of an earlier result: its secrets are passed to the remote command; for a command grant (pattern like `ssh web1 systemctl status *`) it approves this command."},
                     "grants": {"type": "array", "items": {"type": "string"}, "description": "Several grant_ids for ONE command."},
@@ -444,6 +446,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions), outermost first, each `[user@]host[:port]` (as for ssh_exec). Usually omit it."},
+                    "proxy": {"type": "string", "description": "Reach the host through an EXISTING SOCKS or HTTP proxy (sesa opens no proxy or tunnel itself): `socks5h://host:port` (the proxy resolves the name; the usual choice), `socks5://`, `socks4a://`, `socks4://` or `http://host:port` (HTTP CONNECT). Use this instead of a ProxyCommand, nc, ncat, socat or connect-proxy. The approval names the proxy (`--proxy <url>`, a password shown as `***`). Credentials: prefer the environment variable SESA_PROXY_AUTH (`user:password`, set by the user) over `user:password@` in the URL, which ends up in your transcript. With `jump` the proxy carries the first hop only."},
                     "reason": {"type": "string", "description": "Why these commands must run on that device; shown to the approver."},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
@@ -468,6 +471,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
                     "key": {"type": "string", "description": "SSH-key item of the vault to authenticate with (as for ssh_exec). Usually omit it."},
                     "jump": {"type": "array", "items": {"type": "string"}, "maxItems": 3, "description": "Jump hosts (bastions) to reach the destination through, outermost first, each `[user@]host[:port]` or an alias of the user's ssh config (like `ssh -J`). sesa builds and hardens the route itself and logs in to every hop with its own vault key, password or the user's agent; the approval names every hop and its host key. Usually omit it: a ProxyJump in the user's ssh config and the route remembered in the host inventory (list_hosts `via`) apply automatically. Hop names may only contain letters, digits, `.`, `_`, `-` (and `+` in the user)."},
+                    "proxy": {"type": "string", "description": "Reach the host through an EXISTING SOCKS or HTTP proxy (sesa opens no proxy or tunnel itself): `socks5h://host:port` (the proxy resolves the name; the usual choice), `socks5://`, `socks4a://`, `socks4://` or `http://host:port` (HTTP CONNECT). Use this instead of a ProxyCommand, nc, ncat, socat or connect-proxy. The approval names the proxy (`--proxy <url>`, a password shown as `***`). Credentials: prefer the environment variable SESA_PROXY_AUTH (`user:password`, set by the user) over `user:password@` in the URL, which ends up in your transcript. With `jump` the proxy carries the first hop only."},
                     "reason": {"type": "string", "description": "Why the file must be transferred; shown to the approver."},
                     "timeout_secs": {"type": "integer", "minimum": 1, "maximum": max_secs, "description": timeout_help}
                 },
@@ -768,6 +772,11 @@ struct RunArgs {
 /// Appended to a failed login of `ssh_exec` / `ssh_su_exec` when the agent named the user.
 const USER_LOGIN_NOTE: &str = "Login failed and you named the remote user: a vault password login is only used when its user name matches. If you do not need that user, omit `user` and retry.";
 
+/// The `proxy` argument of the ssh tools (ADR 0047); the error never repeats it.
+fn parse_proxy(url: Option<&str>) -> Result<Option<sesa_core::proxy::ProxyUrl>, String> {
+    url.map(str::trim).filter(|u| !u.is_empty()).map(sesa_core::proxy::ProxyUrl::parse).transpose()
+}
+
 /// Arguments of `ssh_exec`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -785,6 +794,8 @@ struct SshArgs {
     /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// SOCKS or HTTP proxy URL.
+    proxy: Option<String>,
     /// Forward sesa's agent to the destination.
     #[serde(default)]
     forward_agent: bool,
@@ -859,6 +870,8 @@ struct SuArgs {
     /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// SOCKS or HTTP proxy URL.
+    proxy: Option<String>,
     /// Forward sesa's agent to the destination.
     #[serde(default)]
     forward_agent: bool,
@@ -913,6 +926,8 @@ struct SessionArgs {
     /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// SOCKS or HTTP proxy URL.
+    proxy: Option<String>,
     /// Shown to the approver.
     reason: String,
     /// Requested timeout in seconds.
@@ -943,6 +958,8 @@ struct CopyArgs {
     /// Jump hosts, outermost first.
     #[serde(default)]
     jump: Vec<String>,
+    /// SOCKS or HTTP proxy URL.
+    proxy: Option<String>,
     /// Shown to the approver.
     reason: String,
     /// Requested timeout in seconds.
@@ -2452,6 +2469,10 @@ impl State {
     /// `ssh_exec` (ADR 0038): the same machinery as `run_with_secrets`, with the remote command
     /// as `command` and the ssh target.
     async fn ssh_exec(&self, a: SshArgs) -> ToolOut {
+        let proxy = match parse_proxy(a.proxy.as_deref()) {
+            Ok(p) => p,
+            Err(m) => return ToolOut::err(m),
+        };
         let shell = match a.shell.as_deref().map(str::parse).transpose() {
             Ok(s) => s,
             Err(m) => return ToolOut::err(m),
@@ -2462,6 +2483,7 @@ impl State {
             port: a.port,
             key: a.key,
             jump: a.jump,
+            proxy,
             forward_agent: a.forward_agent,
             shell,
         };
@@ -2490,6 +2512,10 @@ impl State {
     /// `ssh_su_exec` (ADR 0038, S1/S1b): a command as another user through ssh + `su`; the
     /// secret arguments are the same as for `ssh_exec`.
     async fn ssh_su_exec(&self, a: SuArgs) -> ToolOut {
+        let proxy = match parse_proxy(a.proxy.as_deref()) {
+            Ok(p) => p,
+            Err(m) => return ToolOut::err(m),
+        };
         let su_users = a.su_user.into_vec();
         let target = sesa_client::ssh_exec::SshTarget {
             host: a.host.clone(),
@@ -2497,6 +2523,7 @@ impl State {
             port: a.port,
             key: a.key,
             jump: a.jump,
+            proxy,
             forward_agent: a.forward_agent,
             shell: None,
         };
@@ -2535,6 +2562,10 @@ impl State {
     /// enable step of a built-in profile or of a template the agent wrote.
     async fn ssh_session(&self, a: SessionArgs) -> ToolOut {
         use sesa_client::ssh_exec::SessionSource;
+        let proxy = match parse_proxy(a.proxy.as_deref()) {
+            Ok(p) => p,
+            Err(m) => return ToolOut::err(m),
+        };
         let source = match (a.profile, a.template) {
             (Some(p), None) => SessionSource::Profile(p),
             (None, Some(t)) => SessionSource::Template(t.to_string()),
@@ -2566,6 +2597,7 @@ impl State {
             port: a.port,
             key: a.key,
             jump: a.jump,
+            proxy,
             forward_agent: false,
             shell: None,
         };
@@ -2604,6 +2636,10 @@ impl State {
     /// inside the project directory.
     async fn ssh_copy(&self, a: CopyArgs) -> ToolOut {
         use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope};
+        let proxy = match parse_proxy(a.proxy.as_deref()) {
+            Ok(p) => p,
+            Err(m) => return ToolOut::err(m),
+        };
         let Some(direction) = Direction::parse(a.direction.trim()) else {
             return ToolOut::err("`direction` must be \"upload\" or \"download\"");
         };
@@ -2631,6 +2667,7 @@ impl State {
                 port: a.port,
                 key: a.key,
                 jump: a.jump,
+                proxy,
                 forward_agent: false,
                 shell: None,
             },

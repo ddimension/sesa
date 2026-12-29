@@ -702,6 +702,55 @@ e2e_uri_items() {
   check "identity: ssn masked" bash -c "! grep -qF '000-00-0000' '$W/ident.out' '$W/ident.err'"
 }
 
+# `sesa ssh --proxy` (ADR 0047): the test sshd through a SOCKS5 and an HTTP CONNECT proxy
+# (scripts/e2e/testproxy.py, started in this container), with the vault SSH key (the name
+# `localhost`, resolved by the proxy) and with the password login testenv-ssh (matched by its
+# URI 127.0.0.1). sesad cannot scan the host key through a proxy: the first contact learns it
+# through the proxy (first approval), then the command is approved (second approval).
+e2e_ssh_proxy() {
+  command -v python3 >/dev/null 2>&1 || apt-get install -y -qq --no-install-recommends python3 >/dev/null 2>&1
+  command -v python3 >/dev/null 2>&1 || { skip "ssh --proxy: python3 not installable in the container"; return 0; }
+  python3 -I /e2e-lib/testproxy.py 19080 "$W/proxy.log" >"$W/proxy.out" 2>&1 &
+  local proxy_pid=$!
+  sleep 0.5
+  # approves every request of the run until it ends; writes the pending JSON to $W/proxy.pending
+  approve_while() {
+    local id n
+    for ((n = 0; n < 600; n++)); do
+      kill -0 "$1" 2>/dev/null || return 0
+      pending_json >"$W/proxy.pend.one"
+      id="$(grep -o '"id":"[^"]*"' "$W/proxy.pend.one" | head -1 | cut -d'"' -f4)"
+      if [ -n "$id" ]; then "$SESA" pending --json >>"$W/proxy.pending" 2>/dev/null; "$SESA" decide "$id" --approve --duration once >/dev/null 2>&1; fi
+      sleep 0.1
+    done
+  }
+  # the inventory is in the vault and outlives a run: forget the hosts so that both are first contacts
+  "$SESA" hosts forget localhost --yes >/dev/null 2>&1
+  "$SESA" hosts forget 127.0.0.1 --yes >/dev/null 2>&1
+  proxied() { # NAME URL HOST [OPTIONS...]
+    : >"$W/proxy.pending"
+    SESA_PROXY_AUTH=proxyuser:proxy-dummy-pw timeout 60 "$SESA" ssh --proxy "$2" "${@:4}" -p 18022 "sesa@$3" --reason e2e-proxy -- echo "via-$1" \
+      >"$W/proxy-$1.out" 2>"$W/proxy-$1.err" &
+    local sp=$!
+    approve_while "$sp"
+    wait "$sp"
+  }
+  proxied socks socks5h://127.0.0.1:19080 localhost --key testenv-ssh-key
+  local rc=$?
+  check "ssh --proxy socks5h: exit 0, command ran" bash -c "[ $rc -eq 0 ] && grep -q '^via-socks' '$W/proxy-socks.out'" || sed 's/^/    | /' "$W/proxy-socks.err"
+  check "ssh --proxy socks5h: first contact learned the key through the proxy, approval names it" bash -c "grep -q 'learn the host key only' '$W/proxy.pending' && grep -q 'ssh -i SHA256:[^ ]* -p 18022 --proxy socks5h://proxyuser:\*\*\*@127.0.0.1:19080 sesa@localhost echo via-socks' '$W/proxy.pending'"
+  check "ssh --proxy socks5h: the proxy carried the connection to the name" grep -q '^socks5 localhost:18022' "$W/proxy.log"
+  check "ssh --proxy socks5h: the host is in the inventory" bash -c "'$SESA' hosts list | grep -q localhost"
+  proxied http http://127.0.0.1:19080 127.0.0.1
+  rc=$?
+  check "ssh --proxy http: exit 0, command ran" bash -c "[ $rc -eq 0 ] && grep -q '^via-http' '$W/proxy-http.out'" || sed 's/^/    | /' "$W/proxy-http.err"
+  check "ssh --proxy http: password login, approval names it" grep -q 'ssh --password [0-9a-f-]* -p 18022 --proxy http://proxyuser:\*\*\*@127.0.0.1:19080 sesa@127.0.0.1 echo via-http' "$W/proxy.pending"
+  check "ssh --proxy http: the proxy carried the connection" grep -q '^http 127.0.0.1:18022' "$W/proxy.log"
+  check "ssh --proxy: no proxy or ssh password in output, logs or audit" bash -c "! grep -qF -e proxy-dummy-pw -e '$SSH_PW' '$W/proxy-socks.out' '$W/proxy-socks.err' '$W/proxy-http.out' '$W/proxy-http.err' '$W/proxy.pending' '$W/sesad.log' '$XDG_STATE_HOME/sesa/audit.jsonl'"
+  kill "$proxy_pid" 2>/dev/null
+  wait "$proxy_pid" 2>/dev/null
+}
+
 # A1 (ADR 0019): compare without reveal. The seeded login `uri-domain (test)` has the dummy
 # password "uri-domain-pw-Dummy-1". Candidates come from stdin / a file; the value is never printed.
 e2e_verify() {
@@ -890,6 +939,7 @@ if have_sshpass; then
   e2e_sshpass_cli
   e2e_sshpass_mcp
   e2e_sshpass_p_refused
+  e2e_ssh_proxy
 else
   skip "sshpass section (openssh-client/sshpass not installable in the container, or sshd test container not running)"
 fi

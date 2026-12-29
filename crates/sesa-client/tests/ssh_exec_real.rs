@@ -474,6 +474,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     let agent = h.agent(&approver, "real-ssh-pw").await;
     let opts = SshOptions {
         askpass_program: Some(helper.into()),
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
     };
     let a = agent.clone();
@@ -511,6 +512,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
     let scope = sesa_client::ssh_copy::LocalScope { workdir: root.clone(), root };
     let opts = SshOptions {
         askpass_program: Some(std::env::var("SESA_REAL_ASKPASS").unwrap().into()),
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
     };
     let (a, sc) = (agent.clone(), scope.clone());
@@ -569,6 +571,7 @@ async fn real_openssh_su_as_another_user_with_the_password_from_the_vault() {
     let agent = h.agent(&approver, "real-ssh-su").await;
     let opts = || SshOptions {
         askpass_program: Some(helper.clone().into()),
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
     };
     let run = |cmd: &'static str, su: String| {
@@ -687,6 +690,7 @@ async fn real_openssh_su_with_secrets_and_files_uses_an_acl_directory() {
             c,
             SshOptions {
                 askpass_program: Some(helper.into()),
+                proxy_helper: None,
                 delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
             },
         )
@@ -907,6 +911,7 @@ async fn real_jump_hosts_key_password_discovery_and_config_proxyjump() {
     let agent = h.agent(&approver, "real-jump").await;
     let opts = || SshOptions {
         askpass_program: Some(helper.clone().into()),
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
     };
     let jt = |host: &str, user: Option<&str>, jump: &[&str]| SshTarget {

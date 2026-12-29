@@ -1,4 +1,11 @@
-//! Learning host keys with `ssh-keyscan` and building the sesa-managed `known_hosts` file.
+//! Learning host keys with `ssh-keyscan` (fallback: `ssh` itself) and building the
+//! sesa-managed `known_hosts` file.
+//!
+//! The fallback exists because the `ssh-keyscan` that ships with Windows (9.5) cannot finish the
+//! key exchange with servers that prefer `sntrup761x25519-sha512`, while `ssh.exe` of the same
+//! release can. It runs `ssh` once per host key algorithm, with an empty configuration, no
+//! authentication method and a private `known_hosts` file; `ssh` stores the key it saw there and
+//! fails to log in.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -9,6 +16,18 @@ use crate::sshagent::known_hosts;
 
 /// Seconds `ssh-keyscan -T` waits per connection.
 const SCAN_TIMEOUT_SECS: u64 = 5;
+
+/// Host key algorithms the `ssh` fallback asks for, one connection each.
+const SCAN_ALGORITHMS: [&str; 5] = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "rsa-sha2-512",
+];
+
+/// Longest one `ssh` of the fallback may take.
+const SSH_SCAN_TIMEOUT: Duration = Duration::from_secs(SCAN_TIMEOUT_SECS * 3);
 
 /// A host name safe to pass as an `ssh-keyscan` argument and to write into `known_hosts`.
 #[must_use]
@@ -51,15 +70,165 @@ fn keyscan_program() -> std::path::PathBuf {
     std::path::PathBuf::from("ssh-keyscan")
 }
 
-/// `ssh-keyscan -T 5 -p PORT HOST` (argv, no shell). Errors when no key was returned.
+/// Scans the host keys of `hostname:port`: `ssh-keyscan`, and `ssh` itself when that fails or
+/// returns no key. `user` (the remote user of the call, when known) is only used by the
+/// fallback, so that the server's log does not name an unknown account.
 ///
 /// # Errors
 ///
-/// If the host name is invalid, `ssh-keyscan` cannot run or times out, or it returns no key.
-pub async fn scan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
+/// If the host name is invalid or neither way returns a key.
+pub async fn scan(hostname: &str, port: u16, user: Option<&str>) -> Result<Vec<HostKey>, String> {
     if !valid_hostname(hostname) {
         return Err("invalid host name".into());
     }
+    let keyscan = match keyscan(hostname, port).await {
+        Ok(k) => return Ok(k),
+        Err(e) => e,
+    };
+    tracing::warn!("ssh-keyscan of {hostname}:{port} failed, trying ssh: {keyscan}");
+    ssh_scan(hostname, port, user)
+        .await
+        .map_err(|ssh| format!("ssh-keyscan: {keyscan}; ssh: {ssh}"))
+}
+
+/// `ssh` from `PATH`; Windows: the one of the OpenSSH that ships with Windows, like the tools.
+fn ssh_program() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(dir) = sesa_platform::windows::system_directory() {
+        return dir.join("OpenSSH").join("ssh.exe");
+    }
+    PathBuf::from("ssh")
+}
+
+/// The argv (without the program) of one `ssh` of the fallback. `config` is an empty file,
+/// `known_hosts` receives the key.
+fn ssh_scan_args(
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    algorithm: &str,
+    config: &Path,
+    known_hosts: &Path,
+    windows: bool,
+) -> Vec<String> {
+    let known_hosts = if windows {
+        // OpenSSH splits the value at spaces and reads `\\` as an escape
+        format!("\"{}\"", known_hosts.display().to_string().replace('\\', "/"))
+    } else {
+        known_hosts.display().to_string()
+    };
+    let mut a = vec!["-T".to_owned(), "-F".to_owned(), config.display().to_string()];
+    for o in [
+        format!("HostKeyAlgorithms={algorithm}"),
+        format!("UserKnownHostsFile={known_hosts}"),
+        "GlobalKnownHostsFile=none".to_owned(),
+        "StrictHostKeyChecking=no".to_owned(),
+        "HashKnownHosts=no".to_owned(),
+        "CheckHostIP=no".to_owned(),
+        "UpdateHostKeys=no".to_owned(),
+        "BatchMode=yes".to_owned(),
+        "PreferredAuthentications=none".to_owned(),
+        "IdentityAgent=none".to_owned(),
+        "IdentitiesOnly=yes".to_owned(),
+        "IdentityFile=none".to_owned(),
+        "ControlMaster=no".to_owned(),
+        "ControlPath=none".to_owned(),
+        "ClearAllForwardings=yes".to_owned(),
+        format!("ConnectTimeout={SCAN_TIMEOUT_SECS}"),
+    ] {
+        a.push("-o".to_owned());
+        a.push(o);
+    }
+    a.push("-p".to_owned());
+    a.push(port.to_string());
+    if let Some(u) = user.filter(|u| crate::sshagent::login::valid_user(u)) {
+        a.push("-l".to_owned());
+        a.push(u.to_owned());
+    }
+    a.push("--".to_owned());
+    a.push(hostname.to_owned());
+    a
+}
+
+/// One `ssh` of the fallback: the key lines it stored, or its error.
+async fn ssh_scan_one(args: Vec<String>, known_hosts: PathBuf) -> Result<String, String> {
+    let mut c = tokio::process::Command::new(ssh_program());
+    crate::os::no_window(&mut c);
+    c.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    let run = async { sesa_platform::process::spawning(|| c.spawn())?.wait_with_output().await };
+    let out = tokio::time::timeout(SSH_SCAN_TIMEOUT, run)
+        .await
+        .map_err(|_| "timed out".to_owned())?
+        .map_err(|e| format!("cannot run `ssh`: {e}"))?;
+    match std::fs::read_to_string(&known_hosts) {
+        Ok(t) if !t.trim().is_empty() => Ok(t),
+        _ => Err(String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("no host key returned")
+            .trim()
+            .to_owned()),
+    }
+}
+
+/// Removes the scratch directory of the fallback.
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The host keys as `ssh` sees them, one connection per algorithm.
+async fn ssh_scan(hostname: &str, port: u16, user: Option<&str>) -> Result<Vec<HostKey>, String> {
+    let dir = std::env::temp_dir().join(format!("sesa-scan-{}", uuid::Uuid::new_v4().simple()));
+    let io = |e: std::io::Error| format!("cannot prepare the scan: {e}");
+    create_private_dir(&dir).map_err(io)?;
+    let dir = ScratchDir(dir);
+    let config = dir.0.join("config");
+    write_private(&config, "").map_err(io)?;
+    let mut set = tokio::task::JoinSet::new();
+    for (i, alg) in SCAN_ALGORITHMS.iter().enumerate() {
+        let known = dir.0.join(format!("kh{i}"));
+        let args = ssh_scan_args(hostname, port, user, alg, &config, &known, cfg!(windows));
+        set.spawn(async move { (i, ssh_scan_one(args, known).await) });
+    }
+    let mut results = set.join_all().await;
+    results.sort_by_key(|(i, _)| *i);
+    let mut text = String::new();
+    let mut error = None;
+    for (_, r) in results {
+        match r {
+            Ok(t) => text.push_str(&t),
+            Err(e) => {
+                error.get_or_insert(e);
+            }
+        }
+    }
+    let keys = parse_keyscan(&text);
+    if keys.is_empty() {
+        return Err(error.unwrap_or_else(|| "no host key returned".to_owned()));
+    }
+    Ok(keys)
+}
+
+/// A new directory only the owner can access.
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut, reason = "only unix sets a mode"))]
+    let mut b = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(path)
+}
+
+/// `ssh-keyscan -T 5 -p PORT HOST` (argv, no shell). Errors when no key was returned.
+async fn keyscan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
     let mut c = tokio::process::Command::new(keyscan_program());
     crate::os::no_window(&mut c);
     c.arg("-T")
@@ -338,5 +507,58 @@ mod tests {
             UserKnown::NoEntry
         );
         assert_eq!(UserKnown::Different.text(), "DIFFERENT");
+    }
+
+    #[test]
+    fn the_ssh_fallback_is_locked_down() {
+        let a = ssh_scan_args(
+            "web1.example.org",
+            2200,
+            Some("ops"),
+            "rsa-sha2-512",
+            Path::new("/tmp/d/config"),
+            Path::new("/tmp/d/kh0"),
+            false,
+        );
+        assert_eq!(a[..3], ["-T", "-F", "/tmp/d/config"]);
+        for o in [
+            "HostKeyAlgorithms=rsa-sha2-512",
+            "UserKnownHostsFile=/tmp/d/kh0",
+            "GlobalKnownHostsFile=none",
+            "StrictHostKeyChecking=no",
+            "BatchMode=yes",
+            "PreferredAuthentications=none",
+            "IdentityAgent=none",
+            "IdentityFile=none",
+            "ControlPath=none",
+            "ClearAllForwardings=yes",
+        ] {
+            assert!(a.iter().any(|w| w == o), "{o}: {a:?}");
+        }
+        assert_eq!(a[a.len() - 6..], ["-p", "2200", "-l", "ops", "--", "web1.example.org"]);
+        let w = ssh_scan_args(
+            "h",
+            22,
+            Some("-oProxyCommand=x"),
+            "ssh-ed25519",
+            Path::new(r"C:\Users\A B\Temp\d\config"),
+            Path::new(r"C:\Users\A B\Temp\d\kh0"),
+            true,
+        );
+        assert!(w.iter().any(|x| x.starts_with("UserKnownHostsFile=\"C:/Users/A B/")), "{w:?}");
+        assert!(!w.iter().any(|x| x == "-l"), "{w:?}");
+    }
+
+    /// The `ssh` fallback against a real sshd (the test environment):
+    /// `SESA_SCAN_TEST_PORT=18022 ... --ignored`.
+    #[tokio::test]
+    #[ignore = "needs a real sshd on 127.0.0.1"]
+    async fn the_ssh_fallback_learns_the_keys_of_a_real_sshd() {
+        let port = std::env::var("SESA_SCAN_TEST_PORT").unwrap().parse().unwrap();
+        let by_ssh = ssh_scan("127.0.0.1", port, Some("sesa")).await.unwrap();
+        let by_keyscan = keyscan("127.0.0.1", port).await.unwrap();
+        eprintln!("ssh: {:?}", by_ssh.iter().map(|k| &k.key_type).collect::<Vec<_>>());
+        assert_eq!(by_ssh.len(), by_keyscan.len(), "{by_keyscan:?}");
+        assert_eq!(compare(&by_keyscan, &by_ssh), KeyCheck::Same);
     }
 }

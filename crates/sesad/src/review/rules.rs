@@ -348,7 +348,8 @@ fn su_chain_of(command: &str) -> Option<Vec<String>> {
     chain.iter().all(|u| !u.is_empty()).then_some(chain)
 }
 
-/// The part after the verb and the login markers (`-A`, `--shell`, `-i`, `--password`, `-J`, `-p`).
+/// The part after the verb and the login markers (`-A`, `--shell`, `-i`, `--password`, `-J`, `-p`,
+/// `--proxy`).
 fn ssh_body(command: &str, verb: crate::sshagent::login::Verb) -> Option<&str> {
     let mut body = command.strip_prefix(verb.word())?.trim_start();
     loop {
@@ -357,7 +358,7 @@ fn ssh_body(command: &str, verb: crate::sshagent::login::Verb) -> Option<&str> {
             body = r.trim_start();
             continue;
         }
-        for opt in ["--shell ", "-i ", "--password ", "-J ", "-p "] {
+        for opt in ["--shell ", "-i ", "--password ", "-J ", "-p ", "--proxy "] {
             if let Some(r) = body.strip_prefix(opt) {
                 body = r.split_once(' ').map_or("", |(_, rest)| rest).trim_start();
                 matched = true;

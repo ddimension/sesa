@@ -1085,6 +1085,17 @@ enum HopStep {
     Discover,
 }
 
+/// The approver's line about the proxy of a `--proxy` marker (ADR 0047).
+fn proxy_note(url: &str) -> String {
+    let resolver =
+        if sesa_core::proxy::ProxyUrl::parse(url).is_ok_and(|p| p.scheme.resolves_locally()) {
+            "the destination name is resolved locally, not by the proxy"
+        } else {
+            "the proxy resolves the destination name"
+        };
+    format!("route: through the proxy {url} ({resolver})")
+}
+
 /// What `route_hop` needs besides the connection.
 struct RouteCtx<'a> {
     /// Directory for the sockets and host files.
@@ -1099,6 +1110,8 @@ struct RouteCtx<'a> {
     local_ok: bool,
     /// Wait for a pick.
     wait: bool,
+    /// The route goes through a proxy (ADR 0047): even the first hop is not scanned.
+    proxy: bool,
 }
 
 /// The host a discovery learns the key of.
@@ -1117,6 +1130,8 @@ struct DiscoverAt {
     shown_user: Option<String>,
     /// Port as announced.
     shown_port: Option<String>,
+    /// The proxy of the announced string.
+    proxy: Option<String>,
 }
 
 /// An `ssh_exec_agent` answer without a login (defaults for every optional part).
@@ -1441,6 +1456,8 @@ impl Inner {
             .map_or_else(std::env::temp_dir, std::path::Path::to_path_buf);
         let mut guard = Cleanup::default();
         let mut hop_decs: Vec<HopDec> = Vec::new();
+        // the proxy of the announced string (ADR 0047): nothing behind it is scanned from here
+        let proxy = name.and_then(|n| login::parse_announced(&command, n)).and_then(|a| a.proxy);
         if let Some(n) = name
             && let Some(ann) = login::parse_announced(&command, n)
         {
@@ -1467,7 +1484,15 @@ impl Inner {
                         conn,
                         agent_id,
                         &command,
-                        RouteCtx { dir: &dir, route: &route, index: i, delivery, local_ok, wait },
+                        RouteCtx {
+                            dir: &dir,
+                            route: &route,
+                            index: i,
+                            delivery,
+                            local_ok,
+                            wait,
+                            proxy: proxy.is_some(),
+                        },
                         &mut guard,
                     )
                     .await
@@ -1484,6 +1509,7 @@ impl Inner {
                             user: rh.user.clone(),
                             shown_user: tu,
                             shown_port: tp.map(|p| p.to_string()),
+                            proxy: proxy.clone(),
                         };
                         return self
                             .open_discover(conn, agent_id, id, &dir, hop_decs, target, guard)
@@ -1494,9 +1520,10 @@ impl Inner {
             }
         }
         let decorated: Vec<String> = hop_decs.iter().map(HopDec::decorated).collect();
-        let behind = (!hop_decs.is_empty()).then(|| crate::hosts::Behind {
+        let behind = (!hop_decs.is_empty() || proxy.is_some()).then(|| crate::hosts::Behind {
             agent: agent_id,
-            via: hop_decs.iter().map(|d| d.token.clone()).collect::<Vec<_>>().join(","),
+            via: (!hop_decs.is_empty())
+                .then(|| hop_decs.iter().map(|d| d.token.clone()).collect::<Vec<_>>().join(",")),
         });
 
         // ---- the login: explicit key, or the daemon's choice (names the host: X3 clients)
@@ -1708,6 +1735,7 @@ impl Inner {
                 user: user.clone(),
                 shown_user: shown.as_ref().and_then(|a| a.user.clone()),
                 shown_port: shown.and_then(|a| a.port),
+                proxy: proxy.clone(),
             };
             return self.open_discover(conn, agent_id, id, &dir, hop_decs, target, guard).await;
         }
@@ -1802,8 +1830,10 @@ impl Inner {
             hop_of: None,
             hop_name: None,
             discover: None,
-            route_note: via_proxy_command.then(|| {
-                "route: through a ProxyCommand of the ssh configuration, which sesa does not harden or pin (the proxy is not verified by sesa; no password login)".to_owned()
+            route_note: proxy.as_deref().map(proxy_note).or_else(|| {
+                via_proxy_command.then(|| {
+                    "route: through a ProxyCommand of the ssh configuration, which sesa does not harden or pin (the proxy is not verified by sesa; no password login)".to_owned()
+                })
             }),
             forward: forward_path.clone().map(|socket| Fwd {
                 socket,
@@ -1882,6 +1912,7 @@ impl Inner {
             su_user: None,
             su_tail: Vec::new(),
             jump: Vec::new(),
+            proxy: None,
             session: None,
         };
         let record = self
@@ -1917,9 +1948,11 @@ impl Inner {
         let hid = Uuid::new_v4();
         let kh = c.dir.join(format!("kh-{}", &hid.simple().to_string()[..12]));
         guard.add(kh.clone());
-        let behind = (c.index > 0).then(|| crate::hosts::Behind {
+        let behind = (c.index > 0 || c.proxy).then(|| crate::hosts::Behind {
             agent: agent_id,
-            via: c.route[..c.index].iter().map(|r| r.name.clone()).collect::<Vec<_>>().join(","),
+            via: (c.index > 0).then(|| {
+                c.route[..c.index].iter().map(|r| r.name.clone()).collect::<Vec<_>>().join(",")
+            }),
         });
         let mut host = self
             .hosts_prepare(
@@ -2106,6 +2139,7 @@ impl Inner {
             su_user: None,
             su_tail: Vec::new(),
             jump: Vec::new(),
+            proxy: at.proxy.clone(),
             session: None,
         };
         let command = login::build_command_route(&ann, None, None, None, None, &decorated);
@@ -2142,7 +2176,7 @@ impl Inner {
             hop_of: None,
             hop_name: None,
             discover: Some((at.hostname.clone(), at.port)),
-            route_note: None,
+            route_note: at.proxy.as_deref().map(proxy_note),
             forward: None,
             manual: Manual::default(),
         };

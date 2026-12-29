@@ -392,6 +392,13 @@ The approver role used to depend on `approver.key` only; any process of the user
 - **Reported container data.** The container id comes from the cgroup of the connecting process as read by the relay; it is shown to the approver, never used for a decision, and unverified (a compromised relay can invent it). The image is not shown (that needs the docker socket).
 - **Not verified:** a real gitlab-runner and docker executor; `group_add`, bind mounts and mount namespaces are only emulated by a process of another uid in the e2e test.
 
+## Proxies for the ssh tools (ADR 0047)
+
+- **The agent chooses the proxy.** It is part of the approval string (`--proxy URL`), so the approver sees it and a grant pattern without it does not cover it. A proxy only carries the encrypted ssh connection: with a pinned host key it can delay or drop it, not read or change it.
+- **First contact.** Through a hostile proxy the learned host key can be the attacker's, like any man in the middle on a first connection. The approval shows the fingerprint and what the user's `known_hosts` says, and the proxy; check the fingerprint before approving.
+- **Proxy credentials.** They are not in the ssh argv, the approval strings (`user:***@`), logs or error messages. They are in the environment of the client's ssh processes, which processes of the same user can read, and go to the proxy in clear text (SOCKS5 and HTTP basic authentication). A password in `--proxy` on the command line of `sesa` is visible in the process list; use `SESA_PROXY_AUTH`.
+- **Host key scan.** The `ssh` fallback of the daemon authenticates nothing and uses no configuration, identity or agent; what it learns is as unverified as an `ssh-keyscan` result.
+
 ## Claude Code hook for ssh (ADR 0038, X5)
 
 - **What it is.** `sesa integrate claude-code --hook` adds a PreToolUse hook (`sesa hook claude-code-pretooluse`) that denies `ssh`, `scp`, `sftp`, `sshpass` and rsync over ssh in the Bash tool and points the agent at `ssh_exec` / `ssh_copy` / `list_hosts`. It is defense in depth next to the refusal in `run_with_secrets` and the instruction snippet, not a boundary. On Windows the matcher is `Bash|PowerShell`.

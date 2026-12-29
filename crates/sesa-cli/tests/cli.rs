@@ -3921,3 +3921,73 @@ async fn uri_reference_cli_and_mcp() {
     assert!(!all.contains("two.uri-cli2.test"), "{all}");
     drop(m.stdin.take());
 }
+
+/// `sesa proxy-connect` (ADR 0047) as ssh runs it: stdin and stdout are the connection, errors
+/// go to stderr without the credentials.
+#[test]
+fn proxy_connect_copies_stdio_through_an_http_proxy() {
+    use std::io::{Read as _, Write as _};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for status in ["200 OK", "407 Auth"] {
+            let (mut s, _) = l.accept().unwrap();
+            let mut head = Vec::new();
+            let mut b = [0];
+            while !head.ends_with(b"\r\n\r\n") {
+                s.read_exact(&mut b).unwrap();
+                head.push(b[0]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            assert!(head.starts_with("CONNECT web1.example.invalid:22 HTTP/1.1\r\n"), "{head}");
+            // `dTpkdW1teS1wYXNz` is `u:dummy-pass`, from SESA_PROXY_AUTH
+            assert!(head.contains("Proxy-Authorization: Basic dTpkdW1teS1wYXNz"), "{head}");
+            write!(s, "HTTP/1.1 {status}\r\n\r\n").unwrap();
+            if status.starts_with("200") {
+                let mut got = Vec::new();
+                s.read_to_end(&mut got).unwrap();
+                // binary data in both directions, ended by the destination
+                s.write_all(&got).unwrap();
+            }
+        }
+    });
+    let run = |input: &[u8]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_sesa"))
+            .args(["proxy-connect", "--", &url, "web1.example.invalid", "22"])
+            .env("SESA_PROXY_AUTH", "u:dummy-pass")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input).unwrap();
+        c.wait_with_output().unwrap()
+    };
+    let data: Vec<u8> = (0..=255).cycle().take(100_000).collect();
+    let o = run(&data);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(o.stdout, data);
+    let o = run(b"");
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("407") && !err.contains("dummy-pass"), "{err}");
+    server.join().unwrap();
+}
+
+#[tokio::test]
+async fn mcp_refuses_a_bad_proxy_url_without_repeating_it() {
+    let env = Env::start().await;
+    let t = paired(&env).await;
+    let mut m = Mcp::spawn(&env, &["mcp", "--token-file", &t]);
+    m.send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+    m.recv().await;
+    m.call(
+        2,
+        "ssh_exec",
+        serde_json::json!({"host":"web1","command":"id","reason":"t",
+            "proxy":"ftp://u:dummy-pass@proxy:21"}),
+    )
+    .await;
+    let r = m.recv().await.to_string();
+    assert!(r.contains("invalid proxy URL") && !r.contains("dummy-pass"), "{r}");
+}

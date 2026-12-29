@@ -4,7 +4,7 @@ export type PatternChoice = 'any' | 'exact' | 'host' | 'first' | 'custom' | 'kee
 
 /**
  * "This host" pattern of an ssh/scp approval command (mirror of `ssh_host_pattern` in
- * sesa-core): everything up to and including the host token (markers `-A`, `--shell`, `-i`, `--password`, `-J`, `-p`
+ * sesa-core): everything up to and including the host token (markers `-A`, `--shell`, `-i`, `--password`, `-J`, `-p`, `--proxy`
  * and `user@` kept; for `ssh-su` also `--su USER [--su-password ID]`, for `ssh-session` also
  * `--profile NAME | --template HASH [--enable-password ID] --`), then ` *` (ssh, ssh-su, ssh-session) or
  * `*` after `host:` (scp-up / scp-down). `undefined` for other commands, malformed strings or
@@ -28,7 +28,7 @@ export function sshHostPattern(command: string | null | undefined): string | und
       kept.push(t);
       continue;
     }
-    if (t === '--shell' || t === '-i' || t === '--password' || t === '-J' || t === '-p') {
+    if (t === '--shell' || t === '-i' || t === '--password' || t === '-J' || t === '-p' || t === '--proxy') {
       const v = toks[i++];
       if (v === undefined) return undefined;
       kept.push(t, v);
@@ -86,7 +86,9 @@ export function sshHostPattern(command: string | null | undefined): string | und
     break;
   }
   const head = kept.join(' ');
-  if (/[*?]/.test(head)) return undefined;
+  // the `***` of a redacted proxy password matches itself and is no wildcard of the user's
+  const checked = kept.map((w, n) => (kept[n - 1] === '--proxy' ? w.replace(':***@', ':@') : w));
+  if (/[*?]/.test(checked.join(' '))) return undefined;
   return scp ? `${head}*` : `${head} *`;
 }
 
@@ -100,10 +102,17 @@ export const MAX_PATTERN_BYTES = 512;
 export function exactIssue(command: string | null | undefined): string | null {
   const c = (command ?? '').trim();
   if (!c) return null;
-  if (/[*?]/.test(c)) return 'contains wildcard characters (* or ?)';
+  if (/[*?]/.test(withoutProxyRedaction(c))) return 'contains wildcard characters (* or ?)';
   if (/[\r\n]/.test(c)) return 'has several lines';
   if (new TextEncoder().encode(c).length > MAX_PATTERN_BYTES) return `is longer than ${MAX_PATTERN_BYTES} bytes`;
   return null;
+}
+
+/** Mirror of `without_proxy_redaction` in sesa-core: the command without the `***` of its `--proxy` marker. */
+function withoutProxyRedaction(c: string): string {
+  if (!isSshCommandString(c)) return c;
+  const v = parseSshParts(c)?.markers.find(([m]) => m === '--proxy')?.[1];
+  return v && v.includes(':***@') ? c.replace(v, () => v.replace(':***@', ':@')) : c;
 }
 
 /** Short visible note when "Exactly" is not offered; `null` when it is offered (or no command). */
@@ -262,7 +271,7 @@ function parseSshParts(s: string): SshParts | undefined {
       rest = after;
       continue;
     }
-    if (tok === '--shell' || tok === '-i' || tok === '--password' || tok === '-J' || tok === '-p') {
+    if (tok === '--shell' || tok === '-i' || tok === '--password' || tok === '-J' || tok === '-p' || tok === '--proxy') {
       const vv = splitOnce(after, ' ');
       if (!vv) return undefined;
       markers.push([tok, vv[0]]);
@@ -451,8 +460,29 @@ export function jumpMatch(pattern: string, value: string): boolean {
   });
 }
 
+/**
+ * Proxy of a `--proxy` marker (mirror of `proxy_match` in sesa-core): the scheme exactly, the
+ * user information (on both sides or on neither) and `host:port` as separate globs.
+ */
+function proxyMatch(pattern: string, value: string): boolean {
+  const split = (s: string): [string, string | null, string] | undefined => {
+    const sr = splitOnce(s, '://');
+    if (!sr) return undefined;
+    const [scheme, rest] = [sr[0], s.slice(sr[0].length + 3)];
+    const i = rest.lastIndexOf('@');
+    return i < 0 ? [scheme, null, rest] : [scheme, rest.slice(0, i), rest.slice(i + 1)];
+  };
+  const p = split(pattern);
+  const v = split(value);
+  if (!p || !v) return false;
+  const [pu, vu] = [p[1], v[1]];
+  const userOk = pu === null ? vu === null : vu !== null && globMatch(pu, vu);
+  return p[0] === v[0] && userOk && globMatch(p[2], v[2]);
+}
+
 function markerValueMatch(marker: string, pattern: string, value: string): boolean {
-  return marker === '-J' ? jumpMatch(pattern, value) : globMatch(pattern, value);
+  if (marker === '-J') return jumpMatch(pattern, value);
+  return marker === '--proxy' ? proxyMatch(pattern, value) : globMatch(pattern, value);
 }
 
 /**

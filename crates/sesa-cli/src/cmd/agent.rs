@@ -569,6 +569,11 @@ pub async fn run(ctx: &Ctx, a: RunArgs) -> Res<u8> {
     }
 }
 
+/// `--proxy` of `sesa ssh` / `sesa scp` (ADR 0047); the error never repeats the URL.
+fn parse_proxy(url: Option<&str>) -> Result<Option<sesa_core::proxy::ProxyUrl>, CliError> {
+    url.map(sesa_core::proxy::ProxyUrl::parse).transpose().map_err(|m| CliError::new(2, m))
+}
+
 /// `sesa ssh` (ADR 0038).
 #[expect(
     clippy::too_many_lines,
@@ -662,6 +667,7 @@ pub async fn ssh(ctx: &Ctx, a: SshArgs) -> Res<u8> {
         port: a.port,
         key: a.key.clone(),
         jump: a.jump.clone(),
+        proxy: parse_proxy(a.proxy.as_deref())?,
         forward_agent: a.forward_agent,
         shell: a.shell,
     };
@@ -770,6 +776,7 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     target.port = a.port;
     target.key.clone_from(&a.key);
     target.jump.clone_from(&a.jump);
+    target.proxy = parse_proxy(a.proxy.as_deref())?;
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let det = scp_project_root(
         env(sesa_client::project::ENV_PROJECT).map(std::path::PathBuf::from),

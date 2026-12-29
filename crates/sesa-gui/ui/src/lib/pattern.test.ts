@@ -38,6 +38,16 @@ describe('command patterns', () => {
       expect(sshHostPattern(bad), bad).toBeUndefined();
     }
   });
+  it('handles the --proxy marker of ssh strings (ADR 0047)', () => {
+    const c = 'ssh --proxy http://u:***@proxy:3128 web1 uptime';
+    expect(sshHostPattern(c)).toBe('ssh --proxy http://u:***@proxy:3128 web1 *');
+    expect(exactIssue(c)).toBeNull();
+    expect(exactIssue('ssh web1 echo :***@')).not.toBeNull();
+    expect(commandPatternMatch(c, c)).toBe(true);
+    expect(commandPatternMatch('ssh --proxy http://u:***@proxy:3128 web1 *', c)).toBe(true);
+    expect(commandPatternMatch('ssh web1 *', c)).toBe(false);
+    expect(commandPatternMatch('ssh --proxy http://proxy* web1 *', 'ssh --proxy http://proxy:***@evil:3128 web1 id')).toBe(false);
+  });
   it('offers and resolves the host choice, falling back to exact', () => {
     const c = 'ssh -i SHA256:A web1 uptime';
     expect(patternSuggestions(c)).toEqual({ exact: c, host: 'ssh -i SHA256:A web1 *' });

@@ -178,8 +178,8 @@ pub(crate) struct HostCtx {
 pub(crate) struct Behind {
     /// Agent that uses the route.
     pub agent: AgentId,
-    /// The hops before the host (`-J` list, outermost first).
-    pub via: String,
+    /// The hops before the host (`-J` list, outermost first); `None`: only a proxy (ADR 0047).
+    pub via: Option<String>,
 }
 
 /// Single line of at most 200 characters, hidden characters replaced.
@@ -377,7 +377,7 @@ impl Inner {
         // machine on the daemon's network than the one behind the jump host. Its keys come from
         // the inventory or from a discovery through the route (J1).
         let scanned = match behind {
-            None => scan::scan(hostname, port).await,
+            None => scan::scan(hostname, port, user.as_deref()).await,
             Some(b) => self
                 .hosts
                 .learned(b.agent, hostname, port)
@@ -429,12 +429,12 @@ impl Inner {
                     state.text()
                 );
                 let new = scan::keys_to_store(&files, hostname, port, &new);
-                let line = if behind.is_some() {
-                    format!(
-                        "{line}; the host keys were reported by the client through the route, not scanned by sesad"
-                    )
-                } else {
-                    line
+                let line = match behind {
+                    Some(b) => format!(
+                        "{line}; the host keys were reported by the client through the {}, not scanned by sesad",
+                        if b.via.is_some() { "route" } else { "proxy" }
+                    ),
+                    None => line,
                 };
                 (new, true, Some(line), true)
             }
@@ -450,7 +450,7 @@ impl Inner {
                     facts_wanted: false,
                     known_hosts: known_hosts_path,
                     line: None,
-                    via: behind.map(|b| b.via.clone()),
+                    via: behind.and_then(|b| b.via.clone()),
                     discover: true,
                 });
             }
@@ -458,7 +458,7 @@ impl Inner {
                 return Err(err(
                     ErrorCode::Unavailable,
                     format!(
-                        "cannot learn the host key of {hostname}:{port} ({why}). The first contact needs a host that `ssh-keyscan` reaches directly (a host behind ProxyJump must be reachable from here once)."
+                        "cannot learn the host key of {hostname}:{port} ({why}). The first contact needs a host that sesad reaches directly (with `ssh-keyscan`, or `ssh` itself), or a route that sesa builds: `jump` or `proxy`."
                     ),
                 ));
             }
@@ -487,7 +487,7 @@ impl Inner {
         // The route is part of what the inventory remembers about a host (J1): another route
         // than the remembered one is said so.
         if let Some(rec) = &existing {
-            let now = behind.map(|b| b.via.as_str());
+            let now = behind.and_then(|b| b.via.as_deref());
             if rec.via.as_deref() != now {
                 let w = format!(
                     "the inventory remembers this host {} but it is now reached {}",
@@ -515,7 +515,7 @@ impl Inner {
             facts_wanted,
             known_hosts: known_hosts_path,
             line,
-            via: behind.map(|b| b.via.clone()),
+            via: behind.and_then(|b| b.via.clone()),
             discover: false,
         })
     }
@@ -782,7 +782,7 @@ impl Inner {
             Ok(r) => r,
             Err(r) => return r,
         };
-        let new = match scan::scan(&rec.hostname, rec.port).await {
+        let new = match scan::scan(&rec.hostname, rec.port, rec.user.as_deref()).await {
             Ok(k) => k,
             Err(why) => return err(ErrorCode::Unavailable, why),
         };

@@ -41,6 +41,18 @@ mod verify;
 use crate::cli::{AgentsCmd, Cli, Command, GrantsCmd, HookCmd};
 use crate::ctx::{Ctx, EXIT_OK, Res};
 
+/// `sesa proxy-connect`: the `ProxyCommand` helper (ADR 0047). Errors go to stderr, where ssh
+/// shows them.
+pub fn proxy_connect(a: &crate::cli::ProxyConnectArgs) -> u8 {
+    match sesa_client::proxy_connect::run(&a.proxy, &a.host, a.port) {
+        Ok(()) => 0,
+        Err(m) => {
+            eprintln!("sesa proxy-connect: {m}");
+            1
+        }
+    }
+}
+
 /// Runs the parsed command and returns the exit code.
 pub async fn dispatch(cli: Cli) -> Res<u8> {
     // The Claude Code hook needs neither a daemon nor a configuration: it must stay fast and
@@ -114,6 +126,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Run(a) => agent::run(&ctx, a).await,
         Command::Ssh(a) => Box::pin(agent::ssh(&ctx, a)).await,
         Command::Scp(a) => Box::pin(agent::scp(&ctx, a)).await,
+        // handled in `main` before the runtime starts
+        Command::ProxyConnect(a) => Ok(proxy_connect(&a)),
         Command::Get(a) => agent::get(&ctx, a).await,
         Command::Renew(t) => agent::renew(&ctx, t).await,
         Command::MyGrants(t) => agent::my_grants(&ctx, t).await,

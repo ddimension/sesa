@@ -30,6 +30,10 @@ fn main() -> ExitCode {
         return ExitCode::from(cmd::credhelper::run_argv0(kind, &args));
     }
     let cli = cli::Cli::parse_ordered();
+    // the ProxyCommand helper needs neither the runtime nor a configuration
+    if let cli::Command::ProxyConnect(a) = &cli.command {
+        return ExitCode::from(cmd::proxy_connect(a));
+    }
     let json = cli.json;
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,

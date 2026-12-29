@@ -216,6 +216,7 @@ pub fn approved_copy_command(
     if let Some(p) = t.port {
         let _ = write!(s, "-p {p} ");
     }
+    s.push_str(&sesa_core::proxy::marker(t.proxy.as_ref()));
     s.push_str(&remote_spec(t, remote_path));
     s.push(' ');
     s.push_str(local);
@@ -483,7 +484,7 @@ pub async fn ssh_copy_with(
 ) -> Result<CopyOutcome, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&req.target).map_err(usage)?;
-    crate::ssh_exec::apply_config_route(&mut target).await.map_err(usage)?;
+    crate::ssh_exec::apply_config_route(&mut target, &opts).await.map_err(usage)?;
     if target.host.contains([':', '/']) {
         return Err(usage(
             "invalid host for a transfer: it must not contain `:` or `/` (use a name from the ssh config)"

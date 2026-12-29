@@ -26,6 +26,7 @@ pub mod passkey;
 pub mod paths;
 pub mod profile;
 pub mod project;
+pub mod proxy_connect;
 pub mod relay_probe;
 pub mod route;
 pub mod session;

@@ -4,8 +4,15 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-29
+
 ### Added
 
+- SOCKS and HTTP proxies for the ssh tools ([ADR 0047](docs/adr/0047-proxies-for-ssh-tools.md)):
+  `proxy` on `ssh_exec`, `ssh_su_exec`, `ssh_session` and `ssh_copy`, `--proxy URL` on `sesa ssh` and
+  `sesa scp` (`socks4`, `socks4a`, `socks5`, `socks5h`, `http`), and the helper
+  `sesa proxy-connect PROXY HOST PORT` for `ProxyCommand`. Approval strings name the proxy without
+  its password; a grant without `--proxy` does not cover a proxied command. sesa opens no tunnels.
 - Passkeys for agents ([ADR 0046](docs/adr/0046-passkeys-for-agents.md)): `sesad` is the WebAuthn
   authenticator for the passkeys of Bitwarden login items. MCP tools `passkey_get` /
   `passkey_create`, CLI `sesa passkey get|create`, approvals in the GUI and the CLI approver,
@@ -27,6 +34,9 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The first contact with a host failed with the `ssh-keyscan` of Windows (9.5p2) against OpenSSH 10.0
+  servers (`choose_kex: unsupported KEX method sntrup761x25519-sha512@openssh.com`): when
+  `ssh-keyscan` fails or returns no key, `sesad` now reads the host keys with `ssh` itself.
 - Creating or duplicating a grant for a re-prompt item in the GUI was refused.
 
 ## [0.4.5] - 2026-12-28

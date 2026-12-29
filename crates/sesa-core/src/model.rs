@@ -805,7 +805,7 @@ fn parse_ssh_parts(s: &str) -> Option<SshParts<'_>> {
             rest = after;
             continue;
         }
-        if matches!(tok, "--shell" | "-i" | "--password" | "-J" | "-p") {
+        if matches!(tok, "--shell" | "-i" | "--password" | "-J" | "-p" | "--proxy") {
             let (val, after2) = after.split_once(' ')?;
             markers.push((tok, val));
             rest = after2;
@@ -935,7 +935,47 @@ pub fn command_pattern_match(pattern: &str, command: &str) -> bool {
 /// Matches the value of a login marker: the route of `-J` hop by hop ([`jump_match`]), every
 /// other marker as a plain glob.
 fn marker_value_match(marker: &str, pattern: &str, value: &str) -> bool {
-    if marker == "-J" { jump_match(pattern, value) } else { glob_match(pattern, value) }
+    match marker {
+        "-J" => jump_match(pattern, value),
+        "--proxy" => proxy_match(pattern, value),
+        _ => glob_match(pattern, value),
+    }
+}
+
+/// Matches the proxy of a `--proxy` marker (`scheme://[userinfo@]host:port`, ADR 0047): the
+/// scheme exactly, the user information (present on both sides or on neither) and `host:port`
+/// as separate globs, so that a `*` in the host never matches a user name that looks like it.
+fn proxy_match(pattern: &str, value: &str) -> bool {
+    fn split(s: &str) -> Option<(&str, Option<&str>, &str)> {
+        let (scheme, rest) = s.split_once("://")?;
+        Some(match rest.rsplit_once('@') {
+            Some((u, a)) => (scheme, Some(u), a),
+            None => (scheme, None, rest),
+        })
+    }
+    let (Some((ps, pu, pa)), Some((vs, vu, va))) = (split(pattern), split(value)) else {
+        return false;
+    };
+    let user_ok = match (pu, vu) {
+        (None, None) => true,
+        (Some(p), Some(v)) => glob_match(p, v),
+        _ => false,
+    };
+    ps == vs && user_ok && glob_match(pa, va)
+}
+
+/// `command` without the `***` that redacts a proxy password in its `--proxy` marker: what is
+/// left shows whether the command itself holds glob characters (the redaction matches itself).
+#[must_use]
+pub fn without_proxy_redaction(command: &str) -> std::borrow::Cow<'_, str> {
+    if is_ssh_command_string(command)
+        && let Some(p) = parse_ssh_parts(command)
+        && let Some((_, v)) = p.markers.iter().find(|(m, _)| *m == "--proxy")
+        && v.contains(":***@")
+    {
+        return command.replacen(v, &v.replacen(":***@", ":@", 1), 1).into();
+    }
+    command.into()
 }
 
 /// Matches the route of a `-J` marker (`hop[~i=FP|~pw=ID],hop...`, ADR 0038, J1) hop by hop:
@@ -1109,7 +1149,7 @@ pub fn ssh_destination(command: &str) -> Option<(&str, Option<&str>)> {
 }
 
 /// The "this host" pattern of an ssh/scp approval command string (ADR 0038): everything up to
-/// and including the host token (login markers `-A` (agent forwarding), `--shell`, `-i`, `--password`, `-J` (the route), `-p`, `user@` kept; for
+/// and including the host token (login markers `-A` (agent forwarding), `--shell`, `-i`, `--password`, `-J` (the route), `-p`, `--proxy`, `user@` kept; for
 /// `ssh-su` also `--su USER [--su-password ID]`), then ` *` for `ssh` / `ssh-su` or `*` after
 /// `host:` for `scp-up` / `scp-down`.
 /// `None` for other commands, malformed strings, or when a glob character (`*`, `?`) is in the
@@ -1130,7 +1170,7 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
         let t = toks.next()?;
         match t {
             "-A" if !scp && verb != "ssh-session" => kept.push(t.to_owned()),
-            "--shell" | "-i" | "--password" | "-J" | "-p" => {
+            "--shell" | "-i" | "--password" | "-J" | "-p" | "--proxy" => {
                 kept.push(t.to_owned());
                 kept.push(toks.next()?.to_owned());
             }
@@ -1193,7 +1233,14 @@ pub fn ssh_host_pattern(command: &str) -> Option<String> {
         }
     }
     let head = kept.join(" ");
-    if head.contains(['*', '?']) {
+    // the `***` of a redacted proxy password matches itself and is no wildcard of the user's
+    let mut checked = kept.clone();
+    if let Some(i) = checked.iter().position(|w| w == "--proxy")
+        && let Some(v) = checked.get_mut(i + 1)
+    {
+        *v = v.replacen(":***@", ":@", 1);
+    }
+    if checked.join(" ").contains(['*', '?']) {
         return None;
     }
     Some(if scp { format!("{head}*") } else { format!("{head} *") })
@@ -1752,6 +1799,35 @@ mod tests {
         assert_eq!(p("scp-up db*:/a /b"), None);
         assert_eq!(p("scp-up db1 /b"), None);
         assert_eq!(p("ssh @ ls"), None);
+    }
+
+    #[test]
+    fn the_proxy_marker_binds_grants_and_its_user_part() {
+        let cmd = "ssh --proxy socks5h://127.0.0.1:1080 web1 uptime";
+        assert!(command_pattern_match(cmd, cmd));
+        assert!(command_pattern_match("ssh --proxy socks5h://*:1080 web1 *", cmd));
+        assert!(!command_pattern_match("ssh web1 *", cmd));
+        assert!(!command_pattern_match(
+            "ssh --proxy socks5h://127.0.0.1:1080 web1 *",
+            "ssh web1 id"
+        ));
+        assert!(!command_pattern_match("ssh --proxy socks5://127.0.0.1:1080 web1 *", cmd));
+        // a user name never stands in for the host
+        let evil = "ssh --proxy http://proxy:***@evil.host:3128 web1 id";
+        assert!(!command_pattern_match("ssh --proxy http://proxy* web1 *", evil));
+        assert!(!command_pattern_match("ssh --proxy http://evil.host:3128 web1 *", evil));
+        assert!(command_pattern_match(evil, evil));
+        assert_eq!(
+            ssh_host_pattern(evil).as_deref(),
+            Some("ssh --proxy http://proxy:***@evil.host:3128 web1 *")
+        );
+        assert_eq!(
+            without_proxy_redaction(evil),
+            "ssh --proxy http://proxy:@evil.host:3128 web1 id"
+        );
+        // a `***` outside the marker stays a wildcard
+        assert_eq!(without_proxy_redaction("ssh web1 echo :***@"), "ssh web1 echo :***@");
+        assert_eq!(ssh_destination(evil), Some(("web1", None)));
     }
 
     #[test]

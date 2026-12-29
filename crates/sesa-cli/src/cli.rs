@@ -253,6 +253,9 @@ pub enum Command {
     /// Copy a file or directory to or from a remote host (sftp; approved as
     /// `scp-up|scp-down <host>:<remote> <local>`; local paths stay inside the project)
     Scp(ScpArgs),
+    /// Connect to HOST:PORT through a SOCKS or HTTP proxy and copy stdin/stdout (for
+    /// `ProxyCommand sesa proxy-connect socks5h://127.0.0.1:1080 %h %p` in the ssh config)
+    ProxyConnect(ProxyConnectArgs),
     /// Print secret values (reveal; denied unless policy allow_reveal = true)
     Get(GetArgs),
     /// Extend the agent lease
@@ -2446,6 +2449,14 @@ pub struct SshArgs {
     /// config, or the route the inventory remembers for the host
     #[arg(long, short = 'J', value_name = "HOST")]
     pub jump: Vec<String>,
+    /// Reach the host through an existing SOCKS or HTTP proxy (ADR 0047): socks4://,
+    /// socks4a://, socks5://, socks5h:// (the proxy resolves the name) or http:// (CONNECT),
+    /// each with [user[:password]@]host:port. Credentials are better set in SESA_PROXY_AUTH
+    /// (user:password) than in the URL, which is visible in the process list. With --jump the
+    /// proxy carries the first hop. A `ProxyCommand sesa proxy-connect ...` of your ssh config
+    /// works without this option
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
     /// Forward sesa's agent identity to the destination (ADR 0038, F1; like `ssh -A`, but only
     /// to the destination, never to jump hosts, and never your own SSH_AUTH_SOCK): the remote
     /// command can use the vault SSH keys in this agent's search scope, and EVERY signature it
@@ -2511,6 +2522,25 @@ pub struct SshArgs {
     pub command: Vec<String>,
 }
 
+/// `sesa proxy-connect PROXY HOST PORT` (ADR 0047).
+#[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
+pub struct ProxyConnectArgs {
+    /// socks4://, socks4a://, socks5://, socks5h:// or http:// with [user[:password]@]host:port
+    /// (credentials also from `SESA_PROXY_AUTH`)
+    #[arg(value_name = "PROXY")]
+    pub proxy: String,
+    /// Destination host
+    #[arg(value_name = "HOST")]
+    pub host: String,
+    /// Destination port
+    #[arg(value_name = "PORT")]
+    pub port: u16,
+}
+
 /// `sesa scp [options] SRC DST` (ADR 0038, X4): exactly one side is `host:path`.
 #[derive(Args, Debug)]
 #[allow(
@@ -2534,6 +2564,14 @@ pub struct ScpArgs {
     /// config, or the route the inventory remembers for the host
     #[arg(long, short = 'J', value_name = "HOST")]
     pub jump: Vec<String>,
+    /// Reach the host through an existing SOCKS or HTTP proxy (ADR 0047): socks4://,
+    /// socks4a://, socks5://, socks5h:// (the proxy resolves the name) or http:// (CONNECT),
+    /// each with [user[:password]@]host:port. Credentials are better set in `SESA_PROXY_AUTH`
+    /// (user:password) than in the URL, which is visible in the process list. With --jump the
+    /// proxy carries the first hop. A `ProxyCommand sesa proxy-connect ...` of your ssh config
+    /// works without this option
+    #[arg(long, value_name = "URL")]
+    pub proxy: Option<String>,
     /// Copy a directory recursively (no symlinks inside; local side inside the project)
     #[arg(long, short = 'r')]
     pub recursive: bool,

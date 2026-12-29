@@ -1067,6 +1067,9 @@ pub(crate) fn apply_spawn_env(cmd: &mut tokio::process::Command, spec: &ExecSpec
         if let Some(pw) = &plan.sshpass {
             cmd.env("SSHPASS", pw.expose());
         }
+        if let Some(a) = &plan.proxy_auth {
+            cmd.env(sesa_core::proxy::ENV_PROXY_AUTH, a.expose());
+        }
         // a ProxyCommand of sesa's route runs with this shell, not the caller's `$SHELL`
         if let Some((k, v)) = crate::ssh_exec::route_shell_env(&plan.prefix) {
             cmd.env(k, v);
@@ -1569,6 +1572,9 @@ async fn execute_pty(
         spec.ssh.as_ref().and_then(|p| crate::ssh_exec::route_shell_env(&p.prefix))
     {
         env.push((k.to_owned(), v.to_owned()));
+    }
+    if let Some(a) = spec.ssh.as_ref().and_then(|p| p.proxy_auth.as_ref()) {
+        env.push((sesa_core::proxy::ENV_PROXY_AUTH.to_owned(), a.expose().to_owned()));
     }
     let env_remove = if spec.env_clear_tokens {
         let mut v = vec![ENV_TOKEN.to_owned(), ENV_TOKEN_FILE.to_owned(), ENV_AGENT.to_owned()];
@@ -2478,6 +2484,7 @@ mod signal_tests {
             prefix: prefix.iter().map(|s| (*s).to_owned()).collect(),
             command: "id".into(),
             env: Vec::new(),
+            proxy_auth: None,
             sshpass_id: None,
             sshpass: None,
             copy: None,

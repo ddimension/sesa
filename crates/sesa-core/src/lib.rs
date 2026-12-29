@@ -17,6 +17,7 @@ pub mod mapping;
 pub mod model;
 pub mod oidc;
 pub mod policy;
+pub mod proxy;
 pub mod pwgen;
 pub mod scope;
 pub mod secret;

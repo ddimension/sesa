@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use base64::Engine as _;
+use sesa_core::proxy::{ENV_PROXY_AUTH, ProxyUrl};
 use zeroize::Zeroizing;
 
 pub use sesa_ipc::proto::RemoteShell;
@@ -59,6 +60,9 @@ pub struct SshTarget {
     /// Jump hosts, outermost first (`[user@]host[:port]` each, ADR 0038, J1). Empty: the
     /// destination is reached directly, or through the `ProxyJump` of the ssh configuration.
     pub jump: Vec<String>,
+    /// SOCKS or HTTP proxy the connection goes through (ADR 0047), for a route through jump
+    /// hosts the first hop's.
+    pub proxy: Option<ProxyUrl>,
     /// Forward the agent's own ssh-agent identity to the destination (ADR 0038, F1): the daemon
     /// opens a dedicated forward socket and every signature on it is approved separately.
     /// `ssh_exec` / `ssh_su_exec` only.
@@ -82,8 +86,11 @@ pub struct Destination {
     /// `ssh -G` reports a `ProxyJump` (the value as configured, J1): sesa builds that route
     /// itself.
     pub proxy_jump: Option<String>,
-    /// `ssh -G` reports a `ProxyCommand` (which sesa cannot harden).
+    /// `ssh -G` reports a `ProxyCommand` (which sesa cannot harden, unless it is the
+    /// `sesa proxy-connect` helper).
     pub proxy_command: bool,
+    /// The `ProxyCommand` as `ssh -G` prints it (tokens unexpanded).
+    pub proxy_command_line: Option<String>,
     /// `ssh -G` reports a `KnownHostsCommand` other than `none`.
     pub known_hosts_command: bool,
     /// `IdentityAgent` of the ssh configuration (`ssh -G` prints it only when set).
@@ -155,6 +162,9 @@ pub struct SshPlan {
     /// Environment of the ssh child (askpass: `SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`,
     /// `SESA_ASKPASS_SOCKET`; never a password).
     pub env: Vec<(String, String)>,
+    /// Credentials of the proxy for the `proxy-connect` helper (`SESA_PROXY_AUTH` of the ssh
+    /// child, ADR 0047): kept out of the argv.
+    pub proxy_auth: Option<Pw>,
     /// `sshpass -e`: the execution whose password is fetched after the approval
     /// (`ssh_exec_password`) and handed to the child as `SSHPASS`.
     pub sshpass_id: Option<String>,
@@ -483,6 +493,7 @@ pub fn approved_command(t: &SshTarget, command: &str) -> String {
     if let Some(p) = t.port {
         let _ = write!(s, "-p {p} ");
     }
+    s.push_str(&sesa_core::proxy::marker(t.proxy.as_ref()));
     if let Some(u) = &t.user {
         s.push_str(u);
         s.push('@');
@@ -511,6 +522,7 @@ pub fn approved_session_command(t: &SshTarget, marker: &str, commands: &[String]
     if let Some(p) = t.port {
         let _ = write!(s, "-p {p} ");
     }
+    s.push_str(&sesa_core::proxy::marker(t.proxy.as_ref()));
     if let Some(u) = &t.user {
         s.push_str(u);
         s.push('@');
@@ -533,6 +545,7 @@ pub fn approved_su_command(t: &SshTarget, su_users: &[String], command: &str) ->
     if let Some(p) = t.port {
         let _ = write!(s, "-p {p} ");
     }
+    s.push_str(&sesa_core::proxy::marker(t.proxy.as_ref()));
     if let Some(u) = &t.user {
         s.push_str(u);
         s.push('@');
@@ -1138,6 +1151,7 @@ pub fn parse_ssh_g(out: &str) -> Destination {
             "proxycommand" if !v.eq_ignore_ascii_case("none") => {
                 d.proxy = true;
                 d.proxy_command = true;
+                d.proxy_command_line = Some(v.to_owned());
             }
             "proxyjump" if !v.eq_ignore_ascii_case("none") => {
                 d.proxy = true;
@@ -2312,6 +2326,8 @@ pub struct SshOptions {
     /// Program that `SSH_ASKPASS` points at (default: a symlink named `sesa-askpass` to the
     /// running executable, which is `sesa`).
     pub askpass_program: Option<PathBuf>,
+    /// Program of the proxy `ProxyCommand` instead of this executable (tests).
+    pub proxy_helper: Option<PathBuf>,
     /// Password delivery instead of the detection from `ssh -V` / `sshpass`.
     pub delivery: Option<Option<sesa_ipc::proto::PasswordDelivery>>,
 }
@@ -2444,7 +2460,7 @@ pub async fn ssh_exec_with(
 ) -> Result<ExecResult, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&target).map_err(usage)?;
-    apply_config_route(&mut target).await.map_err(usage)?;
+    apply_config_route(&mut target, &opts).await.map_err(usage)?;
     validate_command(&command).map_err(usage)?;
     if let Some(w) = device_enable(&command) {
         return Err(usage(enable_message(w)));
@@ -2576,7 +2592,7 @@ pub async fn ssh_su_chain_exec_with(
 ) -> Result<ExecResult, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&target).map_err(usage)?;
-    apply_config_route(&mut target).await.map_err(usage)?;
+    apply_config_route(&mut target, &opts).await.map_err(usage)?;
     let su_users = validate_su_chain(&su_users).map_err(usage)?;
     validate_command(&command).map_err(usage)?;
     // sesa does the switch: a hand-built su/sudo/doas in the command would ask for a password
@@ -2678,18 +2694,64 @@ fn with_jump(approved: &str, jump: &[String]) -> String {
     }
 }
 
-/// A destination whose ssh configuration has a `ProxyJump` gets that route as an explicit
-/// `jump` (ADR 0038, J1): sesa builds, approves and hardens it like one the agent named. A
-/// target with its own `jump` keeps it (the configuration's jump is overridden).
-pub(crate) async fn apply_config_route(target: &mut SshTarget) -> Result<(), String> {
-    if !target.jump.is_empty() {
-        return Ok(());
+/// The route the user's ssh configuration gives the destination. A `ProxyJump` becomes an
+/// explicit `jump` (ADR 0038, J1) and a `ProxyCommand` that is exactly the proxy helper an
+/// explicit `proxy` (ADR 0047): sesa builds, approves and hardens both like ones the agent
+/// named. A target's own `jump` keeps (the configuration's jump is overridden), as does its
+/// own `proxy`. Credentials of `SESA_PROXY_AUTH` are taken over here, so that the approval
+/// shows that the proxy gets them.
+pub(crate) async fn apply_config_route(
+    target: &mut SshTarget,
+    opts: &SshOptions,
+) -> Result<(), String> {
+    if target.jump.is_empty() {
+        let dest = resolve_destination(target).await?;
+        if dest.proxy_jump.is_some() {
+            let helper = proxy_helper(opts)?;
+            let (jump, proxy) =
+                crate::route::config_route(&dest, target.proxy.is_some(), &helper).await?;
+            target.jump = jump;
+            target.proxy = target.proxy.take().or(proxy);
+        } else if target.proxy.is_none()
+            && let Some(line) = &dest.proxy_command_line
+        {
+            target.proxy = crate::proxy_connect::helper_proxy(line, &proxy_helper(opts)?);
+        }
     }
-    let dest = resolve_destination(target).await?;
-    if dest.proxy_jump.is_some() {
-        target.jump = crate::route::config_route(&dest).await?;
+    if let Some(p) = &mut target.proxy
+        && let Ok(auth) = std::env::var(ENV_PROXY_AUTH)
+    {
+        p.apply_env_auth(&zeroize::Zeroizing::new(auth))?;
     }
     Ok(())
+}
+
+/// The program of the proxy `ProxyCommand`: this `sesa`.
+fn proxy_helper(opts: &SshOptions) -> Result<PathBuf, String> {
+    match &opts.proxy_helper {
+        Some(p) => Ok(p.clone()),
+        None => sesa_platform::process::self_exe().map_err(|e| e.to_string()),
+    }
+}
+
+/// The `ProxyCommand` of the first connection (to `host:port`) when the target has a proxy.
+fn first_proxy_command(
+    target: &SshTarget,
+    opts: &SshOptions,
+    host: &str,
+    port: u16,
+) -> Result<Option<String>, ExecError> {
+    target
+        .proxy
+        .as_ref()
+        .map(|p| crate::proxy_connect::proxy_command(&proxy_helper(opts)?, p, host, port))
+        .transpose()
+        .map_err(ExecError::Usage)
+}
+
+/// The proxy credentials as the ssh child gets them.
+fn proxy_auth(target: &SshTarget) -> Option<Pw> {
+    target.proxy.as_ref().and_then(ProxyUrl::auth_value).map(|v| Pw::new(v.to_string()))
 }
 
 /// Rounds of announcing (route hints, host key discoveries) before a call gives up.
@@ -2828,7 +2890,8 @@ async fn run_remote_once(
                 user: h.user.clone().or_else(|| d.user.clone()),
             })
             .collect();
-        let via_proxy_command = target.jump.is_empty() && dest.proxy_command;
+        let via_proxy_command =
+            target.jump.is_empty() && target.proxy.is_none() && dest.proxy_command;
         let opened = client
             .ssh_exec_open(crate::SshExecOpenParams {
                 wraps_secrets,
@@ -3011,6 +3074,7 @@ fn sesa_client_open_params(
 /// The hardened `-o ProxyCommand=` for the route of `agent` (J1): one inner `ssh -W` per hop
 /// with the hop's own login, `known_hosts` and askpass socket. `None` without a route.
 fn route_proxy(
+    outer: Option<String>,
     dir: &PrivDir,
     agent: &crate::SshExecAgent,
     hops: &[(crate::route::Hop, Destination)],
@@ -3020,7 +3084,7 @@ fn route_proxy(
 ) -> Result<Option<String>, ExecError> {
     use crate::route::{HopLaunch, forward_spec};
     if hops.is_empty() {
-        return Ok(None);
+        return Ok(outer);
     }
     if agent.hops.len() != hops.len() {
         return Err(ExecError::Usage(
@@ -3082,7 +3146,7 @@ fn route_proxy(
     } else {
         String::new()
     };
-    crate::route::build_proxy_command(&launches, &ssh_program, &env_program, ssh_version)
+    crate::route::build_proxy_command(outer, &launches, &ssh_program, &env_program, ssh_version)
         .map(Some)
         .map_err(ExecError::Usage)
 }
@@ -3145,7 +3209,13 @@ async fn run_discovery(
     };
     let ssh_version = local_ssh_version().await;
     let forward = crate::route::forward_spec(&d.hostname, d.port);
-    let proxy = route_proxy(&dir, agent, before, &forward, ssh_version, opts)?;
+    let (first_host, first_port) = agent
+        .hops
+        .first()
+        .filter(|_| !before.is_empty())
+        .map_or_else(|| (d.hostname.clone(), d.port), |h| (h.hostname.clone(), h.port));
+    let outer = first_proxy_command(target, opts, &first_host, first_port)?;
+    let proxy = route_proxy(outer, &dir, agent, before, &forward, ssh_version, opts)?;
     let learned = dir.0.join("learned_hosts");
     let mut prefix = build_prefix_via(
         &learn_target,
@@ -3181,11 +3251,15 @@ async fn run_discovery(
     dspec.render = Vec::new();
     dspec.capture = true;
     dspec.command = ExecCommand::Shell(approved.clone());
+    // the destination does not authenticate here, the hops before it do
+    let env: Vec<(String, String)> =
+        local_agent_env(None, agent, before).map_err(usage)?.into_iter().collect();
+    let again = prefix.clone();
     dspec.ssh = Some(SshPlan {
         prefix,
         command: DISCOVER_COMMAND.to_owned(),
-        // the destination does not authenticate here, the hops before it do
-        env: local_agent_env(None, agent, before).map_err(usage)?.into_iter().collect(),
+        env: env.clone(),
+        proxy_auth: proxy_auth(target),
         sshpass_id: None,
         sshpass: None,
         copy: None,
@@ -3195,7 +3269,12 @@ async fn run_discovery(
     });
     let result = run_approved_ssh(client, &mut dspec, &approved).await?;
     if let ExecResult::Ran(_) = &result {
-        let text = std::fs::read_to_string(&learned).unwrap_or_default();
+        let mut text = std::fs::read_to_string(&learned).unwrap_or_default();
+        // sesad cannot scan through a proxy: ask for the other key types the same way, so that
+        // the inventory holds what a scan would have found (ADR 0047)
+        if target.proxy.is_some() && !text.trim().is_empty() {
+            text.push_str(&other_keys(&dir, &again, &env, proxy_auth(target)).await);
+        }
         let keys: Vec<String> = text
             .lines()
             .map(str::trim)
@@ -3211,6 +3290,47 @@ async fn run_discovery(
         client.ssh_exec_learn(agent.id.clone(), keys).await.map_err(ExecError::Client)?;
     }
     Ok(result)
+}
+
+/// Host key algorithms asked for behind a proxy.
+const PROXY_KEY_ALGORITHMS: [&str; 5] = [
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "rsa-sha2-512",
+];
+
+/// Repeats the approved discovery connection once per host key algorithm, each into its own
+/// `known_hosts` file, and returns what was learned. Nothing authenticates.
+async fn other_keys(
+    dir: &PrivDir,
+    prefix: &[String],
+    env: &[(String, String)],
+    auth: Option<Pw>,
+) -> String {
+    let mut env = env.to_vec();
+    if let Some(a) = auth {
+        env.push((ENV_PROXY_AUTH.to_owned(), a.expose().to_owned()));
+    }
+    let mut text = String::new();
+    for (i, alg) in PROXY_KEY_ALGORITHMS.iter().enumerate() {
+        let file = dir.0.join(format!("learned{i}"));
+        let mut argv = prefix.to_vec();
+        for w in &mut argv {
+            if w.starts_with("UserKnownHostsFile=") {
+                let Ok(f) = ssh_path_value(&file, cfg!(windows)) else {
+                    return text;
+                };
+                *w = format!("UserKnownHostsFile={f}");
+            }
+        }
+        let at = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
+        argv.splice(at..at, ["-o".to_owned(), format!("HostKeyAlgorithms={alg}")]);
+        let _ = probe_output(&argv, &env).await;
+        text.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
+    }
+    text
 }
 
 use sesa_ipc::proto::hosts::DISCOVER_COMMAND;
@@ -3258,7 +3378,8 @@ async fn run_announced(
         }
         (None, _) => (PasswordAuth::None, Vec::new(), None),
     };
-    if auth != PasswordAuth::None && hops.is_empty() && dest.proxy_command {
+    if auth != PasswordAuth::None && hops.is_empty() && target.proxy.is_none() && dest.proxy_command
+    {
         return Err(ExecError::Usage(
             "this destination goes through a ProxyCommand of your ssh configuration (see `ssh -G`): sesa does not hand a vault password to ssh then, because a password prompt of the proxy could not be told apart from the destination's. Use a key login for this host, or name the route with `jump` (sesa then builds and hardens it itself).".into(),
         ));
@@ -3281,8 +3402,13 @@ async fn run_announced(
         dest.hostname.as_deref().unwrap_or(&target.host),
         dest.port.unwrap_or(22),
     );
+    let (first_host, first_port) = agent.hops.first().filter(|_| !hops.is_empty()).map_or_else(
+        || (dest.hostname.clone().unwrap_or_else(|| target.host.clone()), dest.port.unwrap_or(22)),
+        |h| (h.hostname.clone(), h.port),
+    );
+    let outer = first_proxy_command(&target, opts, &first_host, first_port)?;
     let via = Via {
-        proxy: route_proxy(&dir, agent, hops, &final_forward, ssh_version, opts)?,
+        proxy: route_proxy(outer, &dir, agent, hops, &final_forward, ssh_version, opts)?,
         forward: None,
     };
     let (prefix, command, copy) = match job {
@@ -3424,6 +3550,7 @@ async fn run_announced(
         prefix: run_prefix,
         command,
         env: env.clone(),
+        proxy_auth: proxy_auth(&target),
         sshpass_id: sshpass_id.clone(),
         sshpass: None,
         copy: copy.clone(),
@@ -3457,6 +3584,10 @@ async fn run_announced(
         && let Ok(ExecResult::Ran(o)) = &result
         && o.unmasked_exit_code != 255
     {
+        let mut env = env;
+        if let Some(a) = proxy_auth(&target) {
+            env.push((ENV_PROXY_AUTH.to_owned(), a.expose().to_owned()));
+        }
         let (output, error) = probe_output(&prefix, &env).await;
         let _ = client.host_facts(agent.id.clone(), output, error).await;
     }
@@ -3690,6 +3821,7 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         port: Some(t.port),
         key: None,
         jump: Vec::new(),
+        proxy: None,
         forward_agent: false,
         shell: None,
     };
@@ -3784,7 +3916,7 @@ pub async fn ssh_session_with(
 ) -> Result<ExecResult, ExecError> {
     let usage = |m: String| ExecError::Usage(m);
     let mut target = normalize_target(&target).map_err(usage)?;
-    apply_config_route(&mut target).await.map_err(usage)?;
+    apply_config_route(&mut target, &opts).await.map_err(usage)?;
     let (profile, template, marker) = session_profile(&source, &commands).map_err(usage)?;
     if target.forward_agent || target.shell.is_some() {
         return Err(usage("ssh_session does not support forward_agent or shell".into()));
@@ -4610,6 +4742,7 @@ mod tests {
             port: Some(2200),
             key: None,
             jump: Vec::new(),
+            proxy: None,
             forward_agent: false,
             shell: None,
         };

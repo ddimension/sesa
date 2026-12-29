@@ -62,6 +62,7 @@ cli_presence = "off"
 "#;
 
 /// A stub `ssh` first on PATH; its log is `$STUB_DIR/log`.
+#[allow(clippy::too_many_lines, reason = "one stub script")]
 fn stub() -> &'static PathBuf {
     use std::os::unix::fs::PermissionsExt;
     static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -98,6 +99,22 @@ if [ "$1" = "-G" ]; then
   printf 'host web1\nuser root\nhostname web1.example.org\nport 22\n'
   exit 0
 fi
+# sesad's host key scan through ssh (when ssh-keyscan fails): the stub stores a key if the
+# test provides one
+case " $* " in
+  *StrictHostKeyChecking=no*)
+    for a in "$@"; do
+      case "$a" in
+        UserKnownHostsFile=*) khf="${a#UserKnownHostsFile=}";;
+        HostKeyAlgorithms=*) alg="${a#HostKeyAlgorithms=}";;
+      esac
+      last="$a"
+    done
+    printf '%s\n' "$alg" >> "$dir/ssh-scan-log"
+    [ -e "$dir/ssh-scan-works" ] && [ "$alg" = ssh-ed25519 ] && echo "$last ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$khf"
+    echo "Permission denied (publickey)." >&2
+    exit 255;;
+esac
 n=$(ls "$dir"/run-* 2>/dev/null | wc -l)
 run="$dir/run-$$"
 # a host key discovery (J1): ssh stores the key it sees (accept-new) and fails to log in
@@ -120,6 +137,7 @@ esac
 : > "$run"
 for a in "$@"; do printf '%s\n' "$a" >> "$run"; done
 printf 'ENV_HAS_DB_PASS=%s\n' "$(env | grep -c '^DB_PASS=')" >> "$run"
+[ -n "${SESA_PROXY_AUTH:-}" ] && printf 'PROXY_AUTH=%s\n' "$SESA_PROXY_AUTH" >> "$run"
 # files named by the options exist while ssh runs
 for a in "$@"; do
   case "$a" in
@@ -987,6 +1005,7 @@ fn python_ok() -> bool {
 fn askpass_opts() -> SshOptions {
     SshOptions {
         askpass_program: Some(stub().join("askpass-helper")),
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Askpass)),
     }
 }
@@ -1397,6 +1416,7 @@ async fn sshpass_is_the_fallback_for_old_openssh_and_the_password_is_masked() {
     let agent = h.agent(&approver, "ssh-pw-6").await;
     let opts = SshOptions {
         askpass_program: None,
+        proxy_helper: None,
         delivery: Some(Some(sesa_client::proto::PasswordDelivery::Sshpass)),
     };
     // the stub runs the "remote" command locally, so it can print SSHPASS: that output is masked
@@ -1426,7 +1446,7 @@ async fn a_client_that_cannot_hand_over_passwords_says_so() {
     add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
     let approver = h.approver().await;
     let agent = h.agent(&approver, "ssh-pw-7").await;
-    let opts = SshOptions { askpass_program: None, delivery: Some(None) };
+    let opts = SshOptions { askpass_program: None, proxy_helper: None, delivery: Some(None) };
     let e = ssh_exec_with(&agent, spec_plain(), target("web1", None), "echo hi".into(), opts)
         .await
         .unwrap_err();
@@ -4778,4 +4798,121 @@ async fn su_chain_misuse_is_refused_before_any_approval() {
     }
     assert_eq!(approver.list_pending().await.unwrap().len(), 4);
     assert!(runs().is_empty());
+}
+
+// ---------------------------------------------------------------- proxies (ADR 0047)
+
+fn proxy(url: &str) -> sesa_core::proxy::ProxyUrl {
+    sesa_core::proxy::ProxyUrl::parse(url).unwrap()
+}
+
+#[tokio::test]
+async fn a_proxy_is_named_in_the_approval_and_runs_the_helper_as_proxy_command() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-proxy-1").await;
+    clear_runs();
+    let _ = std::fs::remove_file(stub().join("scan-count"));
+    let t = SshTarget {
+        proxy: Some(proxy("socks5h://ops:s3cret%21@127.0.0.1:1080")),
+        ..target("web1", None)
+    };
+    // unknown host behind a proxy: sesad does not scan it, the key is learned through the proxy
+    let (ps, r) = run_routed(&agent, &approver, &mut events, t.clone(), "echo hi", 2).await;
+    let marker = "ssh --proxy socks5h://ops:***@127.0.0.1:1080 web1";
+    assert_eq!(
+        command_of(&ps[0]),
+        format!("{marker} # sesa: learn the host key only, nothing is run on the host")
+    );
+    assert_eq!(command_of(&ps[1]), format!("{marker} echo hi"));
+    let c = context_of(&ps[1]);
+    assert!(c.contains("route: through the proxy socks5h://ops:***@127.0.0.1:1080"), "{c}");
+    assert!(c.contains("reported by the client through the proxy"), "{c}");
+    assert!(matches!(r, ExecResult::Ran(_)));
+    assert_eq!(scan_count(), 0, "nothing is scanned directly");
+    let all = runs();
+    let run = all.iter().find(|run| run.iter().any(|w| w == "echo hi")).expect("the command run");
+    let pc = run.iter().find_map(|w| w.strip_prefix("ProxyCommand=")).expect("ProxyCommand");
+    assert!(pc.ends_with(" proxy-connect -- socks5h://127.0.0.1:1080 web1.example.org 22"), "{pc}");
+    assert!(!run.iter().any(|w| w.contains("s3cret") && !w.starts_with("PROXY_AUTH=")), "{run:?}");
+    assert!(run.iter().any(|w| w == "PROXY_AUTH=ops:s3cret!"), "{run:?}");
+    for o in ["BatchMode=yes", "ControlMaster=no", "StrictHostKeyChecking=yes"] {
+        assert!(run.iter().any(|w| w == o), "{o}");
+    }
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert_eq!(hosts[0].via, None, "a proxy is not remembered");
+    // a second run: the host is known, one approval
+    let (ps, _) = run_routed(&agent, &approver, &mut events, t, "echo again", 1).await;
+    assert_eq!(command_of(&ps[0]), format!("{marker} echo again"));
+}
+
+#[tokio::test]
+async fn with_a_jump_the_proxy_carries_the_first_hop_only() {
+    stub();
+    let _serial = serial().await;
+    stub_g("bastion", "host bastion\nuser ops\nhostname bastion.example.org\nport 22\n");
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-proxy-2").await;
+    clear_runs();
+    let t = SshTarget {
+        proxy: Some(proxy("http://10.0.0.1:3128")),
+        ..jump_target("web1", &["bastion"])
+    };
+    // the bastion is learned through the proxy, then the destination through both
+    let (ps, r) = run_routed(&agent, &approver, &mut events, t, "echo hi", 3).await;
+    assert_eq!(command_of(&ps[2]), "ssh -J bastion --proxy http://10.0.0.1:3128 web1 echo hi");
+    assert!(matches!(r, ExecResult::Ran(_)));
+    let all = runs();
+    let run = all.iter().find(|run| run.iter().any(|w| w == "echo hi")).expect("the command run");
+    let pc = run.iter().find_map(|w| w.strip_prefix("ProxyCommand=")).expect("ProxyCommand");
+    // the hop's ssh has the helper, to the hop; the destination is reached with `-W`
+    assert!(pc.contains("proxy-connect -- http://10.0.0.1:3128 bastion.example.org 22"), "{pc}");
+    assert!(pc.contains("-W web1.example.org:22"), "{pc}");
+    assert!(!pc.contains("ProxyCommand=none"), "{pc}");
+}
+
+#[tokio::test]
+async fn the_helper_proxy_command_of_the_config_counts_as_the_proxy() {
+    stub();
+    let _serial = serial().await;
+    stub_g(
+        "web1",
+        "host web1\nuser root\nhostname web1.example.org\nport 22\nproxycommand sesa proxy-connect socks5://127.0.0.1:1080 %h %p\n",
+    );
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-proxy-3").await;
+    let (ps, _) =
+        run_routed(&agent, &approver, &mut events, target("web1", None), "echo hi", 2).await;
+    assert_eq!(command_of(&ps[1]), "ssh --proxy socks5://127.0.0.1:1080 web1 echo hi");
+    let c = context_of(&ps[1]);
+    assert!(c.contains("resolved locally") && !c.contains("does not harden"), "{c}");
+}
+
+#[tokio::test]
+async fn ssh_scans_the_host_key_when_ssh_keyscan_fails() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-scan-1").await;
+    let _ = std::fs::remove_file(stub().join("ssh-scan-log"));
+    std::fs::write(stub().join("scan-fail"), "").unwrap();
+    std::fs::write(stub().join("ssh-scan-works"), "").unwrap();
+    let (ps, r) =
+        run_routed(&agent, &approver, &mut events, target("web1", None), "echo hi", 1).await;
+    std::fs::remove_file(stub().join("scan-fail")).unwrap();
+    std::fs::remove_file(stub().join("ssh-scan-works")).unwrap();
+    let c = context_of(&ps[0]);
+    assert!(c.contains("new host web1") && c.contains("ssh-ed25519 SHA256:"), "{c}");
+    assert!(matches!(r, ExecResult::Ran(_)));
+    let log = std::fs::read_to_string(stub().join("ssh-scan-log")).unwrap();
+    assert_eq!(log.lines().count(), 5, "{log}");
 }

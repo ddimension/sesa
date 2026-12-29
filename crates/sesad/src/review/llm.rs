@@ -64,8 +64,8 @@ details of an ssh target). \"rule_findings\" lists codes that deterministic rule
 not repeat them unless you add something new. You never see secret values.
 
 How sesa delivers secrets: the requested fields are injected as the listed environment variables into \
-the command (exec mode), or, for a command `ssh [-i SHA256:<fp>] [--password <login item>] [-J <jump hosts>] [-p P] \
-[user@]host <cmd>` or `scp-up|scp-down ... host:<remote> <local>`, used by sesa itself for the ssh login \
+the command (exec mode), or, for a command `ssh [-i SHA256:<fp>] [--password <login item>] [-J <jump hosts>] [-p P] [--proxy <url>] \
+[user@]host <cmd>` (`--proxy`: sesa reaches the host through that SOCKS or HTTP proxy, chosen by the agent; a password in it shows as `***`) or `scp-up|scp-down ... host:<remote> <local>`, used by sesa itself for the ssh login \
 (key, or password through askpass) without the agent seeing them; the part after the host runs on that \
 remote host. `scp-up` copies the LOCAL file (the last word) TO the remote path on the host (an upload); \
 `scp-down` copies the remote path FROM the host to the local path (a download). A secret used only for the login is expected, not a mismatch. \
@@ -518,7 +518,15 @@ fn changes_destination(command: Option<&str>, hint: &str) -> bool {
             }
             if matches!(
                 t.as_str(),
-                "-i" | "-o" | "-J" | "-F" | "-L" | "-R" | "-D" | "--password" | "--shell"
+                "-i" | "-o"
+                    | "-J"
+                    | "-F"
+                    | "-L"
+                    | "-R"
+                    | "-D"
+                    | "--password"
+                    | "--shell"
+                    | "--proxy"
             ) {
                 args.next();
                 continue;
