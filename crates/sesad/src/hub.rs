@@ -7,6 +7,7 @@
 //! follow the configuration (added, changed or removed gateways at reload) and stop with the
 //! daemon. The `ssh` command line is an argument vector built by [`sesa_core::hub`].
 
+use sesa_platform::stdio::{self, Streams};
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -487,22 +488,29 @@ async fn supervise(
         match args {
             Err(e) => error = Some(clean_line(&e).unwrap_or_default()),
             Ok(args) => {
-                let spawned = tokio::process::Command::new(&t.ssh_program)
-                    .args(&args)
+                let mut cmd = tokio::process::Command::new(&t.ssh_program);
+                cmd.args(&args)
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::piped())
-                    .kill_on_drop(true)
-                    .spawn();
+                    .kill_on_drop(true);
+                // stderr is piped (Windows: overlapped, as ssh needs it)
+                let errors = Streams { stdin: false, stdout: false, stderr: true };
+                let spawned = match stdio::prepare(&mut cmd, errors, true).await {
+                    Ok(prepared) => cmd.spawn().map(|mut child| {
+                        let pipes = prepared.attach(&mut cmd, &mut child);
+                        (child, pipes.stderr)
+                    }),
+                    Err(e) => Err(e),
+                };
                 match spawned {
                     Err(e) => {
                         error =
                             Some(format!("cannot start {}: {e}", t.ssh_program.to_string_lossy()));
                     }
-                    Ok(mut child) => {
+                    Ok((mut child, stderr)) => {
                         lock(&status).pid = child.id();
                         let tail = Arc::new(Mutex::new(String::new()));
-                        let reader = child.stderr.take().map(|mut er| {
+                        let reader = stderr.map(|mut er| {
                             let tail = tail.clone();
                             tokio::spawn(async move {
                                 let mut buf = [0u8; 2048];

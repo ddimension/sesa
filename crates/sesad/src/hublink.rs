@@ -14,6 +14,7 @@
 //! runs `sesa link-stdio` on the hub and the connection is a channel of that link
 //! ([`crate::stdiolink`]).
 
+use sesa_platform::stdio::{self, Streams};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -973,10 +974,7 @@ fn ssh_command(program: &OsString, alias: &str) -> tokio::process::Command {
         "--",
         alias,
     ]);
-    c.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).kill_on_drop(true);
     c
 }
 
@@ -1039,7 +1037,7 @@ const QUICK_EXIT: Duration = Duration::from_secs(5);
 
 /// Keeps the last part of what an ssh process writes to stderr in `buf`.
 pub(crate) fn collect_stderr(
-    mut pipe: tokio::process::ChildStderr,
+    mut pipe: sesa_platform::stdio::ChildErr,
     buf: Arc<Mutex<String>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -1131,10 +1129,21 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                 }
                 let _ = std::fs::remove_file(&link.socket);
                 let mut cmd = ssh_command(&t.ssh_program, &ssh_alias(&link.rec.name));
-                match sesa_platform::process::spawning(|| cmd.spawn()) {
-                    Ok(mut child) => {
+                // stderr is piped (Windows: overlapped, as ssh needs it)
+                let errors = Streams { stdin: false, stdout: false, stderr: true };
+                let spawned = match stdio::prepare(&mut cmd, errors, true).await {
+                    Ok(prepared) => {
+                        sesa_platform::process::spawning(|| cmd.spawn()).map(|mut child| {
+                            let pipes = prepared.attach(&mut cmd, &mut child);
+                            (child, pipes.stderr)
+                        })
+                    }
+                    Err(e) => Err(e),
+                };
+                match spawned {
+                    Ok((child, stderr)) => {
                         let err = Arc::new(Mutex::new(String::new()));
-                        let reader = child.stderr.take().map(|e| collect_stderr(e, err.clone()));
+                        let reader = stderr.map(|e| collect_stderr(e, err.clone()));
                         ssh = Some(SshProc {
                             child,
                             err,

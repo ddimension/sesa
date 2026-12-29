@@ -11,6 +11,7 @@ use sesa_core::model::{AccessMode, OutputMode};
 use sesa_core::secret::SecretTarget;
 use sesa_ipc::proto::SecretStatus;
 use sesa_ipc::proto::{AccessPart, GrantedPart};
+use sesa_platform::stdio::{self, Streams};
 use sesa_render::files::{FileDelivery, FileItem, FileMode, FileOptions};
 use sesa_render::{RenderSpec, Rendered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -1108,9 +1109,12 @@ async fn execute(
     cmd.kill_on_drop(spec.capture || spec.timeout.is_some());
     // Output only reaches the caller in masked mode; otherwise it is drained and dropped.
     let show = mode == OutputMode::Masked;
-    let inherit_out = !spec.capture && show && !spec.mask;
+    // the OpenSSH of Windows needs overlapped pipes, also where its output could be inherited
+    // (our own handles may be synchronous pipes)
+    let openssh = spec.ssh.is_some() || stdio::is_openssh(&name);
+    let inherit_out = !(spec.capture || !show || spec.mask || (cfg!(windows) && openssh));
     if inj.stdin.is_some() {
-        cmd.stdin(Stdio::piped());
+        // piped below
     } else if spec.capture || spec.ssh.is_some() {
         cmd.stdin(Stdio::null());
     } else {
@@ -1118,13 +1122,15 @@ async fn execute(
     }
     if inherit_out {
         cmd.stdout(Stdio::inherit()).stderr(Stdio::inherit());
-    } else {
-        cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     }
+    let streams =
+        Streams { stdin: inj.stdin.is_some(), stdout: !inherit_out, stderr: !inherit_out };
+    let spawn_error = |source| ExecError::Spawn { program: name.clone(), source };
+    let prepared = stdio::prepare(&mut cmd, streams, openssh).await.map_err(spawn_error)?;
     let new_group = spec.capture || spec.timeout.is_some();
-    let (mut child, _group) = crate::sys::spawn(&mut cmd, new_group)
-        .map_err(|source| ExecError::Spawn { program: name, source })?;
-    if let (Some(payload), Some(mut si)) = (inj.stdin.as_ref(), child.stdin.take()) {
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, new_group).map_err(spawn_error)?;
+    let pipes = prepared.attach(&mut cmd, &mut child);
+    if let (Some(payload), Some(mut si)) = (inj.stdin.as_ref(), pipes.stdin) {
         // The bootstrap is small; a broken pipe (ssh failed early) is reported by its exit code.
         let data = payload.to_vec();
         tokio::spawn(async move {
@@ -1137,10 +1143,10 @@ async fn execute(
     let cap = if spec.capture && show { spec.max_output } else { 0 };
     let mut pumps = Vec::new();
     if !inherit_out {
-        if let Some(o) = child.stdout.take() {
+        if let Some(o) = pipes.stdout {
             pumps.push(tokio::spawn(pump(o, sink(spec, show, false), make_masker(), cap)));
         }
-        if let Some(e) = child.stderr.take() {
+        if let Some(e) = pipes.stderr {
             pumps.push(tokio::spawn(pump(e, sink(spec, show, true), make_masker(), cap)));
         }
     }
@@ -1201,15 +1207,15 @@ async fn execute_su(
     }
     let (mut cmd, name) = make_command(spec)?;
     cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
-        .map_err(|source| ExecError::Spawn { program: name, source })?;
+    let spawn_error = |source| ExecError::Spawn { program: name.clone(), source };
+    let all = Streams { stdin: true, stdout: true, stderr: true };
+    let prepared = stdio::prepare(&mut cmd, all, true).await.map_err(spawn_error)?;
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true).map_err(spawn_error)?;
     let pid = child.id();
     let show = mode == OutputMode::Masked;
     let cap = if spec.capture && show { spec.max_output } else { 0 };
-    let (Some(stdin), Some(out), Some(err)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
+    let pipes = prepared.attach(&mut cmd, &mut child);
+    let (Some(stdin), Some(out), Some(err)) = (pipes.stdin, pipes.stdout, pipes.stderr) else {
         return Err(ExecError::Usage("internal: ssh pipes missing".into()));
     };
     let (filtered_w, filtered_r) = tokio::io::duplex(PUMP_BUF);
@@ -1328,15 +1334,15 @@ async fn execute_session(
     .map_err(ExecError::Usage)?;
     let (mut cmd, name) = make_command(spec)?;
     cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
-        .map_err(|source| ExecError::Spawn { program: name, source })?;
+    let spawn_error = |source| ExecError::Spawn { program: name.clone(), source };
+    let all = Streams { stdin: true, stdout: true, stderr: true };
+    let prepared = stdio::prepare(&mut cmd, all, true).await.map_err(spawn_error)?;
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true).map_err(spawn_error)?;
     let pid = child.id();
     let show = mode == OutputMode::Masked;
     let cap = if spec.capture && show { spec.max_output } else { 0 };
-    let (Some(stdin), Some(out), Some(err)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
+    let pipes = prepared.attach(&mut cmd, &mut child);
+    let (Some(stdin), Some(out), Some(err)) = (pipes.stdin, pipes.stdout, pipes.stderr) else {
         return Err(ExecError::Usage("internal: ssh pipes missing".into()));
     };
     let (transcript_w, transcript_r) = tokio::io::duplex(PUMP_BUF);
@@ -1410,9 +1416,12 @@ async fn execute_capturing(
     let (mut cmd, name) = make_command(spec)?;
     inj.apply(&mut cmd);
     cmd.kill_on_drop(true).stdin(Stdio::null());
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (mut child, _group) = crate::sys::spawn(&mut cmd, true)
-        .map_err(|source| ExecError::Spawn { program: name, source })?;
+    let spawn_error = |source| ExecError::Spawn { program: name.clone(), source };
+    let openssh = spec.ssh.is_some() || stdio::is_openssh(&name);
+    let streams = Streams { stdin: false, stdout: true, stderr: true };
+    let prepared = stdio::prepare(&mut cmd, streams, openssh).await.map_err(spawn_error)?;
+    let (mut child, _group) = crate::sys::spawn(&mut cmd, true).map_err(spawn_error)?;
+    let pipes = prepared.attach(&mut cmd, &mut child);
     let read_all = |r: Option<Box<dyn AsyncRead + Unpin + Send>>, cap: usize| {
         tokio::spawn(async move {
             let mut kept = Vec::new();
@@ -1435,8 +1444,8 @@ async fn execute_capturing(
             (kept, over)
         })
     };
-    let so = child.stdout.take().map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
-    let se = child.stderr.take().map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let so = pipes.stdout.map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
+    let se = pipes.stderr.map(|o| Box::new(o) as Box<dyn AsyncRead + Unpin + Send>);
     let (h_out, h_err) = (read_all(so, MAX_CAPTURE_STDOUT), read_all(se, MAX_CAPTURE_STDOUT));
     let pid = child.id();
     let (status, timed_out) = wait_child(&mut child, pid, spec, sigs).await?;

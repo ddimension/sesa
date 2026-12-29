@@ -3756,10 +3756,9 @@ pub async fn probe_output(
     c.args(args)
         .arg(sesa_ipc::proto::hosts::FACTS_COMMAND)
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    match tokio::time::timeout(std::time::Duration::from_secs(25), c.output()).await {
+    let run = sesa_platform::stdio::output(&mut c);
+    match tokio::time::timeout(std::time::Duration::from_secs(25), run).await {
         Err(_) => (None, Some("the facts probe timed out".into())),
         Ok(Err(e)) => (None, Some(format!("cannot run ssh: {e}"))),
         Ok(Ok(o)) if o.status.success() => {

@@ -198,14 +198,16 @@ pub fn probe_remote_socket(
     for o in options {
         c.arg("-o").arg(o);
     }
-    let out = c
-        .arg("--")
+    c.arg("--")
         .arg(destination)
         .arg(PROBE_SNIPPET)
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    // Windows: ssh needs overlapped pipes
+    #[cfg(windows)]
+    let out = sesa_platform::stdio::output_blocking(c, None, false).ok()?;
+    #[cfg(not(windows))]
+    let out = c.output().ok()?;
     out.status.success().then(|| parse_probe(&String::from_utf8_lossy(&out.stdout))).flatten()
 }
 

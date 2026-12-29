@@ -7,9 +7,9 @@
 //! the trust of a connection forwarded by an ssh client: only a signed relay hello (or the
 //! relay pairing) is accepted on it.
 
+use sesa_platform::stdio::{self, Streams};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -99,7 +99,7 @@ fn link_command(
         c.args(["-o", o]);
     }
     c.arg("--").arg(destination).args(remote);
-    c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    c.kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -190,12 +190,15 @@ pub async fn start(
 ) -> Result<StdioSsh, StartError> {
     let failed = |message: String| StartError { update: false, message };
     let mut command = link_command(program, ssh_config, destination, remote).map_err(failed)?;
-    let mut child = sesa_platform::process::spawning(|| command.spawn())
-        .map_err(|e| failed(format!("cannot start ssh: {e}")))?;
+    let cannot_start = |e: std::io::Error| failed(format!("cannot start ssh: {e}"));
+    let all = Streams { stdin: true, stdout: true, stderr: true };
+    let prepared = stdio::prepare(&mut command, all, true).await.map_err(cannot_start)?;
+    let mut child = sesa_platform::process::spawning(|| command.spawn()).map_err(cannot_start)?;
+    let pipes = prepared.attach(&mut command, &mut child);
     let started = Instant::now();
     let err = Arc::new(Mutex::new(String::new()));
-    let reader = child.stderr.take().map(|e| crate::hublink::collect_stderr(e, err.clone()));
-    let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
+    let reader = pipes.stderr.map(|e| crate::hublink::collect_stderr(e, err.clone()));
+    let (Some(mut stdin), Some(mut stdout)) = (pipes.stdin, pipes.stdout) else {
         return Err(failed("ssh has no stdin or stdout".into()));
     };
     let hello =

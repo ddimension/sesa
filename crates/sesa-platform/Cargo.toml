@@ -7,6 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -28,6 +31,7 @@ windows-sys = { version = "0.101", features = [
 
 [dev-dependencies]
 tempfile = "3"
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
 
 [lints]
 workspace = true

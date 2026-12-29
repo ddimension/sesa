@@ -5,6 +5,7 @@
 //!   an owner-only protected DACL on Windows) and the check that verifies it.
 //! * [`user`]: identity of the current user (uid or SID) and machine facts.
 //! * [`dirs`]: standard configuration, state, runtime and temporary directories.
+//! * [`stdio`]: pipes to a child (Windows: overlapped ones for the OpenSSH tools).
 //! * [`mem`]: locking memory against swapping (`mlock` / `VirtualLock`).
 //! * `windows` (Windows only): security descriptors and SIDs, shared with the pipe transport.
 
@@ -12,6 +13,7 @@ pub mod dirs;
 pub mod fs;
 pub mod mem;
 pub mod process;
+pub mod stdio;
 pub mod user;
 #[cfg(windows)]
 pub mod windows;

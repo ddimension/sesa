@@ -3,9 +3,10 @@
 //! Scripts are fed to `sh -s` on stdin, so the remote login shell (bash, fish, csh) never parses
 //! them. Binary data goes through `cat > FILE`. Every remote path is validated before use.
 
+#[cfg(not(windows))]
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// Result of one remote command.
 #[derive(Debug, Clone)]
@@ -96,7 +97,25 @@ impl RealSsh {
 
     /// Runs `cmd` with `stdin` as input and collects its output.
     #[expect(clippy::unused_self, reason = "method of the transport, called like its siblings")]
-    fn run(&self, mut cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Out, String> {
+    fn run(&self, cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Out, String> {
+        let o = Self::collect(cmd, stdin, pass_stderr)?;
+        Ok(Out {
+            code: o.status.code().unwrap_or(255),
+            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&o.stderr).trim().to_owned(),
+        })
+    }
+
+    /// Windows: ssh needs overlapped pipes, and `pass_stderr` must not hand it our own handle.
+    #[cfg(windows)]
+    fn collect(cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Output, String> {
+        sesa_platform::stdio::output_blocking(cmd, Some(stdin), pass_stderr)
+            .map_err(|e| format!("cannot run ssh: {e}"))
+    }
+
+    /// The child with `stdin` written from a thread.
+    #[cfg(not(windows))]
+    fn collect(mut cmd: Command, stdin: &[u8], pass_stderr: bool) -> Result<Output, String> {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         cmd.stderr(if pass_stderr { Stdio::inherit() } else { Stdio::piped() });
         let mut child = cmd.spawn().map_err(|e| format!("cannot run ssh: {e}"))?;
@@ -107,11 +126,7 @@ impl RealSsh {
         });
         let o = child.wait_with_output().map_err(|e| e.to_string())?;
         let _ = writer.join();
-        Ok(Out {
-            code: o.status.code().unwrap_or(255),
-            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&o.stderr).trim().to_owned(),
-        })
+        Ok(o)
     }
 }
 

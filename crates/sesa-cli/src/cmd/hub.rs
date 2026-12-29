@@ -457,14 +457,15 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
         return Err(CliError::err("the hub has no known_hosts file yet")
             .hint("`sesa hub gateway add` stores the host key"));
     }
-    let mut child = tokio::process::Command::new(ssh_program()?)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| CliError::err(format!("cannot run ssh: {e}")))?;
+    let mut cmd = tokio::process::Command::new(ssh_program()?);
+    cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).kill_on_drop(true);
+    // stderr is piped (Windows: overlapped, as ssh needs it)
+    let cannot_run = |e: std::io::Error| CliError::err(format!("cannot run ssh: {e}"));
+    let errors = sesa_platform::stdio::Streams { stdin: false, stdout: false, stderr: true };
+    let prepared =
+        sesa_platform::stdio::prepare(&mut cmd, errors, true).await.map_err(cannot_run)?;
+    let mut child = cmd.spawn().map_err(cannot_run)?;
+    let stderr = prepared.attach(&mut cmd, &mut child).stderr;
     #[expect(
         clippy::single_match_else,
         reason = "the timeout arm carries its own comment as a `match` arm"
@@ -477,7 +478,7 @@ async fn test(ctx: &Ctx, name: &str) -> Res<u8> {
         }
         Ok(_) => {
             let mut err = String::new();
-            if let Some(mut e) = child.stderr.take() {
+            if let Some(mut e) = stderr {
                 use tokio::io::AsyncReadExt;
                 let _ = e.read_to_string(&mut err).await;
             }

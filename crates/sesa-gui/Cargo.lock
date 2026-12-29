@@ -4084,6 +4084,7 @@ name = "sesa-platform"
 version = "0.4.6"
 dependencies = [
  "libc",
+ "tokio",
  "windows-sys 0.101.0",
 ]
 

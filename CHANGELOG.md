@@ -34,6 +34,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `sesa ssh`, `ssh_exec`, `ssh_su_exec`, `ssh_session` and `ssh_copy` hung on Windows after the
+  remote command (Windows OpenSSH needs overlapped pipe handles).
 - The first contact with a host failed with the `ssh-keyscan` of Windows (9.5p2) against OpenSSH 10.0
   servers (`choose_kex: unsupported KEX method sntrup761x25519-sha512@openssh.com`): when
   `ssh-keyscan` fails or returns no key, `sesad` now reads the host keys with `ssh` itself.

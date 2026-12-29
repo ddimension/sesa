@@ -3772,6 +3772,7 @@ version = "0.4.6"
 dependencies = [
  "libc",
  "tempfile",
+ "tokio",
  "windows-sys 0.101.0",
 ]
 

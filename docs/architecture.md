@@ -26,7 +26,7 @@ See [Interfaces](design/interfaces.md) for the binding trait, protocol and gramm
 
 | Crate | Status | Purpose |
 | --- | --- | --- |
-| `sesa-platform` | implemented | Leaf crate with the OS primitives ([Platform layer](#platform-layer-adr-0040)): private files and directories, user identity, standard directories, memory locking |
+| `sesa-platform` | implemented | Leaf crate with the OS primitives ([Platform layer](#platform-layer-adr-0040)): private files and directories, user identity, standard directories, memory locking, child pipes (`stdio`; overlapped for the OpenSSH of Windows) |
 | `sesa-core` | implemented | Domain types (`Instance`, `Account`, `VaultScope`, `ItemRef`, `FieldSelector`, `Agent`, `Token`, `Grant`, `AccessRequest`, `AuditEvent`), policy, state machine, configuration (schema, guarded settings), hub and OIDC types |
 | `sesa-backend` | implemented | Trait `VaultBackend`, mock (feature `mock`) |
 | `sesa-backend-sdk` | implemented | `VaultBackend` on `bitwarden/sdk-internal` and own HTTP (password, TOTP, SSO login, sync, websocket) |

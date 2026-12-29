@@ -154,12 +154,9 @@ fn ssh_scan_args(
 async fn ssh_scan_one(args: Vec<String>, known_hosts: PathBuf) -> Result<String, String> {
     let mut c = tokio::process::Command::new(ssh_program());
     crate::os::no_window(&mut c);
-    c.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let run = async { sesa_platform::process::spawning(|| c.spawn())?.wait_with_output().await };
+    c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    // (Windows: overlapped pipes, as ssh needs them)
+    let run = sesa_platform::stdio::output(&mut c);
     let out = tokio::time::timeout(SSH_SCAN_TIMEOUT, run)
         .await
         .map_err(|_| "timed out".to_owned())?

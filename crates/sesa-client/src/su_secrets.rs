@@ -23,6 +23,7 @@
 //! (as with the files of `ssh_exec`); a killed remote sshd or a crash of the remote host can
 //! leave the directory (it lives in the ssh user's `TMPDIR`, mode 0700).
 
+use sesa_platform::stdio::{self, Streams};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -259,7 +260,7 @@ pub struct StageSession {
     /// Non-PTY ssh running the stage script.
     child: tokio::process::Child,
     /// Writing `done` or closing it triggers the cleanup.
-    stdin: Option<tokio::process::ChildStdin>,
+    stdin: Option<sesa_platform::stdio::ChildIn>,
     /// Collects stderr for error messages.
     stderr: tokio::task::JoinHandle<String>,
     /// Validated remote directory.
@@ -366,14 +367,14 @@ pub(crate) async fn stage(
     let mut c = tokio::process::Command::new(&argv[0]);
     c.args(&argv[1..]);
     crate::exec::apply_spawn_env(&mut c, spec);
-    c.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let (mut child, group) =
-        crate::sys::spawn(&mut c, true).map_err(|e| deliver(format!("cannot run ssh: {e}")))?;
+    c.kill_on_drop(true);
+    let cannot_run = |e: std::io::Error| deliver(format!("cannot run ssh: {e}"));
+    let all = Streams { stdin: true, stdout: true, stderr: true };
+    let prepared = stdio::prepare(&mut c, all, true).await.map_err(cannot_run)?;
+    let (mut child, group) = crate::sys::spawn(&mut c, true).map_err(cannot_run)?;
+    let pipes = prepared.attach(&mut c, &mut child);
     let (Some(mut stdin), Some(stdout), Some(mut stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        (pipes.stdin, pipes.stdout, pipes.stderr)
     else {
         return Err(deliver("internal: ssh pipes missing".into()));
     };
