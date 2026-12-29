@@ -631,11 +631,20 @@ impl Inner {
         };
         let (account, backend, summary, resolved) = self.resolve_item(input).await?;
         let outside_scope = self.outside_scope(agent_id, &account, summary.id).await;
+        let passkey_request =
+            fixed.as_ref().is_some_and(|m| m.selectors().any(|s| *s == FieldSelector::Passkey));
         let mapping = match fixed {
             Some(m) => m,
             None => Mapping::parse_with_prefix(&a.mapping, Some(&env_slug(&summary.name)))
                 .map_err(|e| bad(format!("invalid mapping: {e}")))?,
         };
+        // Passkeys are only used through `passkey_get` (which passes its fixed mapping).
+        if !passkey_request && mapping.selectors().any(|s| *s == FieldSelector::Passkey) {
+            return Err(Response::AccessDenied {
+                reason: "passkeys are only used through passkey_get, they cannot be requested"
+                    .to_owned(),
+            });
+        }
         if mapping.selectors().any(|s| *s == FieldSelector::SshSign) {
             return Err(Response::AccessDenied {
                 reason:
@@ -644,7 +653,11 @@ impl Inner {
             });
         }
         // Fail early (before any approval prompt) if a requested field is not usable on the item.
-        check_fields(&mapping, &summary).map_err(|reason| Response::AccessDenied { reason })?;
+        // Not for passkey sign-ins: `passkey_get` checks the passkeys itself and must answer for
+        // items outside the search scope without telling whether they hold one (ADR 0046).
+        if !passkey_request {
+            check_fields(&mapping, &summary).map_err(|reason| Response::AccessDenied { reason })?;
+        }
         let req = AccessRequest {
             id: RequestId::new(),
             agent_id,
@@ -815,6 +828,7 @@ impl Inner {
                     verify: None,
                     confirm,
                     item_hosts,
+                    passkey: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {
@@ -888,7 +902,7 @@ impl Inner {
             }
         }
         drop(op);
-        let id = self.submit_capture_command(agent_id, caller, &agent.display_name, a);
+        let id = self.submit_capture_command(agent_id, caller, &agent.display_name, a, None);
         if wait {
             self.finish_access(agent_id, id).await
         } else {
@@ -1078,6 +1092,7 @@ impl Inner {
                             verify: None,
                             confirm,
                             item_hosts,
+                            passkey: None,
                         };
                         let id = self.submit_access(ctx, why, &agent.display_name);
                         if wait {
@@ -1236,6 +1251,7 @@ impl Inner {
             helper: a.helper,
             stale_id,
             login: None,
+            passkey: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1315,6 +1331,7 @@ impl Inner {
             stale_id: false,
             login: None,
             context: None,
+            passkey: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1360,6 +1377,7 @@ impl Inner {
             stale_id: false,
             login: None,
             context: None,
+            passkey: None,
         };
         let id = self.submit_pick(ctx, &agent.display_name);
         if a.wait {
@@ -1585,6 +1603,11 @@ impl Inner {
                 }
             }
         };
+        if let Some(pk) = &ctx.passkey {
+            return self
+                .passkey_serve(&entry.backend, &summary, agent, gid, pk, &ctx.req.caller)
+                .await;
+        }
         if let Some(v) = &ctx.verify {
             return self
                 .serve_verify(
@@ -1650,6 +1673,11 @@ impl Inner {
         caller: &CallerContext,
         via: Via,
     ) -> Response {
+        if entries.selectors().any(|s| *s == FieldSelector::Passkey) {
+            return Response::AccessDenied {
+                reason: "a passkey grant is only used through passkey_get".to_owned(),
+            };
+        }
         let prefix = env_slug(&summary.name);
         let mut wanted: Vec<(String, FieldSelector)> = Vec::new();
         for e in entries.entries() {
@@ -1659,6 +1687,7 @@ impl Inner {
                     if d.selector != FieldSelector::All
                         && !d.selector.touches_agent_field()
                         && !d.selector.is_attachment()
+                        && d.selector != FieldSelector::Passkey
                         && let Ok(t) = auto_target(&prefix, &d.selector)
                     {
                         wanted.push((t.as_str().to_owned(), d.selector.clone()));

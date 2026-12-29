@@ -26,6 +26,9 @@ pub enum FieldSelector {
     SshPublicKey,
     /// Signing with the SSH key through the ssh-agent (never returns key material).
     SshSign,
+    /// The passkey of a login item: only used to compute WebAuthn responses inside the daemon
+    /// (ADR 0046), never read or returned.
+    Passkey,
     /// Card number.
     CardNumber,
     /// Card security code.
@@ -264,6 +267,7 @@ impl fmt::Display for FieldSelector {
             Self::SshPrivateKey => f.write_str("ssh.private_key"),
             Self::SshPublicKey => f.write_str("ssh.public_key"),
             Self::SshSign => f.write_str("ssh.sign"),
+            Self::Passkey => f.write_str("passkey"),
             Self::CardNumber => f.write_str("card.number"),
             Self::CardCode => f.write_str("card.code"),
             Self::CardExpiry => f.write_str("card.expiry"),
@@ -340,6 +344,7 @@ impl FromStr for FieldSelector {
             "ssh.private_key" => Self::SshPrivateKey,
             "ssh.public_key" => Self::SshPublicKey,
             "ssh.sign" => Self::SshSign,
+            "passkey" => Self::Passkey,
             "card.number" => Self::CardNumber,
             "card.code" => Self::CardCode,
             "card.expiry" => Self::CardExpiry,
@@ -393,6 +398,7 @@ mod tests {
             SshPrivateKey,
             SshPublicKey,
             SshSign,
+            Passkey,
             CardNumber,
             CardCode,
             CardExpiry,

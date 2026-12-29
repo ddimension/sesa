@@ -152,6 +152,7 @@ fn suffix(sel: &FieldSelector) -> String {
         FieldSelector::SshPrivateKey => "SSH_PRIVATE_KEY".into(),
         FieldSelector::SshPublicKey => "SSH_PUBLIC_KEY".into(),
         FieldSelector::SshSign => "SSH_SIGN".into(),
+        FieldSelector::Passkey => "PASSKEY".into(),
         FieldSelector::CardNumber => "CARD_NUMBER".into(),
         FieldSelector::CardCode => "CARD_CODE".into(),
         FieldSelector::CardExpiry => "CARD_EXPIRY".into(),
@@ -255,8 +256,8 @@ impl Mapping {
         let has_all = self.selectors().any(|s| *s == FieldSelector::All);
         other.selectors().all(|want| {
             !want.touches_agent_field()
-                // `*` never covers attachments: they must be granted by name.
-                && ((has_all && !want.is_attachment())
+                // `*` never covers attachments or passkeys: they must be granted by name.
+                && ((has_all && !want.is_attachment() && *want != FieldSelector::Passkey)
                     || self.selectors().any(|h| {
                         h == want
                             // Access to the private key includes signing with it.

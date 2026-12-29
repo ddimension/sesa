@@ -290,6 +290,7 @@ for l in sys.stdin:
   if [ "${SESA_E2E_ONLY_CONTAINERS:-0}" = 1 ]; then e2e_containers_host; exit $?; fi
   docker run --rm --network host "${RELAY_ENV[@]}" "${JOBS_ENV[@]}" "${REMOTE_ENV[@]}" "${TOFU_ENV[@]}" "${H3_ENV[@]}" \
     -v "$CARGO_TARGET_DIR:/t:ro" -v "$ROOT/.testenv:/data:ro" -v "$ROOT/scripts/e2e-testenv.sh:/e2e.sh:ro" \
+    -v "$ROOT/scripts/e2e:/e2e-lib:ro" \
     -v /etc/ssl/certs/ca-certificates.crt:/ca.crt:ro -e SSL_CERT_FILE=/ca.crt \
     -e SESA_E2E_INSIDE=1 -e SESA_ENV_FILE=/data/.env \
     -e "SESA_BINDIR=/t/$PROFILE" -e "SESA_PROBE_EXE=/t/${exe#"$CARGO_TARGET_DIR"/}" \
@@ -896,6 +897,66 @@ e2e_multi_items
 e2e_render
 e2e_pty
 e2e_uri_items
+# TOTP: `--map ...=totp` delivers the current code, checked by a real verifier. The Keycloak user
+# `otp-user` has an OTP credential (realm import); the seeded login `keycloak-otp (test)` of alice holds
+# the same seed. The client `otp-test` uses the direct access grant. Only "ok"/"rejected" is printed.
+e2e_totp_keycloak() {
+  command -v curl >/dev/null 2>&1 \
+    || (apt-get update -qq && apt-get install -y -qq --no-install-recommends curl) >/dev/null 2>&1
+  command -v curl >/dev/null 2>&1 || { skip "totp keycloak: curl not available"; return 0; }
+  curl -fsS -o /dev/null --max-time 10 http://localhost:18081/realms/sesa/.well-known/openid-configuration 2>/dev/null \
+    || { skip "totp keycloak: Keycloak is not up"; return 0; }
+  # $1: good (the delivered code) | wrong (another 6-digit code) | none (no code). Parameters go to
+  # curl on stdin (printf is a shell builtin), so no value is in an argument list.
+  cat >"$W/kc-login.sh" <<'KC'
+otp=$KC_OTP
+case $1 in
+  wrong) otp=$(printf '%06d' $(( (1$KC_OTP - 1000000 + 500000) % 1000000 ))) ;;
+  none) otp= ;;
+esac
+r=$(printf 'grant_type=password&client_id=otp-test&username=%s&password=%s%s' "$KC_USER" "$KC_PASS" "${otp:+&totp=$otp}" \
+  | curl -s --max-time 20 -d @- http://localhost:18081/realms/sesa/protocol/openid-connect/token)
+case $r in
+  *'"access_token"'*) echo ok ;;
+  *) echo "rejected: $(printf %s "$r" | sed -n 's/.*"error":"\([a-z_]*\)".*/\1/p')"; exit 1 ;;
+esac
+KC
+  kc_run() { # kc_run MODE
+    local ap rc
+    approve_maybe &
+    ap=$!
+    "$SESA" run --item 'keycloak-otp (test)' --map KC_USER=username,KC_PASS=password,KC_OTP=totp --reason e2e-totp \
+      -- sh "$W/kc-login.sh" "$1" >"$W/kc-$1.out" 2>"$W/kc-$1.err"
+    rc=$?; wait $ap; return $rc
+  }
+  # Keycloak accepts a code only once: if an earlier run used this window's code, take the next one.
+  # shellcheck disable=SC2329 # called in the bash -c below (declare -f)
+  kc_good() { kc_run good && return 0; sleep $((31 - $(date +%s) % 30)); kc_run good; }
+  check "totp keycloak: login with the delivered code succeeds" bash -c "$(declare -f kc_good kc_run approve_maybe approve_next_timeout); SESA='$SESA'; W='$W'; kc_good && grep -qx ok '$W/kc-good.out'" \
+    || cat "$W/kc-good.out" "$W/kc-good.err" >&2
+  kc_run wrong
+  local rc=$?
+  check "totp keycloak: a wrong code is rejected" bash -c "[ $rc -ne 0 ] && grep -qx 'rejected: invalid_grant' '$W/kc-wrong.out'"
+  kc_run none
+  rc=$?
+  check "totp keycloak: a login without a code is rejected" bash -c "[ $rc -ne 0 ] && grep -qx 'rejected: invalid_grant' '$W/kc-none.out'"
+  check "totp keycloak: no password or seed in the output, daemon log or audit log" bash -c "! grep -q 'sesa-test-only-otp-user\|sesa-test-only-totp1\|ONSXGYJNORSXG5BNN5XGY6JNORXXI4BR' '$W'/kc-good.* '$W'/kc-wrong.* '$W'/kc-none.* '$W/sesad.log' '$XDG_STATE_HOME/sesa/audit.jsonl'"
+}
+e2e_totp_keycloak
+# Passkeys (ADR 0046): a passkey of the Keycloak user `passkey-user` is registered into the seeded
+# login `keycloak-passkey (test)` of alice and used for a passwordless login (scripts/e2e/).
+e2e_passkey_keycloak() {
+  command -v python3 >/dev/null 2>&1 \
+    || (apt-get update -qq && apt-get install -y -qq --no-install-recommends python3) >/dev/null 2>&1
+  command -v python3 >/dev/null 2>&1 || { skip "passkey keycloak: python3 not available"; return 0; }
+  python3 -c 'import urllib.request as u; u.urlopen("http://localhost:18081/realms/sesa/.well-known/openid-configuration", timeout=10)' 2>/dev/null \
+    || { skip "passkey keycloak: Keycloak is not up"; return 0; }
+  SESA="$SESA" W="$W" python3 -I /e2e-lib/passkey_keycloak.py
+  FAILS=$((FAILS + $?))
+  check "passkey keycloak: no password or private key in the output, daemon log or audit log" \
+    bash -c "! grep -q 'sesa-test-only-passkey-user\|MIGHAgEAMBMGByqGSM49' '$W/mcp.out' '$W/sesad.log' '$XDG_STATE_HOME/sesa/audit.jsonl'"
+}
+e2e_passkey_keycloak
 # Sends (P2.12): the agent shares a value through a Bitwarden Send; the approver (headless
 # `decide`) gets URL and password; an anonymous recipient (SDK probe `probe_send_fetch`) opens it and
 # the content hash is compared. Only hashes are printed.

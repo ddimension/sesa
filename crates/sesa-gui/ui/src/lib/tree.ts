@@ -40,8 +40,9 @@ export function groupFields(fields: FieldDescriptor[]): { fields: FieldDescripto
   return { fields: fields.filter((f) => !isAttachment(f)), attachments: fields.filter(isAttachment) };
 }
 
-export function pickableFields(fields: FieldDescriptor[]): FieldDescriptor[] {
-  const g = groupFields(fields.filter((f) => f.selector !== '*' && !isAgentField(f.selector)));
+export function pickableFields(fields: FieldDescriptor[], passkey = false): FieldDescriptor[] {
+  // a passkey (ADR 0046) is never a value of a mapping: offered only to a passkey request
+  const g = groupFields(fields.filter((f) => f.selector !== '*' && !isAgentField(f.selector) && (passkey || f.selector !== 'passkey')));
   return [...g.fields, ...g.attachments];
 }
 

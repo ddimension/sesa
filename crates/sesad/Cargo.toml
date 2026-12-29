@@ -47,6 +47,9 @@ ssh-encoding = { version = "0.4", features = ["alloc"] }
 # ssh-agent (ADR 0012): key parsing, signatures (licenses: MIT / Apache-2.0).
 ssh-key = { version = "0.7", default-features = false, features = ["std", "alloc", "ed25519", "p256", "p384", "rsa", "encryption", "rand_core", "getrandom"] }
 subtle = "2"
+# WebAuthn (ADR 0046): ES256 signatures and the CBOR of attestation objects and COSE keys.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "getrandom", "pkcs8", "std"] }
+ciborium = "0.2"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "signal", "io-util", "process"] }
 tracing = "0.1"
@@ -85,8 +88,7 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
-# Test tokens are signed with generated keys (never stored): RS256 (rsa) and ES256 (p256).
-p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
+# Test tokens are signed with generated keys (never stored): RS256 (rsa) and ES256 (p256, a regular dependency).
 sesa-client = { path = "../sesa-client" }
 tempfile = "3"
 

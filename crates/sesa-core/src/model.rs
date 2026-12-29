@@ -714,6 +714,31 @@ pub fn is_discovery_command(command: &str) -> bool {
     is_ssh_command_string(command) && command.trim_end().ends_with(DISCOVER_COMMAND)
 }
 
+/// Verb of the approval string of a WebAuthn assertion (ADR 0046): `passkey-get <rp> <origin>`.
+pub const PASSKEY_GET_VERB: &str = "passkey-get";
+
+/// Verb of the approval string of a passkey registration (ADR 0046):
+/// `passkey-create <rp> <origin> <user name>`.
+pub const PASSKEY_CREATE_VERB: &str = "passkey-create";
+
+/// True for the approval string (or a pattern) of a WebAuthn assertion.
+#[must_use]
+pub fn is_passkey_get_command(command: &str) -> bool {
+    command.strip_prefix(PASSKEY_GET_VERB).is_some_and(|r| r.starts_with(' '))
+}
+
+/// True for the approval string of a passkey registration.
+#[must_use]
+pub fn is_passkey_create_command(command: &str) -> bool {
+    command.strip_prefix(PASSKEY_CREATE_VERB).is_some_and(|r| r.starts_with(' '))
+}
+
+/// True for any passkey approval string.
+#[must_use]
+pub fn is_passkey_command(command: &str) -> bool {
+    is_passkey_get_command(command) || is_passkey_create_command(command)
+}
+
 /// True for the command string of a signature request on a forwarded agent.
 #[must_use]
 pub fn is_forwarded_sign_command(command: &str) -> bool {

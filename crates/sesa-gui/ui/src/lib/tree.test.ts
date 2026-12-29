@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildTree, fieldNodes, filterTree, isAgentField, type TreeNode } from './tree';
+import { buildTree, fieldNodes, filterTree, isAgentField, pickableFields, type TreeNode } from './tree';
 import type { AccountStatus, ListedItem } from './types';
 
 const accounts: AccountStatus[] = [
@@ -122,5 +122,16 @@ describe('large vault', () => {
     count(r.nodes);
     // 200 items plus their path (instance, account, scope, collection); items carry no field children.
     expect(nodes).toBeLessThan(200 + 3 * 20 + 20);
+  });
+});
+
+describe('passkey field (ADR 0046)', () => {
+  it('is only pickable for a passkey request', () => {
+    const fields = [
+      { selector: 'password', label: 'Password', secret: true },
+      { selector: 'passkey', label: 'Passkey', secret: true },
+    ];
+    expect(pickableFields(fields).map((f) => f.selector)).toEqual(['password']);
+    expect(pickableFields(fields, true).map((f) => f.selector)).toEqual(['password', 'passkey']);
   });
 });

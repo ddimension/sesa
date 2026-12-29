@@ -96,6 +96,8 @@ pub struct MockItem {
     pub linked: Vec<(String, FieldSelector)>,
     /// Creation date reported in the item metadata (tests of "oldest item wins").
     pub created: Option<chrono::DateTime<chrono::Utc>>,
+    /// Passkeys of a login item (ADR 0046).
+    pub passkeys: Vec<crate::Passkey>,
 }
 
 impl std::fmt::Debug for MockItem {
@@ -128,6 +130,7 @@ impl MockItem {
             collection_ids: Vec::new(),
             history: Vec::new(),
             attachments: Vec::new(),
+            passkeys: Vec::new(),
             uri_match: Vec::new(),
             linked: Vec::new(),
             created: None,
@@ -181,6 +184,13 @@ impl MockItem {
         ];
         i
     }
+    /// Adds a passkey.
+    #[must_use]
+    pub fn with_passkey(mut self, passkey: crate::Passkey) -> Self {
+        self.passkeys.push(passkey);
+        self
+    }
+
     /// Puts the item into a personal folder.
     #[must_use]
     pub const fn in_folder(mut self, folder: Uuid) -> Self {
@@ -275,6 +285,8 @@ pub enum Call {
     AgentFields(Uuid),
     /// `upsert_text_field`: item and field name.
     Upsert(Uuid, String),
+    /// `set_passkey`: the item.
+    SetPasskey(Uuid),
     /// `remove_field`: item and field name.
     Remove(Uuid, String),
     /// `create_item`, with the item name.
@@ -446,6 +458,15 @@ fn summarize(item: &MockItem, revision: chrono::DateTime<Utc>) -> ItemSummary {
             size: None,
         },
     ));
+    if !item.passkeys.is_empty() {
+        fields.push(FieldDescriptor {
+            selector: FieldSelector::Passkey,
+            label: "Passkey".to_owned(),
+            secret: true,
+            linked_to: None,
+            size: None,
+        });
+    }
     fields.extend(item.attachments.iter().map(|a| FieldDescriptor {
         selector: FieldSelector::Attachment(a.name.clone()),
         label: format!("Attachment: {}", a.name),
@@ -1057,6 +1078,31 @@ impl VaultBackend for MockBackend {
             }
         }
         Ok(out)
+    }
+
+    async fn passkeys(&self, item_id: Uuid) -> Result<Vec<crate::Passkey>> {
+        let s = self.st();
+        if s.status != BackendStatus::Unlocked {
+            return Err(BackendError::NotUnlocked);
+        }
+        let (item, _) =
+            s.items.iter().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
+        Ok(item.passkeys.clone())
+    }
+
+    async fn set_passkey(&self, item_id: Uuid, passkey: crate::Passkey) -> Result<()> {
+        {
+            let mut s = self.begin(Call::SetPasskey(item_id))?;
+            let (item, revision) =
+                s.items.iter_mut().find(|(i, _)| i.id == item_id).ok_or(BackendError::NotFound)?;
+            if !item.writable {
+                return Err(BackendError::Forbidden);
+            }
+            item.passkeys = vec![passkey];
+            *revision = Utc::now();
+        }
+        self.emit(BackendEvent::ItemChanged(item_id));
+        Ok(())
     }
 
     async fn agent_fields(&self, item_id: Uuid) -> Result<Vec<(String, String)>> {

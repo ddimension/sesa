@@ -48,6 +48,8 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
         Request::Access { .. }
             | Request::WaitDecision { .. }
             | Request::CaptureCommand { .. }
+            | Request::PasskeyGet { .. }
+            | Request::PasskeyCreate { .. }
             | Request::ShareViaSend { .. }
             | Request::VerifySecret { .. }
     ) {
@@ -134,6 +136,53 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     },
                 )
                 .await
+        }
+        Request::PasskeyGet { rp_id, origin, challenge, allow_credentials, item, reason } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            let args = crate::passkey::GetArgs {
+                rp_id,
+                origin,
+                challenge,
+                allow_credentials,
+                item,
+                reason,
+            };
+            inner.passkey_get(agent_id, &conn.caller, args).await
+        }
+        Request::PasskeyCreate {
+            rp_id,
+            rp_name,
+            origin,
+            challenge,
+            user_id,
+            user_name,
+            user_display_name,
+            exclude_credentials,
+            item,
+            name,
+            placement,
+            reason,
+        } => {
+            let Role::Agent { agent_id } = conn.role else {
+                return err(ErrorCode::Forbidden, "agents only");
+            };
+            let args = crate::passkey::CreateArgs {
+                rp_id,
+                rp_name,
+                origin,
+                challenge,
+                user_id,
+                user_name,
+                user_display_name,
+                exclude_credentials,
+                item,
+                name,
+                placement,
+                reason,
+            };
+            inner.passkey_create(agent_id, &conn.caller, args).await
         }
         Request::CaptureCommand { command, cwd, captures, reason, wait } => {
             let Role::Agent { agent_id } = conn.role else {

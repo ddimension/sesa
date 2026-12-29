@@ -179,6 +179,7 @@ fn key_of(sel: &FieldSelector) -> Option<String> {
         }
         FieldSelector::All
         | FieldSelector::SshSign
+        | FieldSelector::Passkey
         | FieldSelector::Attachment(_)
         | FieldSelector::AttachmentId(_) => return None,
         other => other.to_string().replace(['.', '-'], "_"),

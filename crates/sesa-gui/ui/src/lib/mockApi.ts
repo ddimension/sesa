@@ -83,7 +83,7 @@ import type {
   Repick,
 } from './types';
 
-export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain', 'findings', 'findingsrunning', 'findingsfailed', 'findingsdeep', 'sshexec', 'sshexecfindings', 'sshsession', 'sshsessiontemplate', 'sshsuchain'] as const;
+export const MOCK_KINDS = ['access', 'pairing', 'reveal', 'mismatch', 'notcovered', 'renew', 'reprompt', 'pick', 'multi', 'extend', 'capture', 'ssh', 'sshsig', 'sshfwd', 'sshremote', 'pickuri', 'attach', 'sendtext', 'sendfile', 'sendagent', 'remote', 'relaypair', 'verify', 'verifymany', 'outscope', 'notfound', 'stale', 'confirmuse', 'confirmitem', 'vault', 'vaultremote', 'workload', 'workloadaccess', 'container', 'containerplain', 'findings', 'findingsrunning', 'findingsfailed', 'findingsdeep', 'sshexec', 'sshexecfindings', 'sshsession', 'sshsessiontemplate', 'sshsuchain', 'passkey', 'passkeycreate'] as const;
 export type MockKind = (typeof MOCK_KINDS)[number];
 
 const LONG_NAME = 'Production database credentials for the customer-analytics-warehouse cluster (read/write, eu-central, do-not-share)';
@@ -341,6 +341,17 @@ function pending(kind: MockKind): PendingApproval {
     };
     return { ...base, kind: k };
   }
+  if (kind === 'passkeycreate') {
+    const k: PendingKind = {
+      type: 'capture_command',
+      agent_id: AGENT_ID,
+      command: 'passkey-create example.org https://sso.example.org demo',
+      captures: [],
+      reason: 'Register a passkey for the demo account',
+      passkey: { operation: 'create', rp_id: 'example.org', origin: 'https://sso.example.org', user_name: 'demo', item_name: 'Example SSO', new_item: true },
+    };
+    return { ...base, kind: k };
+  }
   if (kind === 'capture') {
     const k: PendingKind = {
       type: 'capture_command',
@@ -508,6 +519,21 @@ function pending(kind: MockKind): PendingApproval {
         command: 'vault-api read vw://vault.example.invalid/personal-account-with-long-id/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
         process_chain: ['/usr/bin/terraform', '/usr/bin/bash'],
       },
+    };
+    return { ...base, kind: k };
+  }
+  if (kind === 'passkey') {
+    const k: PendingKind = {
+      type: 'access',
+      agent_id: AGENT_ID,
+      item: 'vw://vault.example.invalid/personal-account-with-long-id/personal/0b6f7a52-3c1e-4d0a-9a77-5f1e2c8d9b10',
+      item_display: 'Example SSO',
+      mapping: 'PASSKEY=passkey',
+      reason: 'Sign in to the single sign-on portal',
+      mode: 'exec',
+      why: 'no_grant',
+      command: 'passkey-get example.org https://sso.example.org',
+      passkey: { operation: 'get', rp_id: 'example.org', origin: 'https://sso.example.org', user_name: 'demo', item_name: 'Example SSO' },
     };
     return { ...base, kind: k };
   }

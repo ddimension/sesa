@@ -233,6 +233,8 @@ pub struct ItemData {
     pub custom: Vec<CustomField>,
     /// `agent_*` Text fields (grant mirror), name and value.
     pub agent: Vec<(String, String)>,
+    /// Passkeys of a login item (private keys included, for the daemon only).
+    pub passkeys: Vec<sesa_backend::Passkey>,
     /// Encrypted cipher JSON as received from the server (no plaintext).
     pub raw: Value,
 }
@@ -244,6 +246,51 @@ impl std::fmt::Debug for ItemData {
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
+}
+
+/// A decrypted `fido2Credential` as the daemon uses it.
+fn passkey_of(c: &bitwarden_vault::Fido2CredentialView) -> sesa_backend::Passkey {
+    sesa_backend::Passkey {
+        credential_id: c.credential_id.clone(),
+        key_type: c.key_type.clone(),
+        key_algorithm: c.key_algorithm.clone(),
+        key_curve: c.key_curve.clone(),
+        key_value: c.key_value.clone().into(),
+        rp_id: c.rp_id.clone(),
+        rp_name: c.rp_name.clone(),
+        user_handle: c.user_handle.clone().map(Into::into),
+        user_name: c.user_name.clone(),
+        user_display_name: c.user_display_name.clone(),
+        counter: c.counter.clone(),
+        discoverable: c.discoverable.eq_ignore_ascii_case("true"),
+        created: c.creation_date,
+    }
+}
+
+/// The SDK view of a passkey, for storing it.
+fn passkey_view(p: &sesa_backend::Passkey) -> bitwarden_vault::Fido2CredentialView {
+    bitwarden_vault::Fido2CredentialView {
+        credential_id: p.credential_id.clone(),
+        key_type: p.key_type.clone(),
+        key_algorithm: p.key_algorithm.clone(),
+        key_curve: p.key_curve.clone(),
+        key_value: p.key_value.expose_secret().to_owned(),
+        rp_id: p.rp_id.clone(),
+        user_handle: p.user_handle.as_ref().map(|h| h.expose_secret().to_owned()),
+        user_name: p.user_name.clone(),
+        counter: p.counter.clone(),
+        rp_name: p.rp_name.clone(),
+        user_display_name: p.user_display_name.clone(),
+        discoverable: p.discoverable.to_string(),
+        creation_date: p.created,
+    }
+}
+
+/// Replaces the passkeys of a login view with `passkey`.
+pub fn apply_passkey(view: &mut CipherView, passkey: &sesa_backend::Passkey) -> Result<()> {
+    let login = view.login.as_mut().ok_or(BackendError::Unsupported)?;
+    login.fido2_credentials = Some(vec![passkey_view(passkey)]);
+    Ok(())
 }
 
 /// Maps the SDK URI match type to ours.
@@ -429,6 +476,12 @@ impl ItemData {
             identity,
             custom,
             agent,
+            passkeys: login
+                .and_then(|l| l.fido2_credentials.as_deref())
+                .unwrap_or_default()
+                .iter()
+                .map(passkey_of)
+                .collect(),
             raw,
         })
     }
@@ -571,7 +624,7 @@ impl ItemData {
             FieldSelector::SshPrivateKey => clone(&self.ssh_private),
             FieldSelector::SshPublicKey => clone(&self.ssh_public),
             // Signing happens in the daemon; there is no value to read.
-            FieldSelector::SshSign => Err(BackendError::Forbidden),
+            FieldSelector::SshSign | FieldSelector::Passkey => Err(BackendError::Forbidden),
             FieldSelector::CardNumber => clone(&self.card_number),
             FieldSelector::CardCode => clone(&self.card_code),
             FieldSelector::CardExpiry => from_str(&self.card_expiry),
@@ -636,7 +689,8 @@ impl ItemData {
                     | FieldSelector::CardHolder
                     | FieldSelector::CardBrand
                     | FieldSelector::CardExpMonth
-                    | FieldSelector::CardExpYear => f.selector.to_string(),
+                    | FieldSelector::CardExpYear
+                    | FieldSelector::Passkey => f.selector.to_string(),
                     _ => f.label,
                 })
                 .collect(),
@@ -686,6 +740,7 @@ impl ItemData {
                 FieldSelector::Identity(f) => (f.label().to_owned(), f.is_secret()),
                 FieldSelector::All
                 | FieldSelector::SshSign
+                | FieldSelector::Passkey
                 | FieldSelector::Attachment(_)
                 | FieldSelector::AttachmentId(_) => continue,
             };
@@ -693,6 +748,16 @@ impl ItemData {
                 selector: s,
                 label,
                 secret,
+                linked_to: None,
+                size: None,
+            });
+        }
+        // Passkeys (ADR 0046) are listed as a marker, never readable and not part of `*`.
+        if !self.passkeys.is_empty() {
+            fields.push(FieldDescriptor {
+                selector: FieldSelector::Passkey,
+                label: "Passkey".into(),
+                secret: true,
                 linked_to: None,
                 size: None,
             });
@@ -1142,6 +1207,7 @@ pub(crate) fn test_item(name: &str) -> ItemData {
             },
         ],
         agent: vec![("agent_x".into(), "grant: 1".into())],
+        passkeys: Vec::new(),
         raw: Value::Null,
     }
 }

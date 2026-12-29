@@ -2281,6 +2281,19 @@ impl VaultBackend for SdkBackend {
         self.inner.with_item(item_id, |i| Ok(i.agent.clone()))
     }
 
+    async fn passkeys(&self, item_id: Uuid) -> Result<Vec<sesa_backend::Passkey>> {
+        self.inner.with_item(item_id, |i| Ok(i.passkeys.clone()))
+    }
+
+    async fn set_passkey(&self, item_id: Uuid, passkey: sesa_backend::Passkey) -> Result<()> {
+        self.inner
+            .mutate_cipher(item_id, false, |view| {
+                crate::model::apply_passkey(view, &passkey)?;
+                Ok(true)
+            })
+            .await
+    }
+
     async fn upsert_text_field(&self, item_id: Uuid, name: &str, value: &str) -> Result<()> {
         self.inner
             .mutate_agent_fields(item_id, name, |fields| {

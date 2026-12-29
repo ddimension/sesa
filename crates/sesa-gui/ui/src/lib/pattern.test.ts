@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDiscoveryCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText, SU_CHAIN_MAX } from './pattern';
+import { isDiscoveryCommand, isPasskeyCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText, SU_CHAIN_MAX } from './pattern';
 import { mockPending } from './mockApi';
 
 describe('command patterns', () => {
@@ -401,5 +401,24 @@ describe('device sessions (ADR 0045)', () => {
     }
     expect(sessionTemplateLines(null)).toEqual([]);
     expect(sessionTemplateLines('key: x | password: template: y')).toEqual([]);
+  });
+});
+
+describe('passkey approval strings (ADR 0046)', () => {
+  const get = 'passkey-get example.org https://sso.example.org';
+  it('offers this command and this relying party, never a first-word pattern', () => {
+    expect(isPasskeyCommand(get)).toBe(true);
+    expect(patternSuggestions(get)).toEqual({ exact: get, host: 'passkey-get example.org *' });
+    expect(commandPatternMatch('passkey-get example.org *', get)).toBe(true);
+    expect(patternSuggestions('passkey-create example.org https://sso.example.org demo')).toEqual({
+      exact: 'passkey-create example.org https://sso.example.org demo',
+    });
+    expect(isPasskeyCommand('passkey-tool get')).toBe(false);
+  });
+  it('has mock requests for both operations', () => {
+    const g = mockPending('passkey').kind;
+    expect(g.type === 'access' && g.passkey?.operation).toBe('get');
+    const c = mockPending('passkeycreate').kind;
+    expect(c.type === 'capture_command' && c.passkey?.operation).toBe('create');
   });
 });

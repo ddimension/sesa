@@ -2435,6 +2435,7 @@ impl Inner {
                     "This only chooses the login; the command is approved next. The choice is remembered for this host once it works."
                 }
             )),
+            passkey: None,
         };
         Some(self.submit_pick(ctx, &agent.display_name))
     }

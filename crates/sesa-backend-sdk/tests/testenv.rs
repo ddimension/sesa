@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use base64::Engine as _;
 use secrecy::{ExposeSecret, SecretString};
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, ItemSummary, LoginInteractor, Result, VaultBackend,
@@ -682,6 +683,45 @@ async fn probe_secret_item() {
         }
         other => panic!("unknown SESA_PROBE_MODE {other}"),
     }
+}
+
+/// Passkey e2e probe for scripts/e2e-testenv.sh (ADR 0046): a new session reads the passkey of the
+/// item `SESA_PROBE_ITEM` from the server; `SESA_PROBE_CRED` is its raw credential id (base64url).
+/// Checks the `fido2Credential` fields as the Bitwarden clients write them. No key is printed.
+#[tokio::test]
+#[ignore = "needs the test environment; driven by scripts/e2e-testenv.sh"]
+async fn probe_passkey() {
+    let env = Env::load();
+    let get = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+    let (item, cred) = (get("SESA_PROBE_ITEM"), get("SESA_PROBE_CRED"));
+    let d = tempfile::tempdir().unwrap();
+    let a = sdkb(
+        &instance(&alice_url(), true),
+        &account("alice", "alice@sesa.test", AuthMethod::Password),
+        d.path(),
+    )
+    .unwrap();
+    let ui = Ui { password: env.get("VW_ALICE_MASTER_PASSWORD"), ..Default::default() };
+    probe_login(&a, &ui).await;
+    a.sync().await.unwrap();
+    let it = find(&a, "alice", &item).await;
+    assert!(it.fields.iter().any(|f| f.selector == FieldSelector::Passkey), "no passkey marker");
+    let keys = a.passkeys(it.id).await.unwrap();
+    assert_eq!(keys.len(), 1, "one passkey per item");
+    let p = &keys[0];
+    // Bitwarden's form: the credential id is a UUID whose bytes are the WebAuthn id.
+    let id = Uuid::try_parse(&p.credential_id).expect("credential id is not a UUID");
+    let want = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(cred).expect("base64url");
+    assert_eq!(want, id.as_bytes(), "another credential is stored");
+    assert_eq!(
+        (p.key_type.as_str(), p.key_algorithm.as_str(), p.key_curve.as_str()),
+        ("public-key", "ECDSA", "P-256")
+    );
+    assert_eq!(p.rp_id, "localhost");
+    assert_eq!(p.user_name.as_deref(), Some("passkey-user"));
+    assert_eq!(p.counter, "0");
+    assert!(p.discoverable && p.user_handle.is_some());
+    println!("PROBE-OK passkey stored");
 }
 
 /// P2.7c: the placement options of alice (organizations and collections as the GUI's place

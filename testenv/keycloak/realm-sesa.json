@@ -5,6 +5,25 @@
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
+  "webAuthnPolicyPasswordlessRpEntityName": "sesa test",
+  "webAuthnPolicyPasswordlessRpId": "localhost",
+  "webAuthnPolicyPasswordlessSignatureAlgorithms": ["ES256"],
+  "webAuthnPolicyPasswordlessAttestationConveyancePreference": "none",
+  "webAuthnPolicyPasswordlessUserVerificationRequirement": "required",
+  "authenticationFlows": [
+    {
+      "id": "5e5a0000-0000-4000-8000-00000000f10e",
+      "alias": "browser-passkey",
+      "description": "e2e: user name, then a passkey (WebAuthn passwordless)",
+      "providerId": "basic-flow",
+      "topLevel": true,
+      "builtIn": false,
+      "authenticationExecutions": [
+        {"authenticator": "auth-username-form", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 10},
+        {"authenticator": "webauthn-authenticator-passwordless", "authenticatorFlow": false, "requirement": "REQUIRED", "priority": 20}
+      ]
+    }
+  ],
   "clients": [
     {
       "clientId": "vaultwarden",
@@ -26,6 +45,40 @@
         "pkce.code.challenge.method": "S256",
         "post.logout.redirect.uris": "http://localhost:18080/*"
       }
+    },
+    {
+      "clientId": "otp-test",
+      "name": "TOTP e2e test (direct access grant)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false
+    },
+    {
+      "clientId": "passkey-register",
+      "name": "Passkey e2e test (registration, password login)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:18081/passkey-callback"]
+    },
+    {
+      "clientId": "passkey-test",
+      "name": "Passkey e2e test (passwordless browser flow)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://localhost:18081/passkey-callback"],
+      "authenticationFlowBindingOverrides": {"browser": "5e5a0000-0000-4000-8000-00000000f10e"}
     }
   ],
   "users": [
@@ -40,6 +93,26 @@
       "firstName": "Bob", "lastName": "Test",
       "enabled": true, "emailVerified": true, "realmRoles": ["default-roles-sesa"],
       "credentials": [{"type": "password", "value": "sesa-test-only-bob", "temporary": false}]
+    },
+    {
+      "username": "otp-user", "email": "otp-user@sesa.test",
+      "firstName": "Otp", "lastName": "Test",
+      "enabled": true, "emailVerified": true, "realmRoles": ["default-roles-sesa"],
+      "credentials": [
+        {"type": "password", "value": "sesa-test-only-otp-user", "temporary": false},
+        {
+          "type": "otp",
+          "secretData": "{\"value\":\"sesa-test-only-totp1\"}",
+          "credentialData": "{\"subType\":\"totp\",\"digits\":6,\"period\":30,\"algorithm\":\"HmacSHA1\",\"counter\":0}"
+        }
+      ]
+    },
+    {
+      "id": "5e5a0000-0000-4000-8000-00000000a55e",
+      "username": "passkey-user", "email": "passkey-user@sesa.test",
+      "firstName": "Passkey", "lastName": "Test",
+      "enabled": true, "emailVerified": true, "realmRoles": ["default-roles-sesa"],
+      "credentials": [{"type": "password", "value": "sesa-test-only-passkey-user", "temporary": false}]
     }
   ]
 }

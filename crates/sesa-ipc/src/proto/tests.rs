@@ -65,6 +65,7 @@ fn access_pending() -> PendingApproval {
         verify: None,
         confirm_use: None,
         context: None,
+        passkey: None,
     })
 }
 
@@ -104,6 +105,7 @@ fn ssh_pending() -> PendingApproval {
         verify: None,
         confirm_use: None,
         context: None,
+        passkey: None,
     })
 }
 
@@ -520,6 +522,28 @@ fn requests() -> Vec<Request> {
         Request::SshExecPassword { id: "x".into(), su: false, step: 0 },
         Request::SshExecPassword { id: "x".into(), su: true, step: 1 },
         Request::SshExecRepick { id: "x".into() },
+        Request::PasskeyGet {
+            rp_id: "sso.example.org".into(),
+            origin: "https://sso.example.org".into(),
+            challenge: "Y2hhbGxlbmdl".into(),
+            allow_credentials: vec!["aWQ".into()],
+            item: None,
+            reason: "sign in".into(),
+        },
+        Request::PasskeyCreate {
+            rp_id: "sso.example.org".into(),
+            rp_name: None,
+            origin: "https://sso.example.org".into(),
+            challenge: "Y2hhbGxlbmdl".into(),
+            user_id: "dXNlcg".into(),
+            user_name: "alice".into(),
+            user_display_name: None,
+            exclude_credentials: Vec::new(),
+            item: Some("login".into()),
+            name: None,
+            placement: sesa_core::secret::PlacementHints::default(),
+            reason: "register".into(),
+        },
         Request::DecideRepick {
             request_id: RequestId::new(),
             repick: Repick { what: RepickWhat::Password, hop: Some(1) },
@@ -1007,6 +1031,8 @@ fn approver_only_classification() {
                 | "verify_secret"
                 | "list_secrets"
                 | "search_items"
+                | "passkey_get"
+                | "passkey_create"
         );
         assert_eq!(r.is_approver_only(), !agent_side, "{}", r.type_name());
     }

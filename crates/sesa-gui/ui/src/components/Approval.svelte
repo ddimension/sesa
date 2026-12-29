@@ -20,7 +20,7 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, commandLogin, type SshLimit } from '../lib/ssh';
-  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText } from '../lib/pattern';
+  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isPasskeyCommand, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
@@ -284,6 +284,9 @@
   const cmdText = $derived((capture?.command ?? req?.command ?? '').trim());
   // ssh / scp strings are never served by an unbound grant: "any command" is not offered
   const sshString = $derived(isSshCommandString(cmdText));
+  // passkey requests (ADR 0046): fixed field, nothing to edit or reveal; a registration is once only
+  const passkey = $derived(access?.passkey ?? capture?.passkey ?? null);
+  const passkeyString = $derived(isPasskeyCommand(cmdText));
   // `ssh-su` strings (ADR 0038, S1): the command runs as another user through su
   const suInfo = $derived(sshSuInfo(cmdText));
   // `ssh-session` strings (ADR 0045): commands typed into the CLI of a network device
@@ -320,7 +323,7 @@
   // A pattern must be chosen deliberately when "exactly" is unsafe and the approval is remembered
   // (or replaces a grant's pattern, or ssh/scp where "any command" does not exist).
   const needsPattern = $derived(
-    grantish && !loginPick && !ssh && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
+    grantish && !loginPick && !ssh && !passkeyString && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
   );
   // extending a grant: keep its pattern when it covers the command, else the default (replaces it);
   // an unsafe "exactly" leaves the choice empty (custom, blocked) instead of silently widening to "any"
@@ -507,8 +510,10 @@
     if (useConf) return 'Allow once';
     if (grantish) {
       if (extending) return `Approve (extend grant \u00b7 ${duration === 'once' ? 'once' : `for ${durationPhrase(duration)}`}${replacesPattern ? ' \u00b7 replaces pattern' : ''})`;
+      if (passkeyString && patternChoice === 'host') return approveLabel(duration, 'this relying party');
       return approveLabel(duration, ssh ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
     }
+    if (capture?.passkey) return 'Register passkey';
     if (capture) return approveLabel(duration, remembering ? scopeLabel(patternChoice, true) : null);
     return 'Approve';
   });
@@ -529,7 +534,7 @@
       if (remembering && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
       if (remembering && !choiceAvailable(patternChoice, capture?.command)) out.push('pattern');
     }
-    if (access && !renewing && !ssh && !useConf) {
+    if (access && !passkey && !renewing && !ssh && !useConf) {
       if (rows.length > 0 && toEntries(rows).length === 0) out.push('no fields');
       if (errs.size > 0) out.push('mapping');
     }
@@ -599,7 +604,7 @@
         ? {
             duration,
             confirm_unlimited: confirmUnlimited,
-            output_mode: ssh ? undefined : outputMode,
+            output_mode: ssh || passkeyString ? undefined : outputMode,
             command_pattern: sentPattern,
             extend_grant: extending ? extendId : undefined,
             // an extension keeps the flag of the grant; it can only be switched on here
@@ -622,7 +627,7 @@
     error = null;
     try {
       let mapping: string | undefined;
-      if (access && !renewing && !ssh && !useConf && edited) mapping = await api.mappingBuild(toEntries(rows));
+      if (access && !passkey && !renewing && !ssh && !useConf && edited) mapping = await api.mappingBuild(toEntries(rows));
       const choice = pick || multi ? await pickDecision(groups, (e) => api.mappingBuild(e), multi !== null) : {};
       await sa.decide({ ...input, mapping, ...choice }, confirmReveal);
     } catch (e) {
@@ -735,7 +740,7 @@
   <form class="wrap" bind:this={wrapEl} onsubmit={(e) => e.preventDefault()} aria-labelledby="title">
     <header bind:this={headEl}>
       <h1 id="title">
-        {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else if workloadPairing}Workload pairing request{:else}Pairing request{/if}
+        {#if access}{renewing ? 'Lease renewal' : useConf ? 'Confirm use of a grant' : passkey ? 'Passkey sign-in request' : ssh ? 'SSH signature request' : 'Approval request'}{:else if pick || multi}Approval request{:else if capture?.passkey}Passkey registration request{:else if capture}Command approval request{:else if sendReq}Share via Send link{:else if relayPairing}Relay pairing request{:else if workloadPairing}Workload pairing request{:else}Pairing request{/if}
       </h1>
       {#if multiSource(store.sources)}<SourcePill source={current.source} />{/if}
       {#if queue.length > 1}
@@ -919,6 +924,10 @@
             {#if access.outside_scope}
               <dd class="span notice" role="alert"><strong>Outside the agent's search scope:</strong> the agent is not meant to use this item. Approve only if you expect this request.</dd>
             {/if}
+            {#if access.passkey}
+              <dt>Passkey</dt>
+              <dd class="box" role="note" data-testid="passkey"><strong>Sign in at <span class="mono">{clean(access.passkey.origin)}</span></strong> (relying party <span class="mono">{clean(access.passkey.rp_id)}</span>){access.passkey.user_name ? ` as ${clean(access.passkey.user_name)}` : ''}. sesa signs this one challenge; the private key never leaves the daemon.</dd>
+            {/if}
             {#if access.verify}
               <dt>Compare only</dt>
               <dd>
@@ -983,6 +992,13 @@
               <dt>Hint</dt>
               <dd>{clean(multi?.hint ?? pick?.hint)}</dd>
             {/if}
+          {:else if capture?.passkey}
+            <dt>Passkey</dt>
+            <dd class="box" role="alert" data-testid="passkey"><strong>Register a new passkey for <span class="mono">{clean(capture.passkey.origin)}</span></strong> (relying party <span class="mono">{clean(capture.passkey.rp_id)}</span>){capture.passkey.user_name ? `, user ${clean(capture.passkey.user_name)}` : ''}. The key is generated by sesa and never leaves the daemon; whoever can use it can sign in as this user.</dd>
+            <dt>Stored in</dt>
+            <dd><strong>{clean(capture.passkey.item_name)}</strong>{capture.passkey.new_item ? ' (new login item in the sesa inbox)' : ''}</dd>
+            <dt>Reason</dt>
+            <dd><ClampText text={clean(capture.reason)} /></dd>
           {:else if capture}
             {#if project}
               <dt>Project</dt>
@@ -1227,7 +1243,7 @@
         {/if}
       </details>
 
-      {#if access && !ssh && !renewing && !useConf}
+      {#if access && !passkey && !ssh && !renewing && !useConf}
         <details class="card" bind:open={showEditor}>
           <summary>
             <span class="sum" {@attach overflowTitle}>Fields: <span class="mono">{ctx ? ctx.requested.map((e) => e.target).join(', ') : access.mapping}</span>{edited ? ' (edited)' : ''}</span>
@@ -1264,26 +1280,28 @@
               </select>
             </div>
           {:else}
+          {#if !passkeyString}
           <div class="opt">
             <label for="out">Output the agent may see</label>
             <select id="out" bind:value={outputMode}>
               {#each OUTPUT_MODES as m (m.value)}<option value={m.value}>{m.label}</option>{/each}
             </select>
           </div>
+          {/if}
           <div class="opt">
             <label for="pat">Allowed commands</label>
             <select id="pat" bind:value={patternChoice} onchange={() => (patternTouched = true)}>
-              {#if !sshString}<option value="any">Any command</option>{/if}
+              {#if !sshString && !passkeyString}<option value="any">Any command</option>{/if}
               {#if keepAvailable}<option value="keep" title={keepPattern ?? 'any command'}>Keep current: {keepPattern ?? 'any command'}</option>{/if}
               {#if suggestions.exact}<option value="exact" title={suggestions.exact}>Exactly: {suggestions.exact}</option>{/if}
-              {#if suggestions.host}<option value="host" title={suggestions.host}>This host ({suggestions.host})</option>{/if}
+              {#if suggestions.host}<option value="host" title={suggestions.host}>{passkeyString ? 'This relying party' : 'This host'} ({suggestions.host})</option>{/if}
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
               <option value="custom">Custom pattern...</option>
             </select>
           </div>
           {/if}
         {/if}
-        {#if capture}
+        {#if capture && !capture.passkey}
           <div class="opt">
             <label for="cdur">Approve</label>
             <select id="cdur" bind:value={duration} onchange={() => (durationTouched = true)}>
@@ -1300,7 +1318,7 @@
             </select>
           </div>
         {/if}
-        {#if widenable}
+        {#if widenable && !capture?.passkey}
           <div class="opt wide">
             <label for="hostc">Host binding</label>
             <select id="hostc" bind:value={hostChoice} title="Bound: only requests through {remoteHost} match. Any host: widens the grant to every caller.">

@@ -36,7 +36,7 @@ export function pickComplete(targets: PickTarget[], groups: ChosenGroup[]): bool
 
 /** Rows for the mapping step: the item's non-empty fields; suggested ones are pre-assigned to open targets. */
 export function initPickRows(item: ListedItem, open: PickTarget[], suggested: MapEntry[]): Row[] {
-  const selectors = pickableFields(item.item.fields).map((f) => f.selector);
+  const selectors = pickableFields(item.item.fields, open.some((t) => t.selector === 'passkey')).map((f) => f.selector);
   const rows = initRows(selectors, [], suggested).map((r) => ({ ...r, included: false }));
   const taken = new Set<string>();
   const assign = (selector: string, target: string) => {

@@ -270,6 +270,44 @@ pub struct AttachmentMeta {
     pub id: Option<String>,
 }
 
+/// One passkey (FIDO2 credential) of a login item, in the Bitwarden storage format (ADR 0046).
+/// Used only inside the daemon: it holds the private key.
+#[derive(Clone)]
+pub struct Passkey {
+    /// Bitwarden form of the credential id: a UUID, or `b64.<base64url>`.
+    pub credential_id: String,
+    /// `public-key`.
+    pub key_type: String,
+    /// `ECDSA`.
+    pub key_algorithm: String,
+    /// `P-256`.
+    pub key_curve: String,
+    /// The private key: base64url PKCS#8 DER. Never logged, never leaves the daemon.
+    pub key_value: SecretString,
+    /// Relying party id.
+    pub rp_id: String,
+    /// Relying party name.
+    pub rp_name: Option<String>,
+    /// User handle (base64url).
+    pub user_handle: Option<SecretString>,
+    /// User name.
+    pub user_name: Option<String>,
+    /// User display name.
+    pub user_display_name: Option<String>,
+    /// Signature counter (decimal).
+    pub counter: String,
+    /// `true` for a discoverable credential.
+    pub discoverable: bool,
+    /// Creation date.
+    pub created: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for Passkey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Passkey").field("rp_id", &self.rp_id).finish_non_exhaustive()
+    }
+}
+
 /// Metadata of an item for the agent search scope (ADR 0011): placement, names of non-empty
 /// fields, URIs (the daemon reduces them to hosts) and attachments. No values, no notes.
 /// `agent_*` / `sesa_*` fields are never listed.
@@ -707,6 +745,15 @@ pub trait VaultBackend: Send + Sync {
         item_id: Uuid,
         sel: &[FieldSelector],
     ) -> Result<Vec<(FieldSelector, SecretString)>>;
+    /// The passkeys of a login item (empty for other items). For the daemon only.
+    async fn passkeys(&self, _item_id: Uuid) -> Result<Vec<Passkey>> {
+        Ok(Vec::new())
+    }
+    /// Stores a passkey in a login item, replacing its previous passkeys (the Bitwarden
+    /// clients keep one passkey per item).
+    async fn set_passkey(&self, _item_id: Uuid, _passkey: Passkey) -> Result<()> {
+        Err(BackendError::Unsupported)
+    }
     /// Custom fields named `agent_*` as `(name, value)`.
     async fn agent_fields(&self, item_id: Uuid) -> Result<Vec<(String, String)>>;
     /// Creates or updates a non-hidden text custom field named `agent_*`.

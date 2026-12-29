@@ -21,6 +21,7 @@ mod inbox_bulk;
 mod integrate;
 mod link_stdio;
 mod oidc_cmd;
+mod passkey;
 mod pick;
 pub mod presence;
 mod profile_cmd;
@@ -120,6 +121,7 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Secret(c) => secret::run(&ctx, c).await,
         Command::Share(a) => share::share(&ctx, *a).await,
         Command::Verify(a) => verify::run(&ctx, a).await,
+        Command::Passkey { cmd } => passkey::run(&ctx, cmd).await,
         Command::Sends { cmd } => share::sends(&ctx, cmd).await,
         Command::Inbox(c) => inbox::run(&ctx, c).await,
         Command::Hosts(c) => hosts::run(&ctx, c).await,

@@ -22,6 +22,7 @@ pub mod hub_attach;
 pub mod local_agent;
 pub mod logon_task;
 pub mod masker;
+pub mod passkey;
 pub mod paths;
 pub mod profile;
 pub mod project;
@@ -51,6 +52,7 @@ pub use client::{
     SshAgentStatus, SshExecAgent, SshExecOpen, SshExecOpenParams, VerifyOutcome, VerifyParams,
 };
 pub use error::{Error, Result};
+pub use passkey::{PasskeyCreateParams, PasskeyGetParams, PasskeyOutcome};
 pub use paths::{ENV_SOCKET, ENV_STATE_DIR, Resolved, read_approver_secret, resolve};
 pub use sesa_ipc::forward;
 pub use token::{ENV_TOKEN, ENV_TOKEN_FILE, default_token_file, load_token};

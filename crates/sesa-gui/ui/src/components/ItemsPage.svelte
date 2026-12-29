@@ -227,6 +227,7 @@
       <p class="muted">Select an item in the tree, then click fields (or drag them) to build the mapping. Only names and types are shown, never values.</p>
     {:else}
       <h2>{current.item.name} <KindPill kind={current.item.kind} /> <span class="muted">({current.account})</span>
+        {#if current.item.fields.some((f) => f.selector === 'passkey')}<span class="pill" title="Holds a passkey: agents can sign in with it (passkey_get) after your approval; it is never a field value">passkey</span>{/if}
         {#if current.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}</h2>
       {#if !hubSource}<div class="policy">
         <button type="button" class="small" onclick={() => void togglePolicy(current)} title="Stores the policy with the item (sesa_policy): every use of it, also with a live grant, asks for a confirmation">{policyButtonLabel(current)}</button>

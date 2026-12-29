@@ -19,6 +19,7 @@ use sesa_core::model::{
     GrantStatus, ResolvedItem,
 };
 use sesa_core::policy::ApprovalReason;
+use sesa_core::selector::FieldSelector;
 use sesa_core::token::AgentToken;
 use sesa_ipc::proto::{
     ApprovalOutcome, ErrorCode, Event, PendingApproval, PendingKind, PendingPart, PickGroup,
@@ -154,6 +155,8 @@ pub struct AccessCtx {
     pub confirm: Option<sesa_ipc::proto::ConfirmUseInfo>,
     /// Host names of the item's URIs, for the request review (ADR 0037); empty = unknown.
     pub item_hosts: Vec<String>,
+    /// Set for a WebAuthn assertion (`passkey_get`, ADR 0046).
+    pub passkey: Option<Box<crate::passkey::PasskeyCtx>>,
 }
 
 /// What the broker remembers about an item-less request until the approver picked the item.
@@ -196,6 +199,8 @@ pub struct PickCtx {
     pub login: Option<LoginPick>,
     /// sesa-supplied line for the approver (login picks).
     pub context: Option<String>,
+    /// Set when the pick chooses the item of a passkey sign-in (ADR 0046).
+    pub passkey: Option<Box<crate::passkey::PasskeyCtx>>,
 }
 
 /// What a login pick decides.
@@ -807,7 +812,12 @@ impl Inner {
                 why,
                 command: ctx.req.command.clone(),
                 grant: ctx.grant,
-                existing_grants: self.existing_handles(&ctx),
+                // A passkey approval never extends another grant.
+                existing_grants: if ctx.passkey.is_some() {
+                    Vec::new()
+                } else {
+                    self.existing_handles(&ctx)
+                },
                 renders: ctx.renders.clone(),
                 ssh: ctx.ssh.clone(),
                 helper: ctx.helper.clone(),
@@ -815,6 +825,7 @@ impl Inner {
                 verify: ctx.verify.as_ref().map(|v| Box::new(v.info(why))),
                 confirm_use: ctx.confirm.clone(),
                 context: self.ssh.exec_context(ctx.req.agent_id, ctx.req.command.as_deref(), true),
+                passkey: ctx.passkey.as_ref().map(|p| Box::new(p.info.clone())),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -846,6 +857,27 @@ impl Inner {
         id
     }
 
+    /// Asks for the approval of a passkey registration (ADR 0046): a command approval that can
+    /// only be given once; `finish_access` answers `Ok` when it was.
+    pub(crate) fn submit_passkey_create(
+        self: &Arc<Self>,
+        agent_id: AgentId,
+        caller: &CallerContext,
+        agent_name: &str,
+        command: String,
+        reason: String,
+        info: sesa_ipc::proto::PasskeyInfo,
+    ) -> RequestId {
+        let a = crate::access::CaptureArgs {
+            command,
+            cwd: None,
+            captures: Vec::new(),
+            reason,
+            wait: true,
+        };
+        self.submit_capture_command(agent_id, caller, agent_name, a, Some(Box::new(info)))
+    }
+
     /// Registers a capture-only command approval request and notifies approvers.
     pub fn submit_capture_command(
         self: &Arc<Self>,
@@ -853,6 +885,7 @@ impl Inner {
         caller: &CallerContext,
         agent_name: &str,
         a: crate::access::CaptureArgs,
+        passkey: Option<Box<sesa_ipc::proto::PasskeyInfo>>,
     ) -> RequestId {
         let now = self.clock.now();
         let id = RequestId::new();
@@ -903,6 +936,7 @@ impl Inner {
                 context: self.ssh.exec_context(agent_id, Some(&a.command), false),
                 vault_login: self.ssh.exec_vault_login(agent_id, &a.command),
                 local_agent: self.ssh.exec_local_agent(agent_id, &a.command),
+                passkey,
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1778,6 +1812,11 @@ impl Inner {
         let Some(mut agent) = self.store.agent(agent_id).ok().flatten() else {
             return Err(err(ErrorCode::NotFound, "the requesting agent no longer exists"));
         };
+        if duration != GrantDuration::Once && sesa_core::model::is_passkey_create_command(command) {
+            return Err(bad(
+                "a passkey registration can only be approved once (it is never remembered)",
+            ));
+        }
         // A host key discovery (J1) learns one key and runs nothing: it is approved once, never
         // remembered.
         if duration != GrantDuration::Once && sesa_core::model::is_discovery_command(command) {
@@ -1923,6 +1962,31 @@ impl Inner {
                 && let Some(k) = &info.host_key
             {
                 command_pattern = Some(format!("ssh-sign * {k}"));
+            }
+        }
+        if let Some(pk) = &ctx.passkey {
+            if mapping.is_some() || opts.extend_grant.is_some() {
+                return Err(bad("a passkey request cannot be changed or merged into a grant"));
+            }
+            let cmd = ctx.req.command.as_deref().unwrap_or_default();
+            match &command_pattern {
+                Some(p)
+                    if !(sesa_core::model::is_passkey_get_command(p)
+                        && sesa_core::model::command_pattern_match(p, cmd)) =>
+                {
+                    return Err(bad(
+                        "a passkey grant needs a `passkey-get <rp_id> <origin>` pattern that covers the request",
+                    ));
+                }
+                Some(_) => {}
+                // A remembered approval covers later sign-ins at the same relying party.
+                None => {
+                    command_pattern = Some(if matches!(duration, GrantDuration::Once) {
+                        cmd.to_owned()
+                    } else {
+                        format!("{} {} *", sesa_core::model::PASSKEY_GET_VERB, pk.info.rp_id)
+                    });
+                }
             }
         }
         // The glob has no escaping: a pattern that is the raw command line of a command with
@@ -2270,7 +2334,7 @@ impl Inner {
         for (item, mapping) in &groups {
             let input: sesa_core::item_ref::ItemRefInput =
                 item.parse().map_err(|e| bad(format!("invalid item reference: {e}")))?;
-            let (account, _backend, summary, resolved) = match self.resolve_item(input).await {
+            let (account, backend, summary, resolved) = match self.resolve_item(input).await {
                 Ok(r) => r,
                 Err(Response::AccessDenied { reason }) => {
                     return Err(err(ErrorCode::Locked, reason));
@@ -2291,7 +2355,18 @@ impl Inner {
             if m.touches_agent_field() {
                 return Err(bad("mapping must not include agent_* fields"));
             }
+            let has_passkey = m.selectors().any(|s| *s == FieldSelector::Passkey);
+            if has_passkey != p.passkey.is_some() {
+                return Err(bad("the passkey field is only used for passkey sign-ins"));
+            }
             crate::access::check_fields(&m, &summary).map_err(bad)?;
+            if let Some(pk) = &p.passkey {
+                crate::passkey::check_pick(&backend, &summary, pk).await?;
+            }
+            let passkey = p.passkey.clone().map(|mut pk| {
+                pk.info.item_name.clone_from(&summary.name);
+                pk
+            });
             if let Some(e) =
                 m.entries().iter().find(|e| !p.targets.iter().any(|t| t.target == e.target))
             {
@@ -2332,6 +2407,7 @@ impl Inner {
                 verify: None,
                 confirm: None,
                 item_hosts: Vec::new(),
+                passkey,
             });
         }
         for t in &p.targets {

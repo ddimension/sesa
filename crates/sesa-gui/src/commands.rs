@@ -233,7 +233,11 @@ pub async fn decide(
             {
                 return Err("reveal requests need an explicit confirmation".into());
             }
-        } else if let PendingKind::Access { mode, ssh, .. } = &p.kind {
+        } else if let PendingKind::Access { mode, ssh, passkey, .. } = &p.kind {
+            if passkey.is_some() {
+                params.mapping = None;
+                params.output_mode = None;
+            }
             if ssh.is_some() {
                 check_ssh_decision(p, &input)?;
                 // Fixed fields, no output: nothing the approver may change.

@@ -251,6 +251,7 @@ impl Inner {
                             verify: None,
                             confirm,
                             item_hosts,
+                            passkey: None,
                         },
                         backend: p.backend,
                         summary: p.summary,
@@ -368,6 +369,7 @@ impl Inner {
                             verify: None,
                             confirm,
                             item_hosts,
+                            passkey: None,
                         },
                         backend,
                         summary,
@@ -446,6 +448,7 @@ impl Inner {
             stale_id: false,
             login: None,
             context: None,
+            passkey: None,
         });
         let ctx = MultiCtx {
             id: combined_id,

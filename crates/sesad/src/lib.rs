@@ -39,6 +39,7 @@ pub mod multi;
 mod notify;
 pub mod oidc;
 mod os;
+pub mod passkey;
 pub mod presence;
 pub mod quick;
 #[cfg(windows)]

@@ -3,6 +3,7 @@
 ## Assets
 
 - Secrets in the Vaultwarden vault (passwords, TOTP, SSH keys, custom fields)
+- Passkey private keys in login items (used by the daemon only, [ADR 0046](../adr/0046-passkeys-for-agents.md))
 - Master password and unlocked key state in the daemon
 - Agent tokens/keys, grant store, approver secret
 - Audit log
@@ -396,6 +397,13 @@ The approver role used to depend on `approver.key` only; any process of the user
 - **What it is.** `sesa integrate claude-code --hook` adds a PreToolUse hook (`sesa hook claude-code-pretooluse`) that denies `ssh`, `scp`, `sftp`, `sshpass` and rsync over ssh in the Bash tool and points the agent at `ssh_exec` / `ssh_copy` / `list_hosts`. It is defense in depth next to the refusal in `run_with_secrets` and the instruction snippet, not a boundary. On Windows the matcher is `Bash|PowerShell`.
 - **What it does not stop.** An agent can still reach a host by other means: a script it writes and runs (`python -c`, a shell script that calls ssh), another tool or MCP server, a binary under another name, a command the detector does not recognize (a remote spec behind a variable expansion). What still protects vault keys is the approval of every signature (ADR 0012); the hook only keeps the sanctioned path (approved, masked, host-key checked) the easy one.
 - **Fail-open, opt-in.** The hook runs in the agent's own Claude Code configuration, so whoever controls that configuration (the agent included, if it may edit `.claude/settings.json`) can remove it; unreadable hook input is allowed. It reads no secret, opens no socket and makes no network connection.
+
+## Passkeys for agents (ADR 0046)
+
+- **Flow.** The agent sends relying party id, origin and challenge; the daemon checks the origin against the relying party id, builds `clientDataJSON`, signs and returns the response. Private keys, PKCS#8 data and other credentials are never returned or logged; audit entries name relying party and origin.
+- **Approval.** Each sign-in needs an approval or a grant whose command pattern is a `passkey-get` pattern. "Any command" grants and `*` mappings never cover a passkey, and a passkey grant serves no values. A registration is always approved by a person.
+- **What it does not protect.** The origin is stated by the agent: an agent that obtains a challenge from the real relying party and states its real origin gets a valid login, which is what the user approves. A signed response is a login: whoever receives it first for that challenge holds the session, so approve only expected requests. The UV flag is set on the strength of the approval or the grant, not of a fresh biometric check.
+- **Residual.** Whether a passkey exists outside the agent's search scope does not show in the answer: without exactly one match in scope (or a grant) the approver's picker opens, also when nothing matches, and a named item outside the scope without a passkey opens it too. `exclude_credentials` is answered without a person only for items in scope; for others the registration is first approved, then refused. Response time (the search decrypts the passkeys of all login items) is not equalized. A registration that the relying party never completes leaves an unused passkey in the item.
 
 ## Updates of the GUI (ADR 0041)
 

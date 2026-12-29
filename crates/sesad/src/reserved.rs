@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use sesa_backend::{
     BackendError, BackendEvent, BackendStatus, Capabilities, CollectionInfo, CreateItem,
     CreatedSend, FolderInfo, ItemKind, ItemMeta, ItemSummary, LoginInteractor, MetaItem, MoveItem,
-    NewSend, OrgInfo, Result, SendStatus, SyncInfo, UpdateItem, VaultBackend,
+    NewSend, OrgInfo, Passkey, Result, SendStatus, SyncInfo, UpdateItem, VaultBackend,
 };
 use sesa_core::ids::AccountId;
 use sesa_core::item_ref::ItemRef;
@@ -136,6 +136,14 @@ impl VaultBackend for Guarded {
     ) -> Result<Vec<(FieldSelector, SecretString)>> {
         self.check(item_id)?;
         self.inner.read_fields(item_id, sel).await
+    }
+    async fn passkeys(&self, item_id: Uuid) -> Result<Vec<Passkey>> {
+        self.check(item_id)?;
+        self.inner.passkeys(item_id).await
+    }
+    async fn set_passkey(&self, item_id: Uuid, passkey: Passkey) -> Result<()> {
+        self.check(item_id)?;
+        self.inner.set_passkey(item_id, passkey).await
     }
     async fn agent_fields(&self, item_id: Uuid) -> Result<Vec<(String, String)>> {
         self.check(item_id)?;
@@ -319,6 +327,7 @@ mod tests {
             Err(BackendError::NotFound)
         ));
         assert!(g.agent_fields(sid).await.is_err());
+        assert!(matches!(g.passkeys(sid).await, Err(BackendError::NotFound)));
         assert!(g.upsert_text_field(sid, "agent_x", "v").await.is_err());
         assert!(g.delete_item_permanent(sid).await.is_err());
         assert!(g.read_proposal(sid).await.is_err());

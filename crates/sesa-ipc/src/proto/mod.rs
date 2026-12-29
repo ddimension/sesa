@@ -2005,6 +2005,10 @@ pub enum PendingKind {
         /// duration, no new grant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirm_use: Option<ConfirmUseInfo>,
+        /// Set for passkey assertions (`passkey_get`, ADR 0046): the field is `passkey`, no
+        /// value is returned, only the response to one challenge.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey: Option<Box<PasskeyInfo>>,
     },
     /// The agent asked for access without naming an item: the approver picks the item and
     /// maps every target to a field (`Decide::item` + `Decide::mapping`).
@@ -2121,6 +2125,9 @@ pub enum PendingKind {
         /// ssh-agent, so a missing `vault_login` does not mean that no key is used.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         local_agent: bool,
+        /// Set for a passkey registration (`passkey_create`, ADR 0046): approve once only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey: Option<Box<PasskeyInfo>>,
     },
     /// An agent wants to share a secret with a third party through a Bitwarden Send (ADR 0015).
     /// Always needs a fresh decision (never covered by a grant). The decision carries
@@ -2191,6 +2198,70 @@ pub enum PendingKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workload: Option<WorkloadInfo>,
     },
+}
+
+/// What a passkey request does (ADR 0046).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasskeyOperation {
+    /// A WebAuthn assertion (sign-in).
+    Get,
+    /// A registration: a new passkey is created and stored.
+    Create,
+}
+
+/// The passkey request an approver decides about. No key material.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyInfo {
+    /// Sign-in or registration.
+    pub operation: PasskeyOperation,
+    /// Relying party id.
+    pub rp_id: String,
+    /// Origin that goes into the signed client data.
+    pub origin: String,
+    /// User name: of the stored passkey (sign-in) or as the agent stated it (registration).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_name: Option<String>,
+    /// Item that holds, or will hold, the passkey.
+    pub item_name: String,
+    /// Registration only: a new login item is created.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub new_item: bool,
+}
+
+/// Result of a WebAuthn assertion (all binary values base64url without padding).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyAssertion {
+    /// Item that holds the passkey.
+    pub item_name: String,
+    /// Raw credential id.
+    pub credential_id: String,
+    /// `authenticatorData`.
+    pub authenticator_data: String,
+    /// `clientDataJSON`.
+    pub client_data_json: String,
+    /// ECDSA signature (DER).
+    pub signature: String,
+    /// User handle of this credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_handle: Option<String>,
+}
+
+/// Result of a passkey registration (all binary values base64url without padding).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PasskeyRegistration {
+    /// Item that holds the new passkey.
+    pub item_name: String,
+    /// Raw credential id.
+    pub credential_id: String,
+    /// CBOR attestation object (format `none`).
+    pub attestation_object: String,
+    /// `clientDataJSON`.
+    pub client_data_json: String,
+    /// Public key (`SubjectPublicKeyInfo`, DER).
+    pub public_key: String,
+    /// `authenticatorData`.
+    pub authenticator_data: String,
 }
 
 /// A workload identity (ADR 0029): issuer name and identity (template result).
@@ -3038,6 +3109,60 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "is_zero_u8")]
         step: u8,
     },
+    /// WebAuthn assertion with a passkey stored in a login item (ADR 0046). Approved like an
+    /// access request (the answer is held until then); answered with `passkey_assertion` or
+    /// `access_denied`.
+    PasskeyGet {
+        /// Relying party id.
+        rp_id: String,
+        /// Origin of the page (`https://host[:port]`).
+        origin: String,
+        /// Challenge of the relying party (base64url).
+        challenge: String,
+        /// Raw credential ids (base64url) the relying party allows.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        allow_credentials: Vec<String>,
+        /// Item that holds the passkey; without it sesa searches the agent's scope.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        /// Shown to the approver.
+        reason: String,
+    },
+    /// Registers a new passkey in a login item (ADR 0046). Always approved by a human (once);
+    /// answered with `passkey_registration` or `access_denied`.
+    PasskeyCreate {
+        /// Relying party id.
+        rp_id: String,
+        /// Relying party name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rp_name: Option<String>,
+        /// Origin of the page.
+        origin: String,
+        /// Challenge of the relying party (base64url).
+        challenge: String,
+        /// User handle of the relying party (base64url).
+        user_id: String,
+        /// User name.
+        user_name: String,
+        /// User display name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_display_name: Option<String>,
+        /// Raw credential ids (base64url) that must not exist already.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        exclude_credentials: Vec<String>,
+        /// Existing login item that receives the passkey; without it a new login item is
+        /// created in the inbox like `create_secret`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<String>,
+        /// Name of the new login item (default: the relying party name or id).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Placement suggestions for the new item.
+        #[serde(default)]
+        placement: PlacementHints,
+        /// Shown to the approver.
+        reason: String,
+    },
     /// Asks whether the approver answered the approval of this announced execution with
     /// "choose another login" (`decide_repick`): the client then announces the execution again
     /// and the daemon asks for the pick. Answered with `ssh_exec_repick`.
@@ -3716,6 +3841,8 @@ impl Request {
             Self::SshExecDone { .. } => "ssh_exec_done",
             Self::SshExecPassword { .. } => "ssh_exec_password",
             Self::SshExecRepick { .. } => "ssh_exec_repick",
+            Self::PasskeyGet { .. } => "passkey_get",
+            Self::PasskeyCreate { .. } => "passkey_create",
             Self::HostFacts { .. } => "host_facts",
             Self::ListHosts { .. } => "list_hosts",
             Self::HostsList { .. } => "hosts_list",
@@ -3813,6 +3940,8 @@ impl Request {
                 | Self::SshExecDone { .. }
                 | Self::SshExecPassword { .. }
                 | Self::SshExecRepick { .. }
+                | Self::PasskeyGet { .. }
+                | Self::PasskeyCreate { .. }
                 | Self::HostFacts { .. }
                 | Self::ListHosts { .. }
                 | Self::ShareViaSend { .. }
@@ -4418,6 +4547,10 @@ pub enum Response {
         /// The vault password.
         password: SecretValue,
     },
+    /// Answer of `passkey_get`.
+    PasskeyAssertion(PasskeyAssertion),
+    /// Answer of `passkey_create`.
+    PasskeyRegistration(PasskeyRegistration),
     /// Answer of `ssh_exec_repick`.
     SshExecRepick {
         /// The approver wants to choose another login for this execution.
@@ -4548,6 +4681,8 @@ impl Response {
             Self::SshExecAgent { .. } => "ssh_exec_agent",
             Self::SshExecPassword { .. } => "ssh_exec_password",
             Self::SshExecRepick { .. } => "ssh_exec_repick",
+            Self::PasskeyAssertion(_) => "passkey_assertion",
+            Self::PasskeyRegistration(_) => "passkey_registration",
             Self::Hosts { .. } => "hosts",
             Self::HostRekey { .. } => "host_rekey",
             Self::ScopeCatalog { .. } => "scope_catalog",

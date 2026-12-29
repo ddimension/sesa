@@ -53,6 +53,8 @@ windows-sys = { version = "0.101", features = [
 sesad = { path = "../sesad" }
 
 [dev-dependencies]
+# Plays the relying party in the passkey tests (ADR 0046).
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
 ssh-key = { version = "0.7", default-features = false, features = ["std", "alloc", "ed25519", "rand_core", "getrandom"] }
 tempfile = "3"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time"] }

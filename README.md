@@ -26,6 +26,8 @@ The approval also shows advisory findings from deterministic local rules (a comm
 
 An agent can share a granted secret with a third party through a Bitwarden Send (`sesa share`, MCP `share_via_send`): off by default (`[send] allowed`), always a fresh approval, the value never passes the agent, see [ADR 0015](docs/adr/0015-share-via-send.md).
 
+Passkeys stored in Bitwarden login items can be used by agents without a browser extension (`sesa passkey`, MCP `passkey_get` / `passkey_create`): `sesad` is the WebAuthn authenticator, every sign-in is approved and the private key never leaves the daemon ([ADR 0046](docs/adr/0046-passkeys-for-agents.md)).
+
 ## Quick start
 
 ```bash
@@ -108,7 +110,7 @@ All commands: [docs/cli.md](docs/cli.md).
 | `crates/sesad` | Daemon (binary `sesad`) |
 | `crates/sesa-client` | Async client library (connection, typed requests, event stream, output masker) |
 | `crates/sesa-cli` | CLI (binary `sesa`) |
-| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, ssh_exec, ssh_su_exec, ssh_session, ssh_copy, list_hosts |
+| `crates/sesa-mcp` | stdio MCP server (`sesa mcp`): pair_project, list_access, list_items, request_access, run_with_secrets, create_secret, verify_secret, share_via_send, passkey_get, passkey_create, ssh_exec, ssh_su_exec, ssh_session, ssh_copy, list_hosts |
 | `scripts/` | `env.sh`, `build.sh`, `install.sh`, `clean.sh`, `tools.sh`, `test.sh`, `check-windows.sh`, `build-msi.ps1`, `smoke-msi.ps1` |
 | `testenv/` | Test environment Vaultwarden + Keycloak (Compose, scripts) |
 | `docs/` | Documentation |

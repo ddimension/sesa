@@ -112,6 +112,11 @@ export function exactNote(command: string | null | undefined): string | null {
   return why ? `This command ${why}: approve once or give a pattern.` : null;
 }
 
+/** A `passkey-get` / `passkey-create` approval string (ADR 0046): "any command" never covers it. */
+export function isPasskeyCommand(command: string | null | undefined): boolean {
+  return /^passkey-(get|create) /.test((command ?? '').trim());
+}
+
 /** Suggestions for a command line: exact, "this host" (ssh/scp), and first word + ` *`. */
 export function patternSuggestions(
   command: string | null | undefined,
@@ -120,6 +125,12 @@ export function patternSuggestions(
   if (!c) return {};
   const out: { exact?: string; host?: string; first?: string } = {};
   if (exactIssue(c) === null) out.exact = c;
+  // passkey strings (ADR 0046): the only wider scope is "every origin of this relying party"
+  if (isPasskeyCommand(c)) {
+    const [verb, rp] = c.split(' ');
+    if (verb === 'passkey-get' && rp) out.host = `passkey-get ${rp} *`;
+    return out;
+  }
   const host = sshHostPattern(c);
   if (host) out.host = host;
   const i = c.indexOf(' ');

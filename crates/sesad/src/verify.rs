@@ -200,10 +200,12 @@ impl Inner {
             Ok(s) => s,
             Err(e) => return bad(format!("invalid field selector: {e}")),
         };
-        if matches!(selector, FieldSelector::All | FieldSelector::SshSign)
+        if matches!(selector, FieldSelector::All | FieldSelector::SshSign | FieldSelector::Passkey)
             || selector.touches_agent_field()
         {
-            return bad("a compare needs one readable field (not `*`, ssh.sign or agent_*)");
+            return bad(
+                "a compare needs one readable field (not `*`, ssh.sign, passkey or agent_*)",
+            );
         }
         let max_att = self.cfg().limits.attachment_max_bytes;
         let candidate: Zeroizing<Vec<u8>> = if a.binary {
@@ -364,6 +366,7 @@ impl Inner {
                     verify: Some(Box::new(VerifyCtx { many_compares: over_limit, ..vctx })),
                     confirm,
                     item_hosts: Vec::new(),
+                    passkey: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 if wait {

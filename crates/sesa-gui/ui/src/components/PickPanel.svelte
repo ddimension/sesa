@@ -63,7 +63,7 @@
 
   async function choose(li: ListedItem) {
     cur = li;
-    const selectors = pickableFields(li.item.fields).map((f) => f.selector);
+    const selectors = pickableFields(li.item.fields, open.some((t) => t.selector === 'passkey')).map((f) => f.selector);
     const suggested = await api.mappingSuggest(li.item.name, selectors).catch(() => []);
     if (cur !== li) return;
     rows = initPickRows(li, open, suggested);

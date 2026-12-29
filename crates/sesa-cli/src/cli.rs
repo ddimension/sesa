@@ -270,6 +270,12 @@ pub enum Command {
     /// Compare a candidate with a stored field WITHOUT revealing it: prints `match` or
     /// `no_match` (exit 0 or 7). The candidate comes from a file, a command or stdin
     Verify(VerifyArgs),
+    /// Sign in (or register) with a passkey of a vault item: prints the WebAuthn response as
+    /// JSON after your approval; the private key stays in the daemon
+    Passkey {
+        #[command(subcommand)]
+        cmd: PasskeyCmd,
+    },
 
     // ---- approver ----
     /// Sends created through sesa: list (default) or revoke
@@ -374,6 +380,91 @@ impl DeliverArg {
             Self::Approver => sesa_client::proto::SendDeliver::Approver,
         }
     }
+}
+
+/// Subcommands of `sesa passkey` (ADR 0046).
+#[derive(Debug, Subcommand)]
+pub enum PasskeyCmd {
+    /// WebAuthn assertion: sign a challenge with a stored passkey (exit 3 if denied)
+    Get(Box<PasskeyGetArgs>),
+    /// Register a new passkey and store it in a login item (always approved by a human)
+    Create(Box<PasskeyCreateArgs>),
+}
+
+/// Arguments of `sesa passkey get`.
+#[derive(Debug, Args)]
+pub struct PasskeyGetArgs {
+    /// Relying party id (a host name)
+    #[arg(long, value_name = "ID")]
+    pub rp_id: String,
+    /// Origin of the page, e.g. `https://sso.example.org`
+    #[arg(long, value_name = "URL")]
+    pub origin: String,
+    /// Challenge of the relying party (base64url)
+    #[arg(long, value_name = "B64URL", allow_hyphen_values = true)]
+    pub challenge: String,
+    /// Allowed credential id (base64url; repeatable)
+    #[arg(long, value_name = "ID", allow_hyphen_values = true)]
+    pub allow: Vec<String>,
+    /// Item that holds the passkey (default: the one in your search scope; else you pick)
+    #[arg(long, value_name = "REF")]
+    pub item: Option<String>,
+    /// Why the sign-in is needed (shown to the approver, audited)
+    #[arg(long, default_value = "")]
+    pub reason: String,
+    /// Agent token options
+    #[command(flatten)]
+    pub token: TokenArg,
+}
+
+/// Arguments of `sesa passkey create`.
+#[derive(Debug, Args)]
+pub struct PasskeyCreateArgs {
+    /// Relying party id (a host name)
+    #[arg(long, value_name = "ID")]
+    pub rp_id: String,
+    /// Relying party name
+    #[arg(long, value_name = "NAME")]
+    pub rp_name: Option<String>,
+    /// Origin of the page, e.g. `https://sso.example.org`
+    #[arg(long, value_name = "URL")]
+    pub origin: String,
+    /// Challenge of the relying party (base64url)
+    #[arg(long, value_name = "B64URL", allow_hyphen_values = true)]
+    pub challenge: String,
+    /// User handle of the relying party (base64url)
+    #[arg(long, value_name = "B64URL", allow_hyphen_values = true)]
+    pub user_id: String,
+    /// User name of the account
+    #[arg(long, value_name = "NAME")]
+    pub user_name: String,
+    /// Display name of the account
+    #[arg(long, value_name = "NAME")]
+    pub user_display_name: Option<String>,
+    /// Credential id that must not exist yet (base64url; repeatable)
+    #[arg(long, value_name = "ID", allow_hyphen_values = true)]
+    pub exclude: Vec<String>,
+    /// Existing login item that receives the passkey (default: a new item in the inbox)
+    #[arg(long, value_name = "REF", conflicts_with_all = ["name", "org", "collection", "folder"])]
+    pub item: Option<String>,
+    /// Name of the new item
+    #[arg(long, value_name = "NAME")]
+    pub name: Option<String>,
+    /// Suggested organization of the new item
+    #[arg(long, value_name = "ORG")]
+    pub org: Option<String>,
+    /// Suggested collection of the new item (repeatable)
+    #[arg(long, value_name = "COLLECTION")]
+    pub collection: Vec<String>,
+    /// Suggested folder of the new item
+    #[arg(long, value_name = "FOLDER")]
+    pub folder: Option<String>,
+    /// Why the passkey is needed (shown to the approver, audited)
+    #[arg(long, default_value = "")]
+    pub reason: String,
+    /// Agent token options
+    #[command(flatten)]
+    pub token: TokenArg,
 }
 
 #[derive(Args, Debug)]

@@ -694,6 +694,7 @@ impl Inner {
                     verify: None,
                     confirm,
                     item_hosts: Vec::new(),
+                    passkey: None,
                 };
                 let id = self.submit_access(ctx, why, &agent.display_name);
                 self.ssh_after_approval(id, &ident, agent.id, data, flags, &req, &info).await

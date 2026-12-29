@@ -170,6 +170,19 @@ export interface CaptureCommandKind {
   vault_login?: string | null;
   /** The destination logs in through the user's own ssh-agent (older daemons: absent). */
   local_agent?: boolean;
+  /** Set for a passkey registration (ADR 0046): approved once, never remembered. */
+  passkey?: PasskeyInfo | null;
+}
+
+/** What a passkey approval shows (ADR 0046); never key material. */
+export interface PasskeyInfo {
+  operation: 'get' | 'create';
+  rp_id: string;
+  origin: string;
+  user_name?: string | null;
+  item_name: string;
+  /** Registration only: a new login item is created in the inbox. */
+  new_item?: boolean;
 }
 
 export type SendDeliver = 'agent' | 'approver';
@@ -331,6 +344,8 @@ export type PendingKind =
       confirm_use?: ConfirmUse | null;
       /** One line supplied by sesa (ssh_exec: the key), never agent text (ADR 0038). */
       context?: string | null;
+      /** Set for a passkey sign-in (ADR 0046): the field is fixed, nothing is revealed. */
+      passkey?: PasskeyInfo | null;
     }
   | PickItemKind
   | MultiKind

@@ -4,6 +4,20 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Passkeys for agents ([ADR 0046](docs/adr/0046-passkeys-for-agents.md)): `sesad` is the WebAuthn
+  authenticator for the passkeys of Bitwarden login items. MCP tools `passkey_get` /
+  `passkey_create`, CLI `sesa passkey get|create`, approvals in the GUI and the CLI approver,
+  grants for `passkey-get <rp_id> *`, a `passkey` marker on items. The private key never leaves the
+  daemon; no browser extension is needed. MCP instructions have a new rule 27. The answer to the
+  agent does not tell whether a passkey exists outside its search scope (the approver's picker
+  opens instead). The end-to-end test registers a passkey at the test Keycloak (user
+  `passkey-user`) and signs in without a password.
+- Tests: the end-to-end test logs in to the test Keycloak with the TOTP code delivered by
+  `--map ...=totp` (user `otp-user`, login item `keycloak-otp (test)`); wrong and missing codes must
+  be rejected.
+
 ### Changed
 
 - The approver no longer types the item name for master password re-prompt items (GUI and CLI);

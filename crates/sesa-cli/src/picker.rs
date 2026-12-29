@@ -158,7 +158,9 @@ pub fn choose_item(items: &[ListedItem]) -> Res<usize> {
 
 /// Multi-select of the fields of `item`; `preselect` fields are checked initially.
 pub fn choose_fields(item: &ItemSummary, preselect: &[FieldSelector]) -> Res<Vec<FieldSelector>> {
-    let sels = selectors_of(item);
+    let mut sels = selectors_of(item);
+    // A passkey is only used through `passkey_get`, never a value of a mapping.
+    sels.retain(|s| *s != FieldSelector::Passkey);
     if sels.is_empty() {
         return Err(CliError::err(format!("item `{}` has no selectable fields", item.name)));
     }

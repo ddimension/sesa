@@ -169,6 +169,26 @@ fn renew_to_send(p: &PendingApproval, st: &State) -> Option<u64> {
     ((pairing || st.edits.renew_set) && Some(st.renew) != st.edits.renew_orig).then_some(st.renew)
 }
 
+/// The lines that describe a passkey request.
+fn passkey_lines(i: &sesa_client::proto::PasskeyInfo) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "Passkey:  {} (relying party {})", clean(&i.origin), clean(&i.rp_id));
+    let _ = writeln!(
+        o,
+        "User:     {}",
+        i.user_name.as_deref().map_or_else(|| "(not stored)".to_owned(), clean)
+    );
+    if i.operation == sesa_client::proto::PasskeyOperation::Create {
+        let _ = writeln!(
+            o,
+            "Store in: {}{}",
+            clean(&i.item_name),
+            if i.new_item { "  (new login item, lands in the sesa inbox)" } else { "" }
+        );
+    }
+    o
+}
+
 /// Why `[a]` is refused: an unsafe "exactly" (wildcards, several lines, too long) or an ssh/scp
 /// string needs a pattern chosen with `[c]` as soon as the approval is remembered (or replaces
 /// a grant's pattern); otherwise the default would silently become "any command".
@@ -685,6 +705,16 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 o.push_str(&super::share::render_send(&p.kind, e));
             }
         }
+        PendingKind::CaptureCommand { command, reason, passkey: Some(pk), .. } => {
+            o.push_str(
+                "Request:  register a new passkey (the private key never leaves the daemon)\n",
+            );
+            o.push_str(&passkey_lines(pk));
+            let _ = writeln!(o, "Command:  {}", clean(command));
+            let _ = writeln!(o, "Reason:   {}", clean(reason));
+            o.push_str("A registration is approved once; it is never remembered.\n");
+            o.push_str("\n[a] approve   [d] deny (default)   [q] quit\n");
+        }
         PendingKind::CaptureCommand { command, cwd, captures, reason, context, .. } => {
             if captures.is_empty() {
                 o.push_str("Request:  run a command OUTSIDE the agent's sandbox (no secret is injected, nothing is stored)\n");
@@ -736,6 +766,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             verify,
             confirm_use,
             context,
+            passkey,
             ..
         } => {
             let name = item_display.clone().unwrap_or_else(|| iref.to_string());
@@ -756,6 +787,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             }
             if let Some(i) = helper {
                 o.push_str(&helper_lines(i));
+            }
+            if let Some(i) = passkey {
+                o.push_str(&passkey_lines(i));
             }
             let m = st.mapping.as_ref().unwrap_or(mapping);
             let _ = writeln!(
@@ -785,6 +819,8 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                 }
             } else if ssh.is_some() {
                 o.push_str("Mode:     ssh signature (the private key never leaves the daemon)\n");
+            } else if passkey.is_some() {
+                o.push_str("Mode:     passkey sign-in (signs one challenge; the private key never leaves the daemon)\n");
             } else if *mode == AccessMode::Reveal {
                 o.push_str("Mode:     REVEAL - the agent receives the plain values!\n");
             } else {
@@ -1314,7 +1350,11 @@ fn map_targets(
     targets: &[&TargetHint],
 ) -> Res<sesa_core::mapping::Mapping> {
     use sesa_core::mapping::{EnvName, MappingEntry};
-    let available = selectors_of(item);
+    let mut available = selectors_of(item);
+    // The passkey field is only offered to a passkey request.
+    if !targets.iter().any(|t| t.selector.as_deref() == Some("passkey")) {
+        available.retain(|s| *s != sesa_core::selector::FieldSelector::Passkey);
+    }
     if available.is_empty() {
         return Err(CliError::err(format!("item `{}` has no selectable fields", item.name)));
     }
@@ -1679,6 +1719,15 @@ pub fn pattern_suggestions(command: &str) -> Vec<String> {
     if exact_issue(c).is_none() {
         v.push(c.to_owned());
     }
+    // passkey strings (ADR 0046): the only wider scope is every origin of the relying party
+    if sesa_core::model::is_passkey_command(c) {
+        if sesa_core::model::is_passkey_get_command(c)
+            && let Some(rp) = c.split(' ').nth(1)
+        {
+            v.push(format!("{} {rp} *", sesa_core::model::PASSKEY_GET_VERB));
+        }
+        return v;
+    }
     // ssh / scp approvals: everything on this host (ADR 0038)
     v.extend(sesa_core::model::ssh_host_pattern(c));
     // `ssh *` / `scp-up *` / `scp-down *` would cover every host, key, login and command.
@@ -1741,7 +1790,10 @@ fn default_command_pattern(p: &PendingApproval) -> Option<String> {
 /// Asks for the command glob the grant is bound to.
 fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Res<Option<String>> {
     // An unbound grant never serves ssh/scp strings: "any command" is not offered for them.
-    let no_any = command.is_some_and(|c| sesa_core::model::is_ssh_command_string(c.trim()));
+    let no_any = command.is_some_and(|c| {
+        let c = c.trim();
+        sesa_core::model::is_ssh_command_string(c) || sesa_core::model::is_passkey_command(c)
+    });
     let mut items = if no_any { vec![] } else { vec![first.to_owned()] };
     let sugg = command.map_or_default(pattern_suggestions);
     items.extend(sugg.iter().cloned());
@@ -1934,7 +1986,13 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
             PendingKind::Access { .. } | PendingKind::PickItem { .. } | PendingKind::Multi { .. }
         );
         let login_pick = matches!(p.kind, PendingKind::PickItem { login: true, .. });
+        // A passkey request has a fixed field; a registration only "approve" or "deny".
+        let passkey_get = matches!(&p.kind, PendingKind::Access { passkey: Some(_), .. });
+        let passkey_create =
+            matches!(&p.kind, PendingKind::CaptureCommand { passkey: Some(_), .. });
         match key {
+            Key::Char('t' | 'T' | 'c' | 'C' | 'r' | 'R') if passkey_create => {}
+            Key::Char('e' | 'E') if passkey_get => {}
             Key::Char('q') | Key::CtrlC => return Ok(Flow::Quit),
             Key::Char('d' | 'D') | Key::Enter | Key::Escape => {
                 send(c, DecideParams::deny(p.id)).await;
@@ -2419,6 +2477,7 @@ mod tests {
                 verify: None,
                 confirm_use: None,
                 context: None,
+                passkey: None,
             },
             findings: Vec::new(),
             review_state: sesa_client::proto::ReviewState::default(),
@@ -3171,6 +3230,14 @@ mod tests {
             pattern_suggestions("ssh-su deploy@web1 --su root systemctl restart x"),
             ["ssh-su deploy@web1 --su root systemctl restart x", "ssh-su deploy@web1 --su root *"]
         );
+    }
+
+    #[test]
+    fn pattern_suggestions_for_passkeys_stay_within_the_relying_party() {
+        let get = "passkey-get example.org https://sso.example.org";
+        assert_eq!(pattern_suggestions(get), [get, "passkey-get example.org *"]);
+        let create = "passkey-create example.org https://sso.example.org demo";
+        assert_eq!(pattern_suggestions(create), [create]);
     }
 
     #[test]

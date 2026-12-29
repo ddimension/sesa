@@ -712,6 +712,8 @@ async fn mcp_server_never_leaks_values() {
             "request_access",
             "create_secret",
             "verify_secret",
+            "passkey_get",
+            "passkey_create",
             "share_via_send",
             "run_with_secrets",
             "ssh_exec",

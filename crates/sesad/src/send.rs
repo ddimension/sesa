@@ -226,6 +226,9 @@ impl Inner {
             if sel == FieldSelector::SshSign {
                 return Response::AccessDenied { reason: "ssh.sign cannot be shared".to_owned() };
             }
+            if sel == FieldSelector::Passkey {
+                return Response::AccessDenied { reason: "a passkey cannot be shared".to_owned() };
+            }
             if sel.touches_agent_field() {
                 return Response::AccessDenied {
                     reason: "agent_* fields are never accessible".to_owned(),

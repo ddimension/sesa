@@ -587,6 +587,9 @@ pub async fn pending(ctx: &Ctx) -> Res<u8> {
                 Some(p) => format!("pairing, code {code}, project {}", p.display()),
                 None => format!("pairing, code {code}"),
             },
+            PendingKind::CaptureCommand { command, passkey: Some(_), .. } => {
+                format!("register a passkey: {}", clean(command))
+            }
             PendingKind::CaptureCommand { command, captures, .. } => format!(
                 "capture-only command ({} capture(s)) cmd: {}",
                 captures.len(),

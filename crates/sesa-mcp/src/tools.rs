@@ -246,6 +246,51 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
             "annotations": {"readOnlyHint": false, "openWorldHint": false}
         },
         {
+            "name": "passkey_get",
+            "title": "Sign in with a passkey (WebAuthn assertion)",
+            "description": "Answer a WebAuthn/passkey login challenge with a passkey stored in the user's vault: sesa signs it (after the user approved) and returns credential_id, authenticator_data, client_data_json, signature and user_handle (base64url), which you post to the relying party. Use this for every passkey login made by a script (curl, Python, Playwright); the private key never reaches you: never try to read, export or extract it and do not set up a virtual authenticator with a key. Take rp_id, challenge and allow_credentials from the relying party's options and origin from the page URL (https://host[:port]). sesa builds clientDataJSON itself: submit exactly the returned values. `item` names the login item; without it sesa uses the passkey for rp_id in your search scope or the user picks. The call waits for the approval; if denied, tell the user.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rp_id": {"type": "string", "description": "Relying party id (rpId of the options), a lowercase host name."},
+                    "origin": {"type": "string", "description": "Origin of the login page: https://host[:port] without a path (http only for localhost / 127.0.0.1)."},
+                    "challenge": {"type": "string", "description": "Challenge of the relying party, base64url."},
+                    "allow_credentials": {"type": "array", "items": {"type": "string"}, "description": "Credential ids (base64url) of allowCredentials; empty for a discoverable login."},
+                    "item": {"type": "string", "description": "Item name, UUID, vw:// reference, `uri:<url>` or secret_id of the login item with the passkey."},
+                    "user_verification": {"type": "string", "enum": ["required", "preferred", "discouraged"], "description": "userVerification of the options; the approval counts as verification, the flag is always set."},
+                    "reason": {"type": "string", "description": "Why you sign in; shown to the approver."}
+                },
+                "required": ["rp_id", "origin", "challenge", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "openWorldHint": false}
+        },
+        {
+            "name": "passkey_create",
+            "title": "Register a new passkey",
+            "description": "Register a passkey at a relying party: sesa generates the key, stores it in a Bitwarden login item (`item`, or a new item in the user's sesa inbox) and returns credential_id, attestation_object (format none), client_data_json, public_key and authenticator_data (base64url) for the relying party. The user approves every registration. Use it only when the user asked to register a passkey. You never get the private key.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "rp_id": {"type": "string", "description": "Relying party id (rp.id of the options)."},
+                    "rp_name": {"type": "string", "description": "rp.name of the options."},
+                    "origin": {"type": "string", "description": "Origin of the page: https://host[:port]."},
+                    "challenge": {"type": "string", "description": "Challenge of the relying party, base64url."},
+                    "user_id": {"type": "string", "description": "user.id of the options, base64url."},
+                    "user_name": {"type": "string", "description": "user.name of the options."},
+                    "user_display_name": {"type": "string", "description": "user.displayName of the options."},
+                    "exclude_credentials": {"type": "array", "items": {"type": "string"}, "description": "Credential ids (base64url) of excludeCredentials."},
+                    "item": {"type": "string", "description": "Existing login item that receives the passkey (one passkey per item)."},
+                    "name": {"type": "string", "description": "Name of the new login item (default: rp_name or rp_id); not with `item`."},
+                    "placement": {"type": "object", "properties": {"account": {"type": "string"}, "org": {"type": "string"}, "collections": {"type": "array", "items": {"type": "string"}}, "folder": {"type": "string"}}, "additionalProperties": false, "description": "Placement HINTS for the new item; the user decides."},
+                    "reason": {"type": "string", "description": "Why the passkey is needed; shown to the approver."}
+                },
+                "required": ["rp_id", "origin", "challenge", "user_id", "user_name", "reason"],
+                "additionalProperties": false
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}
+        },
+        {
             "name": "share_via_send",
             "title": "Share a secret with a third party (Send link)",
             "description": "Share an item's fields or an attachment with a THIRD PARTY through a Bitwarden/Vaultwarden Send link: sesa itself creates the Send after the user approved it; the value never passes through you. Use this ONLY when the user explicitly asked you to share a secret with someone else (never to read a secret yourself; use run_with_secrets for that). The link is a bearer credential: ANYONE with the URL can open the secret (until it expires or the access count is used up). Every call needs a fresh human approval (never covered by a grant) and the approver may lower the limits, add a password or keep the URL for themselves. The feature can be disabled by the policy (`[send] allowed`). `item` is an item_ref or name; give `fields` (selectors such as `password`, `username`, `field:token`; several fields become `key: value` lines) OR `attachment` (an attachment name), not both. `recipient_hint` says who gets it (shown to the approver), `reason` is mandatory. Defaults: max_access_count 1, expires_in 24h, no extra password. `password_protect: true` makes sesa generate a password that only the approver sees and passes on separately; you never get it and must never ask for it. `deliver` (agent|approver) says who should receive the URL; the daemon policy decides (by default the approver gets the URL and forwards it, you only get the send id). If you do receive a URL: it is meant only for the intended recipient; never paste it into public channels, tickets, commit messages, logs or files beyond that recipient.",
@@ -538,6 +583,60 @@ struct RequestArgs {
     command: Option<String>,
     /// Wait for the decision (default true).
     wait: Option<bool>,
+}
+
+/// Arguments of `passkey_get`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyGetArgs {
+    /// Relying party id.
+    rp_id: String,
+    /// Origin of the page.
+    origin: String,
+    /// Challenge (base64url).
+    challenge: String,
+    /// Allowed credential ids.
+    #[serde(default)]
+    allow_credentials: Vec<String>,
+    /// Item holding the passkey.
+    item: Option<String>,
+    /// `required` / `preferred` / `discouraged`; the flag is always set.
+    #[serde(rename = "user_verification")]
+    _user_verification: Option<String>,
+    /// Shown to the approver.
+    reason: String,
+}
+
+/// Arguments of `passkey_create`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyCreateArgs {
+    /// Relying party id.
+    rp_id: String,
+    /// Relying party name.
+    rp_name: Option<String>,
+    /// Origin of the page.
+    origin: String,
+    /// Challenge (base64url).
+    challenge: String,
+    /// User handle (base64url).
+    user_id: String,
+    /// User name.
+    user_name: String,
+    /// Display name.
+    user_display_name: Option<String>,
+    /// Credential ids that must not exist.
+    #[serde(default)]
+    exclude_credentials: Vec<String>,
+    /// Existing login item.
+    item: Option<String>,
+    /// Name of the new item.
+    name: Option<String>,
+    /// Placement hints of the new item.
+    #[serde(default)]
+    placement: sesa_core::secret::PlacementHints,
+    /// Shown to the approver.
+    reason: String,
 }
 
 /// Arguments of `verify_secret`.
@@ -1520,6 +1619,8 @@ impl State {
                     | "create_secret"
                     | "share_via_send"
                     | "verify_secret"
+                    | "passkey_get"
+                    | "passkey_create"
             )
         {
             // Unpaired projects get guidance instead of an error flood.
@@ -1550,6 +1651,14 @@ impl State {
             },
             "share_via_send" => match serde_json::from_value::<ShareArgs>(args) {
                 Ok(a) => self.share_via_send(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "passkey_get" => match serde_json::from_value::<PasskeyGetArgs>(args) {
+                Ok(a) => self.passkey_get(a).await,
+                Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
+            },
+            "passkey_create" => match serde_json::from_value::<PasskeyCreateArgs>(args) {
+                Ok(a) => self.passkey_create(a).await,
                 Err(e) => ToolOut::err(format!("invalid arguments: {e}")),
             },
             "run_with_secrets" => match serde_json::from_value::<RunArgs>(args) {
@@ -2117,6 +2226,66 @@ impl State {
             Ok(AccessOutcome::Pending { request_id }) => pending(request_id),
             Ok(AccessOutcome::Denied { reason }) => denied(&reason),
             Ok(AccessOutcome::GrantRejected { code, reason }) => grant_rejected(code, &reason),
+            Err(e) => self.cerr(e),
+        }
+    }
+
+    /// `passkey_get`: a WebAuthn assertion, after approval.
+    async fn passkey_get(&self, a: PasskeyGetArgs) -> ToolOut {
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let params = sesa_client::PasskeyGetParams {
+            rp_id: a.rp_id,
+            origin: a.origin,
+            challenge: a.challenge,
+            allow_credentials: a.allow_credentials,
+            item: a.item,
+            reason: a.reason,
+        };
+        match c.passkey_get(params).await {
+            Ok(sesa_client::PasskeyOutcome::Done(r)) => passkey_out(
+                &format!(
+                    "Passkey assertion signed with item \"{}\". Send it to the relying party; it is valid for this challenge and origin only.",
+                    r.item_name
+                ),
+                &r,
+            ),
+            Ok(sesa_client::PasskeyOutcome::Denied { reason }) => denied(&reason),
+            Err(e) => self.cerr(e),
+        }
+    }
+
+    /// `passkey_create`: registers a new passkey, after approval.
+    async fn passkey_create(&self, a: PasskeyCreateArgs) -> ToolOut {
+        let c = match self.client().await {
+            Ok(c) => c,
+            Err(e) => return e,
+        };
+        let params = sesa_client::PasskeyCreateParams {
+            rp_id: a.rp_id,
+            rp_name: a.rp_name,
+            origin: a.origin,
+            challenge: a.challenge,
+            user_id: a.user_id,
+            user_name: a.user_name,
+            user_display_name: a.user_display_name,
+            exclude_credentials: a.exclude_credentials,
+            item: a.item,
+            name: a.name,
+            placement: a.placement,
+            reason: a.reason,
+        };
+        match c.passkey_create(params).await {
+            Ok(sesa_client::PasskeyOutcome::Done(r)) => passkey_out(
+                &format!(
+                    "Passkey created and stored in item \"{}\". Send the attestation to the relying party.",
+                    r.item_name
+                ),
+                &r,
+            ),
+            Ok(sesa_client::PasskeyOutcome::Denied { reason }) => denied(&reason),
             Err(e) => self.cerr(e),
         }
     }
@@ -3054,6 +3223,13 @@ fn denied(reason: &str) -> ToolOut {
         data: json!({"status": "denied", "reason": reason, "hint": DENIED_HINT}),
         is_error: true,
     }
+}
+
+/// A WebAuthn response as tool result: bound to one challenge and origin, not a secret.
+fn passkey_out(text: &str, r: &impl serde::Serialize) -> ToolOut {
+    let mut data = json!(r);
+    data["status"] = json!("ok");
+    ToolOut::ok(format!("{text}\n{data}"), data)
 }
 
 /// Formats a command result as the grant's output mode allows.

@@ -478,6 +478,16 @@ fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
     if command.is_some_and(crate::model::is_discovery_command) {
         return false;
     }
+    // Passkey approval strings (ADR 0046): registration is never covered; an assertion only by a
+    // grant whose pattern is itself a `passkey-get` pattern.
+    if let Some(c) = command
+        && crate::model::is_passkey_command(c)
+    {
+        return crate::model::is_passkey_get_command(c)
+            && g.command_pattern.as_deref().is_some_and(|p| {
+                crate::model::is_passkey_get_command(p) && crate::model::command_pattern_match(p, c)
+            });
+    }
     match &g.command_pattern {
         // A grant without a command pattern never serves an ssh/scp string (ADR 0038): it
         // would arm the vault key or password for any remote command. Nor does it serve a

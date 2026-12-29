@@ -374,6 +374,41 @@ async fn seed_sso(env: &Env) -> Result<()> {
         println!("  Note (test) exists");
     }
 
+    // TOTP e2e test: login of the Keycloak user `otp-user` (testenv/keycloak/realm-sesa.json). The seed
+    // is the base32 form of the realm's OTP secret `sesa-test-only-totp1`.
+    if !have.iter().any(|n| n == "keycloak-otp (test)") {
+        let v = view(
+            "keycloak-otp (test)",
+            1,
+            json!({
+                "login": {"username": "otp-user", "password": "sesa-test-only-otp-user",
+                          "totp": "ONSXGYJNORSXG5BNN5XGY6JNORXXI4BR",
+                          "uris": [{"uri": "http://localhost:18081/realms/sesa"}]},
+            }),
+        );
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  otp login created: {}", r["id"]);
+    } else {
+        println!("  keycloak-otp (test) exists");
+    }
+
+    // Passkey e2e test (ADR 0046): login of the Keycloak user `passkey-user`; the e2e registers
+    // its passkey into this item.
+    if !have.iter().any(|n| n == "keycloak-passkey (test)") {
+        let v = view(
+            "keycloak-passkey (test)",
+            1,
+            json!({
+                "login": {"username": "passkey-user", "password": "sesa-test-only-passkey-user",
+                          "uris": [{"uri": "http://localhost:18081/realms/sesa"}]},
+            }),
+        );
+        let r = create(&sdk, &h, &tok, v, None).await?;
+        println!("  passkey login created: {}", r["id"]);
+    } else {
+        println!("  keycloak-passkey (test) exists");
+    }
+
     // P2.10b: card, identity and URI-match items (dummy data). Each registrable domain is used by one
     // item only (for unknown TLDs like `.test` the public suffix rule `*` makes `<label>.test` the base domain).
     let extra: Vec<(&str, u8, Value)> = vec![

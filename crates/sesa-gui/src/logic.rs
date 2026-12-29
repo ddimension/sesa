@@ -385,7 +385,9 @@ pub fn selectable(item: &ItemSummary) -> Vec<String> {
     item.fields
         .iter()
         .map(|f| &f.selector)
-        .filter(|s| **s != FieldSelector::All && !s.touches_agent_field())
+        .filter(|s| {
+            **s != FieldSelector::All && **s != FieldSelector::Passkey && !s.touches_agent_field()
+        })
         .map(ToString::to_string)
         .collect()
 }
@@ -441,6 +443,10 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 info.host.as_deref().map_or_else(String::new, |h| format!(" for {}", clean(h)))
             ),
         ),
+        PendingKind::Access { passkey: Some(info), .. } => (
+            "sesa approval request".into(),
+            format!("{agent} wants to sign in with a passkey at {}", clean(&info.origin)),
+        ),
         PendingKind::Access { item, item_display, .. } => {
             let name = item_display.clone().unwrap_or_else(|| item.to_string());
             ("sesa approval request".into(), format!("{agent} requests {}", clean(&name)))
@@ -459,6 +465,10 @@ pub fn notification_text(p: &PendingApproval) -> (String, String) {
                 "{agent} requests {} item(s) in one request",
                 parts.len() + usize::from(!pick_targets.is_empty())
             ),
+        ),
+        PendingKind::CaptureCommand { passkey: Some(info), .. } => (
+            "sesa approval request".into(),
+            format!("{agent} wants to register a passkey for {}", clean(&info.origin)),
         ),
         PendingKind::CaptureCommand { command, .. } => (
             "sesa approval request".into(),
@@ -669,6 +679,7 @@ mod tests {
                 outside_scope: false,
                 verify: None,
                 confirm_use: None,
+                passkey: None,
                 context: None,
             },
             findings: Vec::new(),
@@ -967,6 +978,7 @@ mod tests {
             context: None,
             vault_login: None,
             local_agent: false,
+            passkey: None,
         };
         let (_, body) = notification_text(&c);
         assert_eq!(body, "ag?[2Jent wants to run a command outside its sandbox: kube?ctl token");

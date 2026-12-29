@@ -138,6 +138,8 @@ Tools (no reveal tool):
 | `ssh_copy` | `host`, `direction` (`upload`\|`download`), `local_path`, `remote_path`, `reason` (required), `recursive?`, `user?`, `port?`, `key?`, `timeout_secs?` | `status`, `exit_code`, `bytes`, `direction`, `host`, `remote_path`, `local_path` (canonical), masked `stderr`; approved as `scp-up\|scp-down <host>:<remote> <local>`; local paths inside the project, remote paths literal |
 | `list_hosts` | `query?` (substring over name, host, user, key name, fingerprint, facts) | hosts of the inventory: `name`, `hostname`, `port`, `user`, `host_keys` (type + SHA256), `key_item` (name only), `local_agent`, `facts`, `facts_error`; no secrets |
 | `share_via_send` | `item`, `fields: [selector, ..]` or `attachment` (file name; exactly one of them), `recipient_hint`, `reason` (required), `max_access_count?` (default 1), `expires_in?` (default 24h), `password_protect?`, `deliver?` (`agent`\|`approver`), `wait?` | `status` shared / pending / denied; when shared: `send_id`, `expires_at`, `max_access_count`, `password_protected`, `deliver` and the `url` only if the user allowed it (`[send] url_to_agent`). The value never passes the agent; always needs a fresh approval; disabled unless `[send] allowed = true` |
+| `passkey_get` | `rp_id`, `origin`, `challenge` (base64url), `reason` (required), `allow_credentials?`, `item?`, `user_verification?` (accepted; the approval is the verification) | after the approval: `item_name`, `credential_id`, `authenticator_data`, `client_data_json`, `signature`, `user_handle` (base64url) to post to the relying party; `status: denied` otherwise. The private key never reaches the agent ([ADR 0046](../adr/0046-passkeys-for-agents.md), [cli.md](../cli.md#passkeys-sesa-passkey-adr-0046)) |
+| `passkey_create` | `rp_id`, `origin`, `challenge`, `user_id`, `user_name`, `reason` (required), `rp_name?`, `user_display_name?`, `exclude_credentials?`, `item?` or `name?`+`placement?` | after a fresh approval: `item_name`, `credential_id`, `attestation_object`, `client_data_json`, `public_key`, `authenticator_data` |
 
 Examples (MCP):
 
@@ -179,6 +181,10 @@ The waiting time for an approval is bounded by the daemon (`policy.approval_time
 MCP tool `verify_secret { item | secret_id | grant, field, candidate: { file: {path, extract?} | command: {command|argv, extract?} | literal }, reason }` and `sesa verify` ([cli.md](../cli.md#compare-without-reveal-sesa-verify-a1-adr-0019)) answer only `match` or `no_match`, for example to check whether a deployed `.env` still has the vault password. A live grant covering the field covers the compare; otherwise the user approves a "compare only" request. Prefer `candidate.file` (read by sesa inside the project) or `candidate.command` (the user approves the command) over `literal`. Rate limited (`[policy] verify_max_per_hour`, default 10).
 
 Every result about an item includes `secret_id` (and `grant_id`) plus a "remember" hint: keep both with their purpose in your own notes and pass the `secret_id` as `item` next time. An unknown or stale `item` makes the user pick the item; the result then carries the new `secret_id`.
+
+## Passkey logins (`passkey_get`, `passkey_create`)
+
+A login script (curl, Python, Playwright request API) takes `rpId`, `challenge` and `allowCredentials` from the options of the relying party, calls `passkey_get` with the origin of the login page and posts the returned values in the form the relying party expects (`id` and `rawId` = `credential_id`, `response.authenticatorData`, `response.clientDataJSON`, `response.signature`, `response.userHandle`). No browser extension and no virtual authenticator is involved; a login that runs inside a real browser dialog cannot be answered this way.
 
 ## Sharing with a third party (`share_via_send`, `sesa share`, P2.12)
 

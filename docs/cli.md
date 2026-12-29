@@ -587,6 +587,24 @@ sesa verify --item REF|--grant ID --field SELECTOR \
 
 Prints `match` (exit 0) or `no_match` (exit 7); the stored value is never shown, nor its length. `--item` accepts every item reference including a remembered `secret_id`; a live grant covering the field needs no approval, otherwise the approver sees a "compare only - the value is not revealed" request. `--extract`: `whole` (default; one trailing newline trimmed), `env:KEY`, `json:/pointer`, `yaml:a.b.c`, `regex:PATTERN` (exactly one capture group). `--candidate-file` is confined to the agent's project root exactly like the MCP file candidate (`SESA_PROJECT`, else the git root of the working directory; `..`, symlinks out of the project and non-regular files are refused; a path outside gives a clear error). Files up to 16 KiB (256 KiB with an extract mode); for `attachment:<name>` fields the bytes of the file are compared. `--candidate-command` runs the command like a capture-only run (the approver approves the command; stdout is the candidate). More than `[policy] verify_max_per_hour` compares of the same field within an hour need a fresh approval. Every successful `sesa run`/`verify` prints `sesa: remember secret_id ...` on stderr.
 
+### Passkeys (`sesa passkey`, [ADR 0046](adr/0046-passkeys-for-agents.md))
+
+```bash
+sesa passkey get --rp-id example.org --origin https://sso.example.org --challenge B64URL \
+  [--allow CREDENTIAL_ID]... [--item REF] --reason TEXT
+sesa passkey create --rp-id example.org [--rp-name NAME] --origin URL --challenge B64URL \
+  --user-id B64URL --user-name NAME [--user-display-name NAME] [--exclude CREDENTIAL_ID]... \
+  [--item REF | --name NAME [--org ORG] [--collection C]... [--folder F]] --reason TEXT
+```
+
+`sesad` is the WebAuthn authenticator for the passkeys of Bitwarden login items. Both commands print the response as JSON (all binary values base64url) for the script to send to the relying party; the private key never leaves the daemon. `get` prints `item_name`, `credential_id`, `authenticator_data`, `client_data_json`, `signature`, `user_handle`; `create` prints `item_name`, `credential_id`, `attestation_object` (format `none`), `client_data_json`, `public_key` (SPKI DER), `authenticator_data`. Exit 3 if denied.
+
+- **Origin.** `https://host[:port]` without a path; the host equals `--rp-id` or is a subdomain of it (`http` only for `localhost` and `127.0.0.1`). `sesad` builds `clientDataJSON` itself, so post exactly the returned value.
+- **Approval.** A sign-in is approved as `passkey-get <rp_id> <origin>` for the item. A grant may remember this command or `passkey-get <rp_id> *` (the two suggestions); only a grant whose pattern is a `passkey-get` pattern covers a passkey, never one without a pattern. A passkey grant serves no field values. A registration is approved every time.
+- **Which item.** `--item`, else the one item with a passkey for the relying party in the agent's search scope (or covered by a passkey grant); otherwise the approver picks. Without exactly one such item the picker opens, also when nothing matches, so the agent cannot tell whether a passkey exists outside its scope.
+- **Registration.** Without `--item` a new login item (URI = origin, user name, passkey) is created in the sesa inbox like any agent-created secret. An item holds one passkey; only the same user of the same relying party replaces it.
+- **Verification.** The approval (or the grant) counts as user verification: the UV flag is always set. Use *confirm every use* for items where each sign-in needs a person.
+
 ### Creating secrets (`sesa secret`)
 
 `sesa secret new` asks sesa to generate a value and store it; the value is never printed and never reaches the agent. No approval is needed: the entry lands in the **inbox** (folder "sesa inbox" in the personal vault of the `[inbox] account`) and an approver places it later (`sesa inbox place`, GUI). It can be used at once through an automatic grant bound to the caller (project, relay host, container); `[inbox] auto_grant` decides whether it stays (`unlimited`, default), ends at placement (`until_placed`) or is not created (`off`: the output has no `grant_id` and says to request access with the secret id) ([ADR 0032](adr/0032-adjustable-inbox-auto-grant.md)).
