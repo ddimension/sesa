@@ -4,6 +4,14 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- Approving an `ssh` / `scp` command **Once** no longer needs a host or command pattern: the approval
+  is bound to exactly that command line, compared literally (any length, several lines, `*` and `?`
+  included). The new grant field `command_exact` holds it; it is part of the signed grant row and
+  shown as "exactly this command (once)". Remembered approvals and extensions keep the pattern
+  rules. The GUI and `sesa approve` no longer demand a pattern for Once.
+
 ## [0.4.6] - 2026-12-29
 
 ### Added

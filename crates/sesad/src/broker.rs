@@ -1876,6 +1876,7 @@ impl Inner {
                 status: GrantStatus::Active,
                 output_mode: sesa_core::model::OutputMode::Masked,
                 command_pattern: Some(pattern.clone()),
+                command_exact: None,
                 secret_id: None,
                 kind: sesa_core::model::GrantKind::Exec,
                 confirm_each_use: false,
@@ -2001,25 +2002,8 @@ impl Inner {
                 "the command contains wildcard characters; give an explicit command pattern",
             ));
         }
-        // A grant-making approval of a command: the pattern must cover the command itself (else the
-        // approved request would not be served), and an ssh/scp string needs a host or command
-        // pattern, because an unbound grant never serves such a string (ADR 0038), not even once.
-        if ctx.ssh.is_none()
-            && ctx.verify.is_none()
-            && !matches!(why, ApprovalReason::ConfirmUse | ApprovalReason::LeaseExpired)
-            && let Some(cmd) = ctx.req.command.as_deref().map(str::trim)
-            && !cmd.is_empty()
-        {
-            match &command_pattern {
-                Some(p) if !sesa_core::model::command_pattern_match(p, cmd) => {
-                    return Err(bad("the command pattern does not cover the requested command"));
-                }
-                None if sesa_core::model::is_ssh_command_string(cmd) => {
-                    return Err(bad("an ssh approval needs a host or command pattern"));
-                }
-                _ => {}
-            }
-        }
+        let once = matches!(duration, GrantDuration::Once) && opts.extend_grant.is_none();
+        let command_exact = command_binding(ctx, why, command_pattern.as_deref(), once)?;
         if why == ApprovalReason::ConfirmUse {
             // A light confirmation of one use (I1): no grant is created or changed, no lease
             // is renewed, no duration applies. The request is re-evaluated when it is served.
@@ -2156,6 +2140,8 @@ impl Inner {
                     // The approver's explicit choice replaces the previous one.
                     g.output_mode = opts.output_mode;
                     g.command_pattern.clone_from(&command_pattern);
+                    // an extension follows the pattern rules: no exact binding
+                    g.command_exact = None;
                     // An extension never clears the flag; it can only be set here.
                     g.confirm_each_use = g.confirm_each_use || opts.confirm_each_use;
                     g.status = GrantStatus::Active;
@@ -2195,6 +2181,7 @@ impl Inner {
                             opts.output_mode
                         },
                         command_pattern: if verify { None } else { command_pattern.clone() },
+                        command_exact,
                         secret_id: None,
                         // Approved as "compare only": never usable for reads (ADR 0019).
                         kind: if verify {
@@ -2236,6 +2223,41 @@ impl Inner {
             grant_id = Some(grant.id);
         }
         Ok(Outcome::Approved { grant_id, agent_id: None })
+    }
+}
+
+/// Command binding of a grant-making approval of a command: a pattern must cover the command
+/// itself (else the approved request would not be served). An ssh/scp string needs a binding,
+/// because an unbound grant never serves it (ADR 0038), not even once: a `once` approval without
+/// a pattern is bound to exactly that command line (returned, compared literally); anything else
+/// needs a pattern.
+fn command_binding(
+    ctx: &AccessCtx,
+    why: ApprovalReason,
+    pattern: Option<&str>,
+    once: bool,
+) -> Result<Option<String>, Response> {
+    if ctx.ssh.is_some()
+        || ctx.verify.is_some()
+        || matches!(why, ApprovalReason::ConfirmUse | ApprovalReason::LeaseExpired)
+    {
+        return Ok(None);
+    }
+    let Some(cmd) = ctx.req.command.as_deref().map(str::trim).filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    match pattern {
+        Some(p) if !sesa_core::model::command_pattern_match(p, cmd) => {
+            Err(bad("the command pattern does not cover the requested command"))
+        }
+        None if sesa_core::model::is_ssh_command_string(cmd) => {
+            if once {
+                Ok(Some(cmd.to_owned()))
+            } else {
+                Err(bad("an ssh approval needs a host or command pattern"))
+            }
+        }
+        _ => Ok(None),
     }
 }
 

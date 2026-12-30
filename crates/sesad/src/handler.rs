@@ -33,6 +33,7 @@ pub(crate) fn handle_of(g: &Grant) -> GrantHandle {
         mapping: g.mapping.to_string(),
         output_mode: g.output_mode,
         command_pattern: g.command_pattern.clone(),
+        command_exact: g.command_exact.clone(),
         lease_expires_at: None,
         kind: g.kind,
         secret_id: Some(crate::access::secret_id_of(g)).filter(|s| !s.is_empty()),

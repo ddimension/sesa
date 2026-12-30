@@ -748,6 +748,7 @@ impl Inner {
                 status: GrantStatus::Active,
                 output_mode: OutputMode::Masked,
                 command_pattern: None,
+                command_exact: None,
                 secret_id: Some(id),
                 kind: sesa_core::model::GrantKind::Secret,
                 confirm_each_use: false,

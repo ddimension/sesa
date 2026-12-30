@@ -326,8 +326,9 @@ impl GrantFieldValue {
         self.set("renew", &format_secs(a.renew_interval_secs));
         self.set("auth", a.auth.label());
         self.set("output", g.output_mode.as_str());
-        match &g.command_pattern {
-            Some(c) => self.set("command", c),
+        // one line: the mirror is line based, so an exact command is shown shortened
+        match g.command_scope() {
+            Some(c) => self.set("command", &c),
             None => self.remove("command"),
         }
         if g.confirm_each_use {

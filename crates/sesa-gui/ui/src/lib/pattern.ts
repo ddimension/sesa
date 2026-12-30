@@ -121,6 +121,22 @@ export function exactNote(command: string | null | undefined): string | null {
   return why ? `This command ${why}: approve once or give a pattern.` : null;
 }
 
+/**
+ * True when a command approval is sent without a pattern because the daemon binds it to exactly
+ * that request: a new `once` grant for an ssh/scp string (any length, several lines, `*`/`?`).
+ */
+export function onceBindsExactly(command: string | null | undefined, duration: string, extending: boolean): boolean {
+  return duration === 'once' && !extending && isSshCommandString((command ?? '').trim());
+}
+
+/**
+ * A pattern must be chosen deliberately: "exactly" is unsafe for this command and the approval is
+ * remembered or extends a grant whose pattern cannot be kept. A new `once` approval never needs one.
+ */
+export function needsCommandPattern(command: string, duration: string, extending: boolean, keepAvailable: boolean): boolean {
+  return command !== '' && exactIssue(command) !== null && !keepAvailable && (duration !== 'once' || extending);
+}
+
 /** A `passkey-get` / `passkey-create` approval string (ADR 0046): "any command" never covers it. */
 export function isPasskeyCommand(command: string | null | undefined): boolean {
   return /^passkey-(get|create) /.test((command ?? '').trim());

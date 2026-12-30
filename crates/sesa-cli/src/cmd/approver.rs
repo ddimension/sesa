@@ -938,7 +938,7 @@ pub async fn grants(ctx: &Ctx, agent: Option<String>) -> Res<u8> {
             if g.once { "once".into() } else { ts_opt(g.expires_at) },
             g.uses.to_string(),
             g.output_mode.to_string(),
-            g.command_pattern.clone().unwrap_or_else(|| "-".into()),
+            g.command_scope().map_or_else(|| "-".into(), |c| clean(&c)),
             if g.bindings.claims.is_empty() {
                 "-".into()
             } else {
@@ -1086,7 +1086,7 @@ pub async fn grant_edit(ctx: &Ctx, a: GrantEditArgs) -> Res<u8> {
     println!("  expires:  {}", if g.once { "once".into() } else { ts_opt(g.expires_at) });
     println!("  reason:   {}", clean(&g.reason));
     println!("  output:   {}", g.output_mode);
-    println!("  command:  {}", g.command_pattern.as_deref().map_or_else(|| "-".to_owned(), clean));
+    println!("  command:  {}", g.command_scope().map_or_else(|| "-".to_owned(), |c| clean(&c)));
     println!(
         "  cwd:      {}",
         g.bindings.cwd_prefix.as_ref().map_or_else(|| "-".to_owned(), |p| p.display().to_string())
@@ -1112,7 +1112,7 @@ fn print_grant(g: &Grant) {
     println!("  mapping:  {}", mapping_names(&g.mapping));
     println!("  expires:  {}", if g.once { "once".into() } else { ts_opt(g.expires_at) });
     println!("  output:   {}", g.output_mode);
-    println!("  command:  {}", g.command_pattern.as_deref().map_or_else(|| "-".to_owned(), clean));
+    println!("  command:  {}", g.command_scope().map_or_else(|| "-".to_owned(), |c| clean(&c)));
     if g.confirm_each_use {
         println!("  confirm:  every use");
     }
@@ -1179,6 +1179,13 @@ pub async fn grant_duplicate(ctx: &Ctx, a: GrantDuplicateArgs) -> Res<u8> {
             }
         },
     };
+    // a copy without a pattern would be "any command": say so explicitly
+    if g.command_exact.is_some() && a.command_pattern.is_none() && !a.clear_command_pattern {
+        return Err(CliError::err(
+            "this grant is bound to one exact command, which cannot be copied",
+        )
+        .hint("give --command-pattern, or --clear-command-pattern for any command"));
+    }
     let command_pattern = if a.clear_command_pattern {
         None
     } else {

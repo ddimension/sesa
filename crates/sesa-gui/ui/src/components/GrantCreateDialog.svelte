@@ -168,6 +168,9 @@
       <div class="field">
         <label for="gc-pat">Allowed commands <span class="muted">(empty = any command)</span></label>
         <input id="gc-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
+        {#if orig?.command_exact != null && form.commandPattern.trim() === ''}
+          <p class="notice" role="note">The original was bound to one exact command, which is not copied: an empty pattern allows any command (never ssh or scp).</p>
+        {/if}
       </div>
       <div class="field">
         <label for="gc-cwd">Working directory prefix <span class="muted">(empty = any)</span></label>

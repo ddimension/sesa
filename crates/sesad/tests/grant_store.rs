@@ -141,6 +141,89 @@ async fn tampered_rows_are_not_served_and_audited_once() {
     }
 }
 
+/// An ssh command that no glob can express: several lines, `*`, longer than a pattern may be.
+fn long_ssh_command() -> String {
+    format!(
+        "ssh root@192.0.2.1 set -e\ncp *.tmpl /etc/x/env\necho \"* * * * * /etc/x/update.sh\" >> \
+         /etc/crontabs/root\n# {}",
+        "x".repeat(600)
+    )
+}
+
+/// Requests `cmd`, approves it once without a pattern and returns the request and grant id.
+async fn approve_once_exact(
+    ap: &mut Client,
+    agent: &mut Client,
+    cmd: &str,
+) -> (sesa_core::ids::RequestId, sesa_core::ids::GrantId) {
+    let r = agent.access_cmd(LOGIN, MAP, cmd).await;
+    let Response::AccessPending { request_id } = r else { panic!("{r:?}") };
+    let r = ap.decide_raw(request_id, true, GrantDuration::For(3600), Some(3600), None, None).await;
+    assert!(
+        matches!(&r, Response::Error { code: ErrorCode::BadRequest, .. }),
+        "remembered without a pattern: {r:?}"
+    );
+    ap.decide(request_id, true, GrantDuration::Once, Some(3600)).await;
+    let Response::AllGrants { grants } = ap.call(Request::ListAllGrants).await else { panic!() };
+    let g = grants
+        .iter()
+        .find(|g| g.status == GrantStatus::Active && g.command_exact.as_deref() == Some(cmd))
+        .expect("grant bound to the exact command");
+    assert_eq!(g.command_pattern, None);
+    assert!(g.once);
+    (request_id, g.id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_once_ssh_approval_without_pattern_serves_exactly_that_command_once() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let cmd = long_ssh_command();
+    let (_, id) = approve_once_exact(&mut ap, &mut agent, &cmd).await;
+    for other in [cmd.replace("*.tmpl", "a.tmpl"), "ssh root@192.0.2.1 id".to_owned()] {
+        let r = agent.access_grant(id, Some(&other), false).await;
+        assert!(!served(&r), "{r:?}");
+    }
+    let r = agent.access_grant(id, Some(&cmd), false).await;
+    assert!(served(&r), "{r:?}");
+    let r = agent.access_grant(id, Some(&cmd), false).await;
+    assert!(!served(&r), "consumed: {r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_exact_command_grant_is_signed_and_cannot_be_remembered_by_an_edit() {
+    let h = H::unlocked().await;
+    let mut ap = h.approver().await;
+    let (mut agent, _) = h.pair(&mut ap, "Claude").await;
+    let cmd = long_ssh_command();
+    let (_, id) = approve_once_exact(&mut ap, &mut agent, &cmd).await;
+    let edit = |expires, command_pattern| Request::UpdateGrant {
+        grant_id: id,
+        changes: GrantChanges { expires, command_pattern, ..Default::default() },
+    };
+    let r = ap.call(edit(Some(GrantDuration::For(3600)), None)).await;
+    assert!(matches!(&r, Response::Error { code: ErrorCode::BadRequest, .. }), "{r:?}");
+    let r = ap
+        .call(edit(Some(GrantDuration::For(3600)), Some(Some("ssh root@192.0.2.1 *".into()))))
+        .await;
+    let Response::GrantUpdated { grant } = r else { panic!("{r:?}") };
+    assert_eq!(grant.command_exact, None);
+    assert!(!grant.once);
+    // the field is covered by the row's MAC
+    let (_, _) = approve_once_exact(&mut ap, &mut agent, "ssh root@192.0.2.2 uptime").await;
+    let n = db(&h)
+        .execute(
+            "UPDATE grants SET data = replace(data, '192.0.2.2 uptime', '192.0.2.2 reboot')",
+            [],
+        )
+        .unwrap();
+    assert!(n >= 1);
+    let r = agent.access_cmd(LOGIN, MAP, "ssh root@192.0.2.2 reboot").await;
+    assert!(matches!(r, Response::AccessPending { .. }), "{r:?}");
+    assert_eq!(h.daemon.store().invalid_grants().unwrap().len(), 1);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn grants_of_one_account_do_not_verify_with_the_key_of_another() {
     let cfg = format!(

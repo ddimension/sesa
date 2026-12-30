@@ -577,6 +577,9 @@ pub struct GrantHandle {
     /// Glob a command line must match.
     #[serde(default)]
     pub command_pattern: Option<String>,
+    /// Exact command line (compared literally) of a Once approval without a pattern.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_exact: Option<String>,
     /// Lease expiry of the owning agent.
     #[serde(default)]
     pub lease_expires_at: Option<DateTime<Utc>>,
@@ -587,6 +590,17 @@ pub struct GrantHandle {
     /// Stable reference of the item to remember and pass back as `item` (ADR 0019).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_id: Option<String>,
+}
+
+impl GrantHandle {
+    /// The command scope as shown to a person (see [`sesa_core::model::command_scope`]).
+    #[must_use]
+    pub fn command_scope(&self) -> Option<String> {
+        sesa_core::model::command_scope(
+            self.command_pattern.as_deref(),
+            self.command_exact.as_deref(),
+        )
+    }
 }
 
 /// Result of a compare (`verify_secret`). Nothing else about the value is ever returned.

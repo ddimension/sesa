@@ -908,7 +908,7 @@ pub async fn my_grants(ctx: &Ctx, t: TokenArg) -> Res<u8> {
             h.status.to_string(),
             if h.once { "once".into() } else { ts_opt(h.expires_at) },
             h.output_mode.to_string(),
-            h.command_pattern.clone().unwrap_or_else(|| "-".into()),
+            h.command_scope().unwrap_or_else(|| "-".into()),
         ]);
     }
     print!("{}", table(&rows));

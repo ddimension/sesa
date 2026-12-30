@@ -428,8 +428,8 @@ fn literal_chars(p: &str) -> usize {
     p.chars().filter(|c| !matches!(c, '*' | '?')).count()
 }
 
-/// Sort key of a grant: the greater, the more specific. Order of the criteria: (a) a command
-/// pattern beats none, (b) more literal pattern characters, (c) fewer mapped fields (`*`
+/// Sort key of a grant: the greater, the more specific. Order of the criteria: (a) an exact
+/// command, then a command pattern beats none, (b) more literal pattern characters, (c) fewer mapped fields (`*`
 /// counts as many), (d) more restrictive output mode (none, exit-code-only, masked), (e) newer.
 fn specificity(g: &Grant) -> impl Ord + use<> {
     use crate::model::OutputMode;
@@ -446,6 +446,7 @@ fn specificity(g: &Grant) -> impl Ord + use<> {
         OutputMode::Masked => 0,
     };
     (
+        g.command_exact.is_some(),
         g.command_pattern.is_some(),
         g.command_pattern.as_deref().map_or(0, literal_chars),
         std::cmp::Reverse(fields),
@@ -466,12 +467,12 @@ pub fn most_specific(grants: Vec<&Grant>) -> Option<&Grant> {
 /// grant needs a request command that matches the pattern.
 fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
     if mode == AccessMode::Reveal
-        && (g.command_pattern.is_some() || g.output_mode != crate::model::OutputMode::Masked)
+        && (g.is_command_bound() || g.output_mode != crate::model::OutputMode::Masked)
     {
         return false;
     }
     // A compare runs no command: command-bound grants do not serve it.
-    if mode == AccessMode::Verify && g.command_pattern.is_some() {
+    if mode == AccessMode::Verify && g.is_command_bound() {
         return false;
     }
     // A host key discovery (J1) is always an explicit prompt: no grant covers it.
@@ -488,13 +489,23 @@ fn command_ok(g: &Grant, mode: AccessMode, command: Option<&str>) -> bool {
                 crate::model::is_passkey_get_command(p) && crate::model::command_pattern_match(p, c)
             });
     }
+    // A Once approval without a pattern: exactly that command line, compared literally.
+    if let Some(exact) = &g.command_exact
+        && command.map(str::trim) != Some(exact.as_str())
+    {
+        return false;
+    }
     match &g.command_pattern {
         // A grant without a command pattern never serves an ssh/scp string (ADR 0038): it
         // would arm the vault key or password for any remote command. Nor does it serve a
         // signature on a forwarded agent (F1): that always needs a grant bound to it.
-        None => !command.is_some_and(|c| {
-            crate::model::is_ssh_command_string(c) || crate::model::is_forwarded_sign_command(c)
-        }),
+        None => {
+            g.command_exact.is_some()
+                || !command.is_some_and(|c| {
+                    crate::model::is_ssh_command_string(c)
+                        || crate::model::is_forwarded_sign_command(c)
+                })
+        }
         Some(p) => command.is_some_and(|c| crate::model::command_pattern_match(p, c)),
     }
 }
@@ -972,6 +983,53 @@ mod tests {
         // (e) newest
         assert_eq!(pick(&[&psql_c, &newer]), newer.id);
         assert_eq!(pick(&[&newer, &psql_c]), newer.id);
+    }
+
+    #[test]
+    fn an_exact_command_grant_serves_only_that_command_line() {
+        let a = agent(5);
+        let cmd = "ssh root@web1 set -e\ncp *.tmpl /etc/x\necho \"* * ? *\" >> /etc/crontab";
+        let mut g = grant(&a, "A=password");
+        g.command_exact = Some(cmd.to_owned());
+        let ev = |g: &Grant, c: Option<&str>, mode: AccessMode| {
+            let mut req = request(&a, "A=password");
+            req.command = c.map(str::to_owned);
+            req.mode = mode;
+            eval_with(std::slice::from_ref(g), &a, &req)
+        };
+        let allow = Decision::Allow { grant_id: g.id };
+        assert_eq!(ev(&g, Some(cmd), AccessMode::Exec), allow);
+        assert_eq!(ev(&g, Some(&format!(" {cmd}\n")), AccessMode::Exec), allow);
+        // literal: `*` and `?` are no wildcards, other commands and no command are not served
+        for other in [
+            Some("ssh root@web1 set -e"),
+            Some("ssh root@web1 set -e\ncp a.tmpl /etc/x\necho \"* * ? *\" >> /etc/crontab"),
+            Some("psql x"),
+            None,
+        ] {
+            assert_ne!(ev(&g, other, AccessMode::Exec), allow, "{other:?}");
+        }
+        assert_ne!(ev(&g, Some(cmd), AccessMode::Reveal), allow);
+        assert_ne!(ev(&g, Some(cmd), AccessMode::Verify), allow);
+        // a pattern does not widen an exact binding
+        g.command_pattern = Some("ssh root@web1 *".into());
+        assert_ne!(ev(&g, Some("ssh root@web1 id"), AccessMode::Exec), allow);
+    }
+
+    #[test]
+    fn an_exact_command_is_optional_in_the_stored_grant() {
+        let a = agent(5);
+        let mut g = grant(&a, "A=password");
+        // absent: the serialized row (and with it its signature) is unchanged
+        let old = serde_json::to_value(&g).unwrap();
+        assert!(old.get("command_exact").is_none());
+        assert_eq!(serde_json::from_value::<Grant>(old).unwrap(), g);
+        g.command_exact = Some("ssh web1 ".repeat(40));
+        let v = serde_json::to_value(&g).unwrap();
+        assert_eq!(serde_json::from_value::<Grant>(v).unwrap(), g);
+        let shown = g.command_scope().unwrap();
+        assert!(shown.starts_with("exactly this command (once): ssh web1"), "{shown}");
+        assert!(shown.ends_with('\u{2026}') && shown.chars().count() < 160, "{shown}");
     }
 
     #[test]

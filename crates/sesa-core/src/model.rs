@@ -509,6 +509,11 @@ pub struct Grant {
     /// Glob (`*`, `?`) over the whole command line; `None` = any command.
     #[serde(default)]
     pub command_pattern: Option<String>,
+    /// Exact command line, compared literally (no glob: `*` and `?` are ordinary characters).
+    /// Set for a Once approval of an ssh/scp command without a pattern. A grant that has it
+    /// serves only that exact command, whatever `command_pattern` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_exact: Option<String>,
     /// Set for the automatic grant of an agent-created secret: the grant follows the secret
     /// (resolved through the daemon's secret index), not the item it currently lives in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,6 +548,18 @@ impl Grant {
             || self.expires_at.is_some_and(|e| {
                 u64::try_from((e - self.granted_at).num_seconds()).is_ok_and(|d| d <= max_secs)
             })
+    }
+
+    /// The command scope as shown to a person (see [`command_scope`]).
+    #[must_use]
+    pub fn command_scope(&self) -> Option<String> {
+        command_scope(self.command_pattern.as_deref(), self.command_exact.as_deref())
+    }
+
+    /// True if the grant is bound to a command line (pattern or exact command).
+    #[must_use]
+    pub const fn is_command_bound(&self) -> bool {
+        self.command_pattern.is_some() || self.command_exact.is_some()
     }
 
     /// True if the caller may use this grant: the bindings match and, for a caller that comes
@@ -758,6 +775,24 @@ pub fn ssh_command_forwards_agent(command: &str) -> bool {
 /// or alias never needs them, and a shell, ssh (`%` tokens) or a reader of the approval text
 /// could give them a meaning.
 pub const SSH_TARGET_REFUSED: [char; 10] = ['$', '`', ';', '%', '\'', '"', '|', '&', '<', '>'];
+
+/// Longest part of an exact command shown by [`command_scope`].
+const SCOPE_SHOWN_CHARS: usize = 120;
+
+/// The command scope of a grant as shown to a person: the exact command of a Once approval (one
+/// line, shortened) or the pattern; `None` = any command.
+#[must_use]
+pub fn command_scope(pattern: Option<&str>, exact: Option<&str>) -> Option<String> {
+    let Some(cmd) = exact else {
+        return pattern.map(str::to_owned);
+    };
+    let mut chars = cmd.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let mut shown: String = chars.by_ref().take(SCOPE_SHOWN_CHARS).collect();
+    if chars.next().is_some() {
+        shown.push('\u{2026}');
+    }
+    Some(format!("exactly this command (once): {shown}"))
+}
 
 /// True when `command` is an ssh/scp approval string (`ssh `, `ssh-su `, `ssh-session `,
 /// `scp-up `, `scp-down `).
@@ -1595,6 +1630,7 @@ pub(crate) mod testutil {
             status: GrantStatus::Active,
             output_mode: OutputMode::Masked,
             command_pattern: None,
+            command_exact: None,
             secret_id: None,
             kind: GrantKind::Secret,
             confirm_each_use: false,

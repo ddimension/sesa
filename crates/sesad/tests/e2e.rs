@@ -672,6 +672,10 @@ async fn t16b_approval_pattern_must_cover_the_command_and_bind_ssh_strings() {
             remote_trust: None,
         };
         for d in [GrantDuration::For(3600), GrantDuration::Once] {
+            // `once` without a pattern binds the exact command (covered below)
+            if bad.is_none() && d == GrantDuration::Once {
+                continue;
+            }
             let r = ap.call(decide(bad, d)).await;
             assert!(
                 matches!(&r, Response::Error { code: ErrorCode::BadRequest, .. }),

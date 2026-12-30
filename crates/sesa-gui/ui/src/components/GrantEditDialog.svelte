@@ -3,7 +3,7 @@
   import type { Api } from '../lib/api';
   import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
   import { KEEP, buildChanges, claimsValid, editable, formFromGrant, hasChanges, parseMapping } from '../lib/grantEdit';
-  import { expiryText, hostLabel, hostOptions, isSshGrant, type GrantRow } from '../lib/grants';
+  import { expiryText, hostLabel, hostOptions, isSshGrant, type GrantRow, commandScope } from '../lib/grants';
   import { OUTPUT_MODES, clean, ts } from '../lib/format';
   import { bindingText } from '../lib/container';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
@@ -161,6 +161,10 @@
           <input id="ge-pat" type="text" class="mono" bind:value={form.commandPattern} placeholder="psql *  (* any text, ? one character)" />
           <button type="button" class="small" onclick={() => (form.commandPattern = '')} disabled={form.commandPattern === ''}>Clear</button>
         </div>
+        {#if row.grant.command_exact != null}
+          <p class="muted mono">{clean(commandScope(row.grant))}</p>
+          <p class="muted">A pattern replaces this binding; remembering the grant needs one.</p>
+        {/if}
       </div>
       <div class="field">
         <label for="ge-cwd">Working directory prefix <span class="muted">(empty = any)</span></label>

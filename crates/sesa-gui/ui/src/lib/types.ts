@@ -396,6 +396,8 @@ export interface GrantHandle {
   status: GrantStatus;
   output_mode: OutputMode;
   command_pattern: string | null;
+  /** Exact command line of a Once approval without a pattern (absent = none). */
+  command_exact?: string | null;
   lease_expires_at?: string | null;
 }
 
@@ -844,6 +846,8 @@ export interface Grant {
   status: GrantStatus;
   output_mode: OutputMode;
   command_pattern: string | null;
+  /** Exact command line, compared literally (a Once approval without a pattern; absent = none). */
+  command_exact?: string | null;
   /** `exec`: remembered approval of capture-only commands (no item, no secret access). Absent = `secret`. */
   kind?: 'secret' | 'exec';
   /** Every use needs a fresh confirmation (absent = false). */

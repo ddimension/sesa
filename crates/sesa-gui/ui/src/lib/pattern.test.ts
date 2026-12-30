@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isDiscoveryCommand, isPasskeyCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText, SU_CHAIN_MAX } from './pattern';
+import { isDiscoveryCommand, isPasskeyCommand, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, globMatch, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshHostPattern, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText, SU_CHAIN_MAX, needsCommandPattern, onceBindsExactly } from './pattern';
 import { mockPending } from './mockApi';
 
 describe('command patterns', () => {
@@ -146,6 +146,21 @@ describe('commandPatternMatch (mirror of command_pattern_match in sesa-core)', (
   it('other commands use plain glob', () => {
     expect(m('psql *', 'psql -c x')).toBe(true);
     expect(m('psql *', 'mysql -c x')).toBe(false);
+  });
+});
+
+describe('once binds exactly the request (ssh strings)', () => {
+  const cmd = 'ssh root@192.0.2.1 set -e\ncp *.tmpl /etc/x\necho "* * * * *" >> /etc/crontabs/root';
+  it('needs no pattern for a new once approval, but one to remember or extend', () => {
+    expect(onceBindsExactly(cmd, 'once', false)).toBe(true);
+    expect(onceBindsExactly(cmd, '1h', false)).toBe(false);
+    expect(onceBindsExactly(cmd, 'once', true)).toBe(false);
+    expect(onceBindsExactly('psql -c "select *"', 'once', false)).toBe(false);
+    expect(needsCommandPattern(cmd, 'once', false, false)).toBe(false);
+    expect(needsCommandPattern(cmd, '1h', false, false)).toBe(true);
+    expect(needsCommandPattern(cmd, 'once', true, false)).toBe(true);
+    expect(needsCommandPattern(cmd, '1h', true, true)).toBe(false);
+    expect(needsCommandPattern('ls', '1h', false, false)).toBe(false);
   });
 });
 

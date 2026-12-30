@@ -71,7 +71,7 @@ export function filterGrants(rows: GrantRow[], query: string, onlyActive: boolea
   return rows.filter((r) => {
     if (onlyActive && r.grant.status !== 'active') return false;
     if (!q) return true;
-    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.source, r.grant.command_pattern ?? '', bindingText(r.grant.bindings.container)]
+    return [r.agent, r.item, r.account, r.instance, r.targets, r.grant.reason, r.grant.status, r.source, commandScope(r.grant) ?? '', bindingText(r.grant.bindings.container)]
       .some((s) => s.toLowerCase().includes(q));
   });
 }
@@ -113,10 +113,21 @@ export function groupRows(rows: GrantRow[]): GrantGroup[] {
   return [...groups.values()];
 }
 
+/** Longest part of an exact command shown (mirror of `command_scope` in sesa-core). */
+const SCOPE_SHOWN_CHARS = 120;
+
+/** The command scope of a grant as shown to a person; `null` = any command. */
+export function commandScope(g: { command_pattern: string | null; command_exact?: string | null }): string | null {
+  if (g.command_exact == null) return g.command_pattern;
+  const chars = [...g.command_exact.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')];
+  const shown = chars.length > SCOPE_SHOWN_CHARS ? `${chars.slice(0, SCOPE_SHOWN_CHARS).join('')}\u2026` : chars.join('');
+  return `exactly this command (once): ${shown}`;
+}
+
 /** One-line description of a grant handle (existing grant offered for "extend"). */
 export function handleText(h: GrantHandle): string {
   const exp = h.once ? 'once' : h.expires_at === null ? 'unlimited' : `until ${new Date(h.expires_at).toLocaleString()}`;
-  return `${h.targets.join(', ')} · ${h.command_pattern ?? 'any command'} · ${outputLabel(h.output_mode)} · ${exp}`;
+  return `${h.targets.join(', ')} · ${commandScope(h) ?? 'any command'} · ${outputLabel(h.output_mode)} · ${exp}`;
 }
 
 /** Host binding as text: `local only`, `any host` or `remote: <host>`. */

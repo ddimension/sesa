@@ -2,8 +2,9 @@
 
 Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
 
-## Resume here (state 2026-12-28)
+## Resume here (state 2026-12-30)
 
+- **Once approvals of ssh commands without a pattern (2026-12-30, working tree):** a new `once` approval of an ssh/scp command string is bound to exactly that command line (`Grant.command_exact`, ADR 0038); GUI, CLI approver and daemon no longer demand a pattern for Once. Unreleased.
 - **PX1 proxies for the ssh tools ([ADR 0047](adr/0047-proxies-for-ssh-tools.md), 2026-12-29, working tree, not committed):** `proxy` / `--proxy`, `sesa proxy-connect`, host key scan through `ssh` when `ssh-keyscan` fails. Open: check on the Windows test VM with the built binaries (first contact and proxy); `sesa hosts probe`/`rekey` ignore proxies.
 - **PK1 passkeys for agents ([ADR 0046](adr/0046-passkeys-for-agents.md), 2026-12-29, working tree, not committed):** `passkey_get` / `passkey_create` (MCP), `sesa passkey get|create`, approvals in GUI and CLI. Tested with unit tests (known vectors, relying-party style verification) and in-process daemon tests against the mock backend (`crates/sesa-client/tests/passkey.rs`). End-to-end test against the test Keycloak (passwordless browser flow, real Vaultwarden) done (`e2e_passkey_keycloak`); the answer no longer reveals passkeys outside the search scope. Open: interoperability of created passkeys with the Bitwarden extension and apps (only read back with the SDK).
 

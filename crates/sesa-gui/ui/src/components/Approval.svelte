@@ -8,7 +8,7 @@
   import type { Store } from '../lib/store.svelte';
   import type { AccountStatus, AgentInfo, ApprovalContext, ListedItem, PendingApproval, ScopeEntry } from '../lib/types';
   import ScopePicker from './ScopePicker.svelte';
-  import { handleText } from '../lib/grants';
+  import { handleText, commandScope } from '../lib/grants';
   import { WORKLOAD_MAX_SECS, claimProblems, claimStrings, displayRows, initClaimRows, type ClaimRow } from '../lib/claims';
   import { parseMapping } from '../lib/grantEdit';
   import { combineBindings, containerLabel, containerOptions, defaultOption, dirLines } from '../lib/container';
@@ -20,7 +20,7 @@
   import { DEFAULT_DURATION, DURATIONS, HELPER_DURATION, extensionDuration, formatSecs, needsUnlimitedConfirm, parseRenew, parseSecs } from '../lib/duration';
   import { initRows, isEdited, problems, toEntries, type Row } from '../lib/mapping';
   import { availableLimits, defaultLimit, forwardedViaText, hostText, limitLabel, signOnceOnly, signText, sshPattern, commandLogin, type SshLimit } from '../lib/ssh';
-  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, defaultChoice, exactIssue, exactNote, commandPatternMatch, isPasskeyCommand, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText } from '../lib/pattern';
+  import { isDiscoveryCommand, type PatternChoice, choiceAvailable, patternBlocked, needsCommandPattern, onceBindsExactly, defaultChoice, exactIssue, exactNote, commandPatternMatch, isPasskeyCommand, isSshCommandString, patternSuggestions, resolvePattern, sshForwardsAgent, sshRoute, sshSessionInfo, sessionTemplateLines, sshSuInfo, suChainText } from '../lib/pattern';
   import { approveLabel, durationPhrase, scopeLabel } from '../lib/approveLabel';
   import { freshKeys, holdWanted, resolveShown } from '../lib/pin';
   import { MODEL_TEXT, fitLabel, reviewHeader, severityLabel } from '../lib/review';
@@ -297,13 +297,15 @@
   // agent forwarding (ADR 0038, F1): the `-A` marker of the approved string
   const forwardsAgent = $derived(sshForwardsAgent(cmdText));
   const keepPattern = $derived(extendGrant?.command_pattern ?? null);
-  const keepAvailable = $derived(extending && extendGrant !== undefined && cmdText !== '' && (keepPattern === null ? !sshString : commandPatternMatch(keepPattern, cmdText)));
+  // "once" for a new ssh/scp grant: the daemon binds exactly this request, no pattern is sent
+  const onceExact = $derived(grantish && !loginPick && !ssh && onceBindsExactly(cmdText, duration, extending));
+  const keepAvailable = $derived(extending && extendGrant !== undefined && extendGrant.command_exact == null && cmdText !== '' && (keepPattern === null ? !sshString : commandPatternMatch(keepPattern, cmdText)));
   const sentPattern = $derived(
-    ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : resolvePattern(patternChoice, req?.command, customPattern, keepPattern),
+    ssh ? (rememberingSsh ? sshPattern(sshLimit, ssh) : undefined) : onceExact ? undefined : resolvePattern(patternChoice, req?.command, customPattern, keepPattern),
   );
-  const replacesPattern = $derived(extending && extendGrant !== undefined && (sentPattern ?? null) !== keepPattern);
+  const replacesPattern = $derived(extending && extendGrant !== undefined && (extendGrant.command_exact != null || (sentPattern ?? null) !== keepPattern));
   // "Exactly" is not offered for a command with wildcards / several lines / over 512 bytes
-  const patNote = $derived(grantish && !loginPick && !ssh ? exactNote(req?.command) : capture && remembering ? exactNote(capture.command) : null);
+  const patNote = $derived(grantish && !loginPick && !ssh && !onceExact ? exactNote(req?.command) : capture && remembering ? exactNote(capture.command) : null);
   const rpNames = $derived(pick || multi ? repromptNames(groups, multi?.parts ?? [], items) : []);
   const suggestions = $derived(patternSuggestions(capture?.command ?? req?.command));
   const errs = $derived(problems(rows));
@@ -323,7 +325,7 @@
   // A pattern must be chosen deliberately when "exactly" is unsafe and the approval is remembered
   // (or replaces a grant's pattern, or ssh/scp where "any command" does not exist).
   const needsPattern = $derived(
-    grantish && !loginPick && !ssh && !passkeyString && cmdText !== '' && exactIssue(cmdText) !== null && !keepAvailable && (duration !== 'once' || extending || sshString),
+    grantish && !loginPick && !ssh && !passkeyString && needsCommandPattern(cmdText, duration, extending, keepAvailable),
   );
   // extending a grant: keep its pattern when it covers the command, else the default (replaces it);
   // an unsafe "exactly" leaves the choice empty (custom, blocked) instead of silently widening to "any"
@@ -511,7 +513,7 @@
     if (grantish) {
       if (extending) return `Approve (extend grant \u00b7 ${duration === 'once' ? 'once' : `for ${durationPhrase(duration)}`}${replacesPattern ? ' \u00b7 replaces pattern' : ''})`;
       if (passkeyString && patternChoice === 'host') return approveLabel(duration, 'this relying party');
-      return approveLabel(duration, ssh ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
+      return approveLabel(duration, ssh || onceExact ? null : scopeLabel(patternChoice, !!req?.command?.trim()));
     }
     if (capture?.passkey) return 'Register passkey';
     if (capture) return approveLabel(duration, remembering ? scopeLabel(patternChoice, true) : null);
@@ -525,9 +527,9 @@
     }
     if (grantish) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
-      if (!ssh && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
+      if (!ssh && !onceExact && patternChoice === 'custom' && customPattern.trim() === '') out.push('pattern');
       if (patternBlocked(needsPattern, patternTouched, patternChoice, customPattern)) out.push('pattern');
-      if (!ssh && (!choiceAvailable(patternChoice, req?.command) || (patternChoice === 'keep' && !keepAvailable))) out.push('pattern');
+      if (!ssh && !onceExact && (!choiceAvailable(patternChoice, req?.command) || (patternChoice === 'keep' && !keepAvailable))) out.push('pattern');
     }
     if (capture) {
       if (needsUnlimitedConfirm(duration) && !confirmUnlimited) out.push('unlimited');
@@ -1169,7 +1171,7 @@
             {#if extendGrant}
               <dl class="ext">
                 <dt>Fields</dt><dd class="mono">{describe(parseMapping(extendGrant.mapping ?? ''))}</dd>
-                <dt>Commands</dt><dd class="mono">{extendGrant.command_pattern ?? 'any command'}</dd>
+                <dt>Commands</dt><dd class="mono">{commandScope(extendGrant) ?? 'any command'}</dd>
                 <dt>Output</dt><dd>{extendGrant.output_mode.replace(/_/g, ' ')}</dd>
                 <dt>Expires</dt><dd>{extendGrant.once ? 'once' : extendGrant.expires_at ? ts(extendGrant.expires_at) : 'unlimited'}</dd>
               </dl>
@@ -1290,6 +1292,11 @@
           {/if}
           <div class="opt">
             <label for="pat">Allowed commands</label>
+            {#if onceExact}
+              <select id="pat" disabled title="The approval is bound to exactly this command line, compared literally">
+                <option>Once: exactly this request</option>
+              </select>
+            {:else}
             <select id="pat" bind:value={patternChoice} onchange={() => (patternTouched = true)}>
               {#if !sshString && !passkeyString}<option value="any">Any command</option>{/if}
               {#if keepAvailable}<option value="keep" title={keepPattern ?? 'any command'}>Keep current: {keepPattern ?? 'any command'}</option>{/if}
@@ -1298,6 +1305,7 @@
               {#if suggestions.first}<option value="first" title={suggestions.first}>Pattern: {suggestions.first}</option>{/if}
               <option value="custom">Custom pattern...</option>
             </select>
+            {/if}
           </div>
           {/if}
         {/if}
@@ -1341,7 +1349,7 @@
         <p class="notice forwarded" role="alert"><strong>Extending replaces the grant's duration{replacesPattern ? ' and pattern' : ''}:</strong> {extendGrant.once ? 'once' : extendGrant.expires_at ? `until ${ts(extendGrant.expires_at)}` : 'unlimited'} &rarr; {duration === 'once' ? 'once' : duration === 'unlimited' ? 'unlimited' : `${durationPhrase(duration)} from now`}</p>
       {/if}
       {#if replacesPattern && extendGrant}
-        <p class="notice forwarded" role="alert"><strong>Replaces the grant's pattern:</strong> <span class="mono">{extendGrant.command_pattern ?? 'any command'}</span> &rarr; <span class="mono">{sentPattern ?? 'any command'}</span></p>
+        <p class="notice forwarded" role="alert"><strong>Replaces the grant's pattern:</strong> <span class="mono">{commandScope(extendGrant) ?? 'any command'}</span> &rarr; <span class="mono">{sentPattern ?? 'any command'}</span></p>
       {/if}
       {#if ctOffer}
         <fieldset class="ctbind">
@@ -1352,7 +1360,7 @@
           <span class="muted">{ctBinding ? 'Works only from a matching container.' : 'No binding: the grant also works from the host and from other containers (subject to the other bindings).'}</span>
         </fieldset>
       {/if}
-      {#if (grantish || remembering) && !loginPick && !ssh && patternChoice === 'custom'}
+      {#if (grantish || remembering) && !loginPick && !ssh && !onceExact && patternChoice === 'custom'}
         <div class="opt">
           <label for="cp">Pattern</label>
           <input id="cp" type="text" bind:value={customPattern} oninput={() => (patternTouched = true)} placeholder="psql *  (* any text, ? one character)" />

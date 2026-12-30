@@ -1679,7 +1679,8 @@ impl Inner {
                     agent_created: agent.map(|x| x.created_at),
                     item: resolved.unwrap_or_else(|| g.item.display_name.clone()),
                     fields: g.mapping.entries().iter().map(|e| e.selector.to_string()).collect(),
-                    command_pattern: g.command_pattern.clone(),
+                    // display only: the digest covers the row itself
+                    command_pattern: g.command_scope(),
                     expires_at: g.expires_at,
                     once: g.once,
                     kind: g.kind.as_str().to_owned(),

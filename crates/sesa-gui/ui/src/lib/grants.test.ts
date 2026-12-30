@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, isSshGrant, targets, hostLabel, hostPill, hostOptions, remoteHostOf } from './grants';
+import { groupRows, outputLabel, accountOf, filterGrants, grantCounts, grantRows, isSshGrant, targets, hostLabel, hostPill, hostOptions, remoteHostOf, commandScope } from './grants';
 import type { AgentInfo, Grant } from './types';
 
 const g = (id: string, agent: string, status: Grant['status'], name: string): Grant => ({
@@ -98,5 +98,16 @@ describe('host binding helpers (relay)', () => {
   it('detects the remote marker of an audit caller', () => {
     expect(remoteHostOf('claude-code in /srv/app [remote: build-1]')).toBe('build-1');
     expect(remoteHostOf('claude-code in /srv/app')).toBeNull();
+  });
+});
+
+describe('commandScope', () => {
+  it('shows the pattern, or the exact command on one shortened line', () => {
+    expect(commandScope({ command_pattern: null })).toBeNull();
+    expect(commandScope({ command_pattern: 'psql *' })).toBe('psql *');
+    expect(commandScope({ command_pattern: null, command_exact: 'ssh web1 a\nb' })).toBe('exactly this command (once): ssh web1 a b');
+    const long = commandScope({ command_pattern: null, command_exact: `ssh web1 ${'x'.repeat(600)}` });
+    expect(long?.endsWith('\u2026')).toBe(true);
+    expect(long!.length).toBeLessThan(160);
   });
 });

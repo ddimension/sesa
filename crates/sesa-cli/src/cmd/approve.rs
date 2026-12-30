@@ -129,11 +129,8 @@ pub fn apply_extend(
             }
             if !st.edits.pattern_set {
                 let before = st.edits.pre_extend.as_ref().and_then(|(p, _)| p.clone());
-                st.command_pattern = if keep_covers(g.command_pattern.as_deref(), command) {
-                    g.command_pattern.clone()
-                } else {
-                    before
-                };
+                st.command_pattern =
+                    if keep_covers(g, command) { g.command_pattern.clone() } else { before };
             }
         }
         None => {
@@ -150,12 +147,16 @@ pub fn apply_extend(
 }
 
 /// "Keep the grant's pattern" is possible: it covers the command (an unbound grant only for
-/// commands that are not ssh/scp strings, which an unbound grant never serves).
-fn keep_covers(pattern: Option<&str>, command: Option<&str>) -> bool {
+/// commands that are not ssh/scp strings, which an unbound grant never serves). Never for a grant
+/// bound to one exact command: an extension drops that binding.
+fn keep_covers(g: &GrantHandle, command: Option<&str>) -> bool {
+    if g.command_exact.is_some() {
+        return false;
+    }
     let Some(cmd) = command.map(str::trim).filter(|c| !c.is_empty()) else {
         return false;
     };
-    match pattern {
+    match g.command_pattern.as_deref() {
         Some(pat) => sesa_core::model::command_pattern_match(pat, cmd),
         None => !sesa_core::model::is_ssh_command_string(cmd),
     }
@@ -215,12 +216,22 @@ fn pattern_needed(p: &PendingApproval, st: &State, existing: &[GrantHandle]) -> 
         return false;
     }
     if let Some(g) = st.extend.and_then(|id| existing.iter().find(|g| g.grant_id == id))
-        && keep_covers(g.command_pattern.as_deref(), Some(cmd))
+        && keep_covers(g, Some(cmd))
         && st.command_pattern == g.command_pattern
     {
         return false;
     }
-    st.duration != GrantDuration::Once || st.extend.is_some() || ssh_string
+    // Once needs no pattern, also for ssh/scp strings: the daemon binds it to the exact command
+    st.duration != GrantDuration::Once || st.extend.is_some()
+}
+
+/// True when this approval, sent without a pattern, is bound to exactly the requested command:
+/// a new `once` grant for an ssh/scp string.
+fn binds_exactly(st: &State, command: Option<&str>) -> bool {
+    st.command_pattern.is_none()
+        && st.extend.is_none()
+        && st.duration == GrantDuration::Once
+        && command.is_some_and(|c| sesa_core::model::is_ssh_command_string(c.trim()))
 }
 
 /// Grant limit of a request through a shared relay (`None` = no limit). A workload (CI job
@@ -878,16 +889,17 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                             st.duration
                         );
                         if let Some(old) = existing_grants.iter().find(|g| g.grant_id == id)
-                            && old.command_pattern != st.command_pattern
+                            && (old.command_exact.is_some()
+                                || old.command_pattern != st.command_pattern)
                         {
-                            let show = |x: &Option<String>| {
-                                x.as_deref().map_or_else(|| "any command".to_owned(), clean)
+                            let show = |x: Option<String>| {
+                                x.map_or_else(|| "any command".to_owned(), |c| clean(&c))
                             };
                             let _ = writeln!(
                                 o,
                                 "Pattern:   REPLACES the grant's pattern: {} -> {}",
-                                show(&old.command_pattern),
-                                show(&st.command_pattern)
+                                show(old.command_scope()),
+                                show(st.command_pattern.clone())
                             );
                         }
                     }
@@ -914,7 +926,9 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     st.output,
                     st.command_pattern.as_deref().map_or_else(
                         || {
-                            if ssh.is_some() {
+                            if binds_exactly(st, command.as_deref()) {
+                                "(exactly this request, once)".to_owned()
+                            } else if ssh.is_some() {
                                 "(any host)".to_owned()
                             } else {
                                 "(any command)".to_owned()
@@ -1304,7 +1318,7 @@ pub fn describe_grant(g: &GrantHandle) -> String {
             g.expires_at.map_or_else(|| "unlimited".to_owned(), ts)
         },
         g.output_mode,
-        g.command_pattern.as_deref().map_or_else(|| "any".to_owned(), clean)
+        g.command_scope().map_or_else(|| "any".to_owned(), |c| clean(&c))
     )
 }
 
@@ -2520,6 +2534,7 @@ mod tests {
             status: sesa_core::model::GrantStatus::Active,
             output_mode: OutputMode::ExitCodeOnly,
             command_pattern: cmd.map(str::to_owned),
+            command_exact: None,
             lease_expires_at: None,
             kind: sesa_core::model::GrantKind::default(),
             secret_id: None,
@@ -2758,7 +2773,11 @@ mod tests {
         let mut st = state();
         st.duration = GrantDuration::Once;
         st.command_pattern = None;
-        assert!(pattern_needed(&p, &st, &[]), "even once: an unbound grant is never served");
+        assert!(!pattern_needed(&p, &st, &[]), "once: the daemon binds the exact command");
+        assert!(binds_exactly(&st, Some("ssh web1 uptime")));
+        assert!(!binds_exactly(&st, Some("psql x")));
+        st.duration = GrantDuration::For(3600);
+        assert!(pattern_needed(&p, &st, &[]), "remembered: an unbound grant is never served");
         st.command_pattern = Some("ssh web1 *".into());
         assert!(!pattern_needed(&p, &st, &[]));
         assert_eq!(
@@ -2767,10 +2786,14 @@ mod tests {
             "this host by default"
         );
         // keep: an unbound grant cannot be kept for an ssh string
-        assert!(!keep_covers(None, Some("ssh web1 uptime")));
-        assert!(keep_covers(None, Some("psql x")));
-        assert!(keep_covers(Some("ssh web1 *"), Some("ssh web1 uptime")));
-        assert!(!keep_covers(Some("ssh web* *"), Some("ssh webroot@evil x")));
+        let g = |pat: Option<&str>| handle(GrantId::new(), "A=password", pat);
+        assert!(!keep_covers(&g(None), Some("ssh web1 uptime")));
+        assert!(keep_covers(&g(None), Some("psql x")));
+        assert!(keep_covers(&g(Some("ssh web1 *")), Some("ssh web1 uptime")));
+        assert!(!keep_covers(&g(Some("ssh web* *")), Some("ssh webroot@evil x")));
+        let mut exact = g(None);
+        exact.command_exact = Some("ssh web1 uptime".into());
+        assert!(!keep_covers(&exact, Some("ssh web1 uptime")), "an extension drops the binding");
     }
 
     #[test]

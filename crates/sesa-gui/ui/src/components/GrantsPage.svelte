@@ -8,7 +8,7 @@
   import SourceFilter from './SourceFilter.svelte';
   import SourceErrors from './SourceErrors.svelte';
   import SourcePill from './SourcePill.svelte';
-  import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel } from '../lib/grants';
+  import { expiryText, filterGrants, grantRows, groupRows, hostLabel, hostPill, outputLabel, commandScope } from '../lib/grants';
   import { bindingText } from '../lib/container';
   import { onDaemonEvents } from '../lib/live';
   import { findItemByRef, nextPolicy, policyButtonLabel } from '../lib/itemPolicy';
@@ -154,7 +154,7 @@
               <strong>{clean(gr.agent)}</strong> · {clean(gr.item)} <span class="pill">{gr.rows.length} grants</span>
               {#if li?.confirm_always}<span class="pill warn" title="Every use of this item needs a fresh confirmation">confirm every use</span>{/if}
               {#if li}<button type="button" class="small" onclick={() => void togglePolicy(li)} title="Item policy: every use of the item asks for a confirmation">{policyButtonLabel(li)}</button>{/if}
-              {#if collapsed.has(gr.key)}<span class="muted">{gr.rows.map((r) => r.grant.command_pattern ?? 'any').join(' | ')}</span>{/if}
+              {#if collapsed.has(gr.key)}<span class="muted">{gr.rows.map((r) => commandScope(r.grant) ?? 'any').join(' | ')}</span>{/if}
             </td>
           </tr>
         {/if}
@@ -164,7 +164,7 @@
             <td class="cut" title="{clean(r.agent)} ({hostLabel(r.grant.bindings.host)})">{multi ? '↳' : clean(r.agent)}{#if hostPill(r.grant.bindings.host)} <span class="pill rem" title="Host binding: {hostLabel(r.grant.bindings.host)}">{r.grant.bindings.host === '*' ? 'any host' : 'remote'}</span>{/if}{#if r.grant.bindings.container} <span class="pill" title="Bound to a container: {clean(bindingText(r.grant.bindings.container))}">container</span>{/if}</td>
             <td class="cut" title="{clean(r.item)}: {clean(r.grant.reason)}">
               {#if multi}
-                <span class="mono">{r.grant.command_pattern ?? 'any command'}</span>
+                <span class="mono">{commandScope(r.grant) ?? 'any command'}</span>
                 <span class="pill out">{outputLabel(r.grant.output_mode)}</span>
                 {#if r.grant.confirm_each_use}<span class="pill warn conf" title="Every use of this grant needs a fresh confirmation">confirm each use</span>{/if}
               {:else if r.exec}<span class="pill exec" title="Remembered approval of capture-only commands: no item, never grants secret access">exec</span> <span class="muted">command only, no secret access</span>
@@ -177,7 +177,7 @@
             <td class="cut" title={expiryText(r.grant)}>{expiryText(r.grant)}</td>
             <td class="cut">{r.leaseExpires ? ts(r.leaseExpires) : ''}</td>
             <td>{#if !r.exec}<span class="pill out" title={r.grant.output_mode.replace(/_/g, ' ')}>{outputLabel(r.grant.output_mode)}</span>{/if}</td>
-            <td class="mono cut" title={r.grant.command_pattern ?? 'any'}>{r.grant.command_pattern ?? 'any'}</td>
+            <td class="mono cut" title={commandScope(r.grant) ?? 'any'}>{commandScope(r.grant) ?? 'any'}</td>
             <td>{r.grant.uses}</td>
             <td><span class="pill {statusClass(r.grant.status)}">{r.grant.status}</span></td>
             <td class="act">
@@ -208,7 +208,7 @@
   <ConfirmDialog
     title="Revoke grant"
     message={toRevoke.kind === 'exec'
-      ? `Revoke the remembered approval of “${clean(toRevoke.command_pattern ?? 'any command')}”? The agent needs a new approval to run it again.`
+      ? `Revoke the remembered approval of “${clean(commandScope(toRevoke) ?? 'any command')}”? The agent needs a new approval to run it again.`
       : `Revoke access to “${clean(toRevoke.item.display_name)}”? The agent needs a new approval to use it again.`}
     confirmLabel="Revoke"
     onconfirm={revoke}

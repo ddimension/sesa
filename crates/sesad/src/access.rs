@@ -1496,6 +1496,7 @@ impl Inner {
             status: GrantStatus::Active,
             output_mode: n.output_mode.unwrap_or_default(),
             command_pattern: pattern,
+            command_exact: None,
             secret_id: None,
             kind: sesa_core::model::GrantKind::Secret,
             confirm_each_use: n.confirm_each_use,
@@ -1989,10 +1990,16 @@ impl Inner {
             {
                 return bad("invalid command pattern (single line, at most 512 bytes)");
             }
-            if p != g.command_pattern {
+            // a pattern replaces the exact command of a Once approval
+            let dropped_exact = p.is_some() && g.command_exact.take().is_some();
+            if dropped_exact || p != g.command_pattern {
                 g.command_pattern = p;
                 changed.push("command_pattern");
             }
+        }
+        // Exactly one command is a binding of a single use: remembering needs a pattern.
+        if g.command_exact.is_some() && !g.once {
+            return bad("an exactly-once grant needs a command pattern to be remembered");
         }
         if let Some(cs) = ch.claims {
             if !workload && !cs.is_empty() {
