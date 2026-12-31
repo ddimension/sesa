@@ -4,6 +4,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-31
+
 ### Added
 
 - arm64 (aarch64) packages for Linux (`.deb`, `.rpm`, `.tar.gz`, AppImage; the debs also go to the
