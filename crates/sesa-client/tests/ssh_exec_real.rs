@@ -342,6 +342,7 @@ async fn real_openssh_transfers_and_files() {
         local_path: local.into(),
         remote_path: remote.into(),
         recursive,
+        legacy_scp: false,
     };
     let rdir = format!("/tmp/sesa-real-{}", std::process::id());
 
@@ -381,6 +382,19 @@ async fn real_openssh_transfers_and_files() {
     assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
     assert_eq!(out.bytes, Some(10));
     assert_eq!(std::fs::read_to_string(root.join("dl/back.txt")).unwrap(), "payload-1\n");
+
+    // the legacy protocol (`scp -O`): the remote shell reads the path, sesa escapes it; the
+    // download proves that scp's check of the incoming file name accepts the escapes
+    let odd = format!("{rdir}/o'dd$HOME;(x).txt");
+    for (dir, local) in [(Direction::Upload, "up.txt"), (Direction::Download, "dl")] {
+        let mut legacy = req(dir, local, &odd, false);
+        legacy.legacy_scp = true;
+        let (_, out) = copy_once(&agent, &approver, &mut events, &scope, legacy).await;
+        let ExecResult::Ran(o) = &out.result else { panic!("{:?}", out.result) };
+        assert_eq!(o.exit_code, 0, "{:?}", o.stderr);
+        assert_eq!(out.bytes, Some(10));
+    }
+    assert_eq!(std::fs::read_to_string(root.join("dl/o'dd$HOME;(x).txt")).unwrap(), "payload-1\n");
 
     // a directory round trip (recursive), into an existing directory
     let (_, out) = copy_once(
@@ -522,6 +536,7 @@ async fn real_openssh_password_login_through_the_askpass_helper() {
         local_path: "pw.txt".into(),
         remote_path: "sesa-pw-up.txt".into(),
         recursive: false,
+        legacy_scp: false,
     };
     let t = tokio::spawn(async move {
         sesa_client::ssh_copy::ssh_copy_with(&a, plain(), &sc, req, opts).await

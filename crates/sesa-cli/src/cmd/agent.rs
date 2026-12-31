@@ -795,7 +795,14 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
         &c,
         es,
         &scope,
-        CopyRequest { target, direction, local_path, remote_path, recursive: a.recursive },
+        CopyRequest {
+            target,
+            direction,
+            local_path,
+            remote_path,
+            recursive: a.recursive,
+            legacy_scp: a.legacy_scp,
+        },
     ))
     .await
     .map_err(|e| match e {
@@ -806,8 +813,9 @@ pub async fn scp(ctx: &Ctx, a: crate::cli::ScpArgs) -> Res<u8> {
     })?;
     match out.result {
         ExecResult::Ran(o) => {
-            if !o.stderr.is_empty() {
-                eprint!("{}", o.stderr);
+            // scp's own messages were already streamed to stderr
+            for w in &o.warnings {
+                eprintln!("sesa: {w}");
             }
             if o.exit_code == 0 {
                 eprintln!(

@@ -4,6 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Resume here (state 2026-12-30)
 
+- **`scp -O` for hosts without an SFTP server (2026-12-31, working tree, next release):** `ssh_copy` `legacy_scp` / `sesa scp -O` (dropbear, OpenWrt), remote path escaped for the remote shell, hint on a missing sftp server; scp now runs with `LogLevel=ERROR` instead of `-q`. Not yet tried against a real dropbear host.
 - **arm64 packages (2026-12-31, working tree):** the release workflow builds Linux (deb, rpm, tar.gz, AppImage) and Windows (MSI, zip) for arm64 on native runners (`ubuntu-24.04-arm`, `windows-11-arm`); see [release.md](release.md). Not run on GitHub yet: watch the first release run. Open: add the arm64 installer to the winget manifest by hand once; an arm64 desktop has no x86_64 binaries for `sesa remote add` (and vice versa).
 - **Once approvals of ssh commands without a pattern (2026-12-30, working tree):** a new `once` approval of an ssh/scp command string is bound to exactly that command line (`Grant.command_exact`, ADR 0038); GUI, CLI approver and daemon no longer demand a pattern for Once. Unreleased.
 - **PX1 proxies for the ssh tools ([ADR 0047](adr/0047-proxies-for-ssh-tools.md), 2026-12-29, working tree, not committed):** `proxy` / `--proxy`, `sesa proxy-connect`, host key scan through `ssh` when `ssh-keyscan` fails. Open: check on the Windows test VM with the built binaries (first contact and proxy); `sesa hosts probe`/`rekey` ignore proxies.

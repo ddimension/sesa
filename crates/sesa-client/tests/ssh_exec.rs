@@ -178,8 +178,8 @@ case " $* " in
     fi;;
 esac
 if [ "$(basename "$0")" = scp ]; then
-  # stands in for `scp -s`: the remote side is the directory $dir/remote
-  [ -e "$dir/scp-fail" ] && { echo "scp: stub failure" >&2; exit 1; }
+  # stands in for `scp -s` / `scp -O`: the remote side is the directory $dir/remote
+  [ -e "$dir/scp-fail" ] && { echo "scp: stub failure" >&2; cat "$dir/scp-fail" >&2; exit 1; }
   src=; dst=
   for a in "$@"; do src=$dst; dst=$a; done
   rem() { case "$1" in /*|./*) printf '%s\n' "$1";; *:*) printf '%s\n' "$dir/remote${1#*:}";; *) printf '%s\n' "$1";; esac; }
@@ -2113,6 +2113,7 @@ fn copy_req(
         local_path: local.into(),
         remote_path: remote.into(),
         recursive: false,
+        legacy_scp: false,
     }
 }
 
@@ -2152,7 +2153,8 @@ async fn an_upload_is_approved_as_scp_up_and_runs_scp_with_the_sftp_protocol() {
     assert_eq!(std::fs::read_to_string(remote_file("/tmp/a.txt")).unwrap(), "hello");
     // argv: the sftp protocol, the fixed options, `--`, then the absolute local path and the spec
     let r = &runs()[0];
-    assert_eq!(&r[..2], ["-s", "-q"]);
+    assert_eq!(&r[..1], ["-s"]);
+    assert!(!r.iter().any(|w| w == "-q" || w == "-O"), "{r:?}");
     for o in [
         "BatchMode=yes",
         "ControlMaster=no",
@@ -2178,6 +2180,63 @@ async fn an_upload_is_approved_as_scp_up_and_runs_scp_with_the_sftp_protocol() {
         "{d}"
     );
     assert!(!serde_json::to_string(&ev).unwrap().contains("hello"));
+}
+
+#[tokio::test]
+async fn the_legacy_protocol_runs_scp_with_o_and_keeps_the_approved_string() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "scp-legacy").await;
+    let (_d, scope) = project();
+    let a = agent.clone();
+    let t = tokio::spawn(async move {
+        let mut req = copy_req("web1", Direction::Upload, "a.txt", "/tmp/legacy.txt", None);
+        req.legacy_scp = true;
+        ssh_copy(&a, spec_plain(), &scope, req).await
+    });
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let PendingKind::CaptureCommand { command, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    assert_eq!(command, "scp-up web1:/tmp/legacy.txt ./a.txt");
+    let out = t.await.unwrap().unwrap();
+    let ExecResult::Ran(o) = out.result else { panic!() };
+    assert_eq!(o.exit_code, 0, "{}", o.stderr);
+    let r = &runs()[0];
+    assert_eq!(&r[..1], ["-O"]);
+    assert!(!r.iter().any(|w| w == "-s"), "{r:?}");
+    let ev = h.daemon.audit_tail(1000);
+    let done = ev.iter().find(|e| e.kind == sesa_core::model::AuditKind::SshCopy).expect("audit");
+    assert!(done.detail.as_deref().unwrap().contains("note=scp_protocol=legacy"), "{done:?}");
+}
+
+#[tokio::test]
+async fn a_server_without_sftp_gets_a_hint_in_streamed_and_captured_runs() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "scp-nosftp").await;
+    std::fs::write(stub().join("scp-fail"), "ash: /usr/libexec/sftp-server: not found\n").unwrap();
+    // `sesa scp` streams the output, MCP captures it
+    for capture in [false, true] {
+        let (_d, scope) = project();
+        let a = agent.clone();
+        let mut spec = spec_plain();
+        spec.capture = capture;
+        let t = tokio::spawn(async move {
+            let req = copy_req("web1", Direction::Upload, "a.txt", "/tmp/a.txt", None);
+            ssh_copy(&a, spec, &scope, req).await
+        });
+        let _ = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+        let ExecResult::Ran(o) = t.await.unwrap().unwrap().result else { panic!() };
+        assert_ne!(o.exit_code, 0);
+        assert!(o.stderr.contains("sftp-server: not found"), "{capture}: {:?}", o.stderr);
+        assert_eq!(o.warnings, [sesa_client::ssh_copy::NO_SFTP_HINT], "{capture}");
+    }
+    std::fs::remove_file(stub().join("scp-fail")).unwrap();
 }
 
 #[tokio::test]

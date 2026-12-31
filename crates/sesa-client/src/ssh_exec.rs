@@ -624,8 +624,15 @@ fn with_ssh_program(scp_prefix: &mut Vec<String>, ssh: String) {
     scp_prefix.splice(1..1, ["-S".to_owned(), ssh]);
 }
 
-/// The scp argv up to (not including) the `--` before the two paths (`ssh_copy`, X4): `scp -s -q`
-/// (sftp protocol, no progress meter), the same fixed options as [`build_prefix`], `-P PORT`.
+/// Switches an scp argv from the sftp protocol (`-s`) to the legacy SCP protocol (`-O`).
+fn use_legacy_scp(scp_prefix: &mut [String]) {
+    if let Some(w) = scp_prefix.iter_mut().find(|w| *w == "-s") {
+        "-O".clone_into(w);
+    }
+}
+
+/// The scp argv up to (not including) the `--` before the two paths (`ssh_copy`, X4): `scp -s`
+/// (sftp protocol, only ssh's errors), the same fixed options as [`build_prefix`], `-P PORT`.
 /// The user belongs to the remote spec `user@host:path`, not to an option.
 ///
 /// # Errors
@@ -692,7 +699,7 @@ pub fn harden_prefix(
     if version.is_some_and(|v| v >= (8, 5)) {
         opts.push("KnownHostsCommand=none".to_owned());
     }
-    // after `ssh -T` / `scp -s -q`: before the first `-o`
+    // after `ssh -T` / `scp -s`: before the first `-o`
     let at = prefix.iter().position(|w| w == "-o").unwrap_or(prefix.len());
     let mut ins = Vec::new();
     for o in opts {
@@ -726,11 +733,8 @@ fn build_args_for(
     windows: bool,
 ) -> Result<Vec<String>, String> {
     let t = normalize_target(t)?;
-    let mut a: Vec<String> = if scp {
-        vec!["scp".into(), "-s".into(), "-q".into()]
-    } else {
-        vec!["ssh".into(), "-T".into()]
-    };
+    let mut a: Vec<String> =
+        if scp { vec!["scp".into(), "-s".into()] } else { vec!["ssh".into(), "-T".into()] };
     for o in [
         if *auth == PasswordAuth::None { "BatchMode=yes" } else { "BatchMode=no" },
         "ControlMaster=no",
@@ -743,6 +747,12 @@ fn build_args_for(
     ] {
         a.push("-o".into());
         a.push(o.into());
+    }
+    if scp {
+        // not `scp -q`: that also silences ssh's errors (a missing sftp subsystem, a refused
+        // login). The progress meter is off anyway, the output is a pipe.
+        a.push("-o".into());
+        a.push("LogLevel=ERROR".into());
     }
     if let Some(kh) = known_hosts {
         let kh = if windows {
@@ -2670,12 +2680,15 @@ pub(crate) enum Job {
         /// The commands to type.
         commands: Vec<String>,
     },
-    /// `scp -s` of one remote path to or from one local path (absolute, already confined).
+    /// `scp -s` (or `-O`) of one remote path to or from one local path (absolute, already
+    /// confined).
     Copy {
         /// Direction of the copy.
         upload: bool,
-        /// Path on the remote host.
+        /// Path on the remote host as scp gets it (legacy protocol: escaped).
         remote_path: String,
+        /// The legacy SCP protocol (`scp -O`).
+        legacy: bool,
         /// Local path.
         local: PathBuf,
         /// Where the data ends up (upload: the source tree; download: the tree scp writes) to
@@ -3007,11 +3020,14 @@ async fn run_remote_once(
     };
     let mut bytes = None;
     if let Ok(ExecResult::Ran(o)) = &result {
-        let note = o.su_staged.then(|| {
+        let mut note = o.su_staged.then(|| {
             let failed =
                 o.warnings.iter().any(|w| w.starts_with(crate::su_secrets::CLEANUP_FAILED));
             format!("su_secrets=staged cleanup={}", if failed { "failed" } else { "ok" })
         });
+        if matches!(job, Job::Copy { legacy: true, .. }) {
+            note = Some("scp_protocol=legacy".to_owned());
+        }
         if let Job::Copy { measure, .. } = &job
             && o.exit_code == 0
         {
@@ -3436,10 +3452,13 @@ async fn run_announced(
             command.clone(),
             None,
         ),
-        Job::Copy { upload, remote_path, local, recursive, .. } => {
+        Job::Copy { upload, remote_path, legacy, local, recursive, .. } => {
             let mut prefix =
                 build_scp_prefix_via(&target, &identity, agent.known_hosts.as_deref(), &auth, &via)
                     .map_err(ExecError::Usage)?;
+            if *legacy {
+                use_legacy_scp(&mut prefix);
+            }
             harden_prefix(&mut prefix, alias.as_deref(), ssh_version, dest.known_hosts_command)
                 .map_err(ExecError::Usage)?;
             if *recursive {
@@ -4128,6 +4147,29 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_protocol_replaces_the_sftp_option() {
+        let t = SshTarget { host: "web1".into(), ..Default::default() };
+        for windows in [false, true] {
+            let mut a = build_args_for(
+                &t,
+                &Identity::NoKey,
+                None,
+                &PasswordAuth::None,
+                true,
+                &Via::default(),
+                windows,
+            )
+            .unwrap();
+            assert_eq!(a[..2], ["scp", "-s"]);
+            assert!(a.iter().any(|w| w == "LogLevel=ERROR") && !a.iter().any(|w| w == "-q"));
+            assert!(!a.iter().any(|w| w == "-O"));
+            use_legacy_scp(&mut a);
+            assert_eq!(a[..2], ["scp", "-O"]);
+            assert!(!a.iter().any(|w| w == "-s"));
+        }
+    }
+
+    #[test]
     fn windows_ssh_version_is_parsed() {
         assert_eq!(parse_ssh_version("OpenSSH_for_Windows_9.5p2, LibreSSL 3.8.2"), Some((9, 5)));
         assert_eq!(parse_ssh_version("OpenSSH_for_Windows_8.6p1, LibreSSL 3.4.3"), Some((8, 6)));
@@ -4726,11 +4768,10 @@ mod tests {
 
     #[test]
     fn scp_is_told_which_ssh_to_start() {
-        let mut p: Vec<String> =
-            ["scp", "-s", "-q", "-o", "BatchMode=yes"].map(str::to_owned).to_vec();
+        let mut p: Vec<String> = ["scp", "-s", "-o", "BatchMode=yes"].map(str::to_owned).to_vec();
         with_ssh_program(&mut p, r"C:\Windows\System32\OpenSSH\ssh.exe".to_owned());
         assert_eq!(p[..3], ["scp", "-S", r"C:\Windows\System32\OpenSSH\ssh.exe"]);
-        assert_eq!(p[3..5], ["-s", "-q"]);
+        assert_eq!(p[3..5], ["-s", "-o"]);
     }
 
     #[test]
@@ -4746,7 +4787,7 @@ mod tests {
             shell: None,
         };
         let a = build_scp_prefix(&t, &Identity::LocalAgent, None, &PasswordAuth::None).unwrap();
-        assert_eq!(&a[..3], ["scp", "-s", "-q"]);
+        assert_eq!(&a[..2], ["scp", "-s"]);
         for o in [
             "BatchMode=yes",
             "ControlMaster=no",

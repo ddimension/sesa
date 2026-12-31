@@ -2575,6 +2575,10 @@ pub struct ScpArgs {
     /// Copy a directory recursively (no symlinks inside; local side inside the project)
     #[arg(long, short = 'r')]
     pub recursive: bool,
+    /// Use the legacy SCP protocol (`scp -O`) for hosts without an SFTP server, e.g.
+    /// dropbear/OpenWrt
+    #[arg(long, short = 'O')]
+    pub legacy_scp: bool,
     /// Why the transfer is needed (shown to the approver, audited)
     #[arg(long, default_value = "")]
     pub reason: String,

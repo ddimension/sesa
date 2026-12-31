@@ -1141,13 +1141,16 @@ async fn execute(
         });
     }
     let cap = if spec.capture && show { spec.max_output } else { 0 };
+    // a streamed scp keeps its errors too: `ssh_copy` reads them for its sftp hint
+    let copy = spec.ssh.as_ref().is_some_and(|p| p.copy.is_some());
+    let err_cap = if copy && show { spec.max_output } else { cap };
     let mut pumps = Vec::new();
     if !inherit_out {
         if let Some(o) = pipes.stdout {
             pumps.push(tokio::spawn(pump(o, sink(spec, show, false), make_masker(), cap)));
         }
         if let Some(e) = pipes.stderr {
-            pumps.push(tokio::spawn(pump(e, sink(spec, show, true), make_masker(), cap)));
+            pumps.push(tokio::spawn(pump(e, sink(spec, show, true), make_masker(), err_cap)));
         }
     }
     let pid = child.id();
@@ -2073,6 +2076,8 @@ async fn emit(
         Dest::Stderr(w) => {
             w.write_all(out).await?;
             w.flush().await?;
+            // also kept up to `cap` (0 except for scp); never `truncated`: keep forwarding
+            kept.extend_from_slice(&out[..out.len().min(cap.saturating_sub(kept.len()))]);
         }
     }
     Ok(())

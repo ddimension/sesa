@@ -4,6 +4,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `ssh_copy` / `sesa scp`: `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an
+  SFTP server (dropbear, OpenWrt).
+
+### Changed
+
+- `ssh_copy` / `sesa scp` show the errors of ssh (scp runs with `LogLevel=ERROR` instead of `-q`),
+  and a transfer that failed for lack of an SFTP server suggests `-O`.
+
 ## [0.4.7] - 2026-12-31
 
 ### Added

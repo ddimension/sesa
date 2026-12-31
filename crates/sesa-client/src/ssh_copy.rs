@@ -1,4 +1,5 @@
-//! `ssh_copy` / `sesa scp` (ADR 0038, package X4): file transfers through the system `scp -s`.
+//! `ssh_copy` / `sesa scp` (ADR 0038, package X4): file transfers through the system `scp -s`
+//! (or `scp -O`, the legacy protocol, on request).
 //!
 //! **Transport.** `scp -s` (the sftp protocol, OpenSSH 8.7+; the default since 9.0): the remote
 //! path is a literal name for the server's sftp subsystem, no remote shell is involved, so no
@@ -7,6 +8,11 @@
 //! protocol hands the path to a remote shell and is refused by the version check.) The same
 //! argv builder as `ssh_exec` supplies the options (identity agent socket, managed `known_hosts`,
 //! askpass/sshpass, no forwarding, no multiplexing).
+//!
+//! **Legacy protocol.** `legacy_scp` (`sesa scp -O`) is for hosts without an sftp server
+//! (dropbear, `OpenWrt`): `scp -O` hands the remote path to the remote user's shell, so sesa
+//! escapes it for a POSIX shell ([`legacy_remote_path`]). The approved string is the same as
+//! for sftp and shows the unescaped path; the audit event notes `scp_protocol=legacy`.
 //!
 //! **Approval.** The approved and grant-bound string is
 //! `scp-up|scp-down [-p PORT] [user@]host:<remote path> <local path>` (the daemon inserts the
@@ -80,6 +86,9 @@ pub struct CopyRequest {
     pub remote_path: String,
     /// Transfer a directory.
     pub recursive: bool,
+    /// Use the legacy SCP protocol (`scp -O`) instead of sftp, for hosts without an sftp
+    /// server.
+    pub legacy_scp: bool,
 }
 
 /// Result of a transfer.
@@ -130,6 +139,51 @@ pub fn validate_remote_path(p: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The remote path as `scp -O` must get it: the legacy protocol passes it verbatim to the
+/// remote user's POSIX shell, so every ASCII character with a possible meaning there is
+/// escaped with a backslash. Not quotes: scp compares the names a download sends with the last
+/// component of this argument through `fnmatch`, which reads a backslash escape like the shell
+/// does but takes quotes literally. `windows`: Windows' scp turns every backslash of an
+/// argument into `/`, so such a path is refused there.
+///
+/// # Errors
+///
+/// Returns a message on Windows for a path that would need escaping.
+pub fn legacy_remote_path(path: &str, windows: bool) -> Result<String, String> {
+    let special =
+        |c: char| c.is_ascii() && !(c.is_ascii_alphanumeric() || "_-./:=,@%+".contains(c));
+    if windows && let Some(c) = path.chars().find(|c| special(*c)) {
+        return Err(format!(
+            "with the legacy SCP protocol on Windows the remote path must not contain `{c}` (the remote shell would read it, and Windows' scp cannot pass an escaped path): rename the remote file or use sftp"
+        ));
+    }
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if special(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    Ok(out)
+}
+
+/// Added to a failed sftp transfer whose errors say that the server has no sftp server.
+pub const NO_SFTP_HINT: &str =
+    "the host may have no SFTP server (e.g. dropbear): retry with legacy_scp: true / `sesa scp -O`";
+
+/// Whether the errors of a failed `scp -s` say that the remote cannot start an sftp server. A
+/// bare `Connection closed` does not count: a refused login ends the same way.
+#[must_use]
+pub fn looks_like_no_sftp(stderr: &str) -> bool {
+    stderr.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("subsystem request failed")
+            || l.contains("exec request failed")
+            || (l.contains("sftp-server")
+                && (l.contains("not found") || l.contains("no such file")))
+    })
 }
 
 /// Splits a command line endpoint into `(user@host, path)` when it is a remote spec
@@ -506,24 +560,30 @@ pub async fn ssh_copy_with(
     let local =
         confine_local(scope, &req.local_path, req.direction, req.recursive, &req.remote_path)
             .map_err(usage)?;
+    let scp_path = if req.legacy_scp {
+        legacy_remote_path(&req.remote_path, cfg!(windows)).map_err(usage)?
+    } else {
+        req.remote_path.clone()
+    };
     match crate::ssh_exec::local_ssh_version().await {
         Some(v) if !scp_sftp_supported(v) => {
             return Err(usage(format!(
-                "ssh_copy needs OpenSSH 8.7 or newer for `scp -s` (found {}.{}): older scp would pass the path through a remote shell",
+                "ssh_copy needs OpenSSH 8.7 or newer for `scp -s` / `scp -O` (found {}.{}): older scp would pass the path through a remote shell",
                 v.0, v.1
             )));
         }
         _ => {}
     }
     let approved = approved_copy_command(&target, req.direction, &req.remote_path, &local.display);
-    let (result, bytes) = crate::ssh_exec::run_remote(
+    let (mut result, bytes) = crate::ssh_exec::run_remote(
         client,
         spec,
         target,
         approved.clone(),
         Job::Copy {
             upload: req.direction == Direction::Upload,
-            remote_path: req.remote_path,
+            remote_path: scp_path,
+            legacy: req.legacy_scp,
             local: local.pass,
             measure: local.measure,
             recursive: req.recursive,
@@ -531,6 +591,13 @@ pub async fn ssh_copy_with(
         opts,
     )
     .await?;
+    if !req.legacy_scp
+        && let ExecResult::Ran(o) = &mut result
+        && o.unmasked_exit_code != 0
+        && looks_like_no_sftp(&o.stderr)
+    {
+        o.warnings.push(NO_SFTP_HINT.to_owned());
+    }
     Ok(CopyOutcome { result, bytes, approved, local: local.display })
 }
 
@@ -674,6 +741,57 @@ mod tests {
             ("a.txt", Direction::Download, false),
         ] {
             assert!(confine_local(&s, p, d, r, "/x/f").is_ok(), "{p} {d:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_remote_paths_are_escaped_for_the_remote_shell() {
+        for (path, escaped) in [
+            ("/etc/config/network", "/etc/config/network"),
+            ("/tmp/a b", r"/tmp/a\ b"),
+            ("/tmp/*.log", r"/tmp/\*.log"),
+            ("/tmp/$HOME", r"/tmp/\$HOME"),
+            ("/tmp/it's", r"/tmp/it\'s"),
+            ("/tmp/a;rm -rf /", r"/tmp/a\;rm\ -rf\ /"),
+            ("/tmp/`id`$(id)", r"/tmp/\`id\`\$\(id\)"),
+            ("/tmp/bäh", "/tmp/bäh"),
+        ] {
+            assert_eq!(legacy_remote_path(path, false).unwrap(), escaped, "{path}");
+            // a real POSIX shell reads exactly the path again
+            #[cfg(unix)]
+            {
+                let out = std::process::Command::new("sh")
+                    .arg("-c")
+                    .arg(format!("printf %s {escaped}"))
+                    .output()
+                    .unwrap();
+                assert_eq!(String::from_utf8_lossy(&out.stdout), path);
+            }
+        }
+        // Windows' scp would turn the backslash into `/`
+        assert_eq!(legacy_remote_path("/etc/a-b_c.d", true).unwrap(), "/etc/a-b_c.d");
+        for bad in ["/tmp/$x", "/tmp/it's", "/tmp/a;b"] {
+            assert!(legacy_remote_path(bad, true).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_missing_sftp_server_is_recognized() {
+        for yes in [
+            "subsystem request failed on channel 0\r\nscp: Connection closed",
+            "ash: /usr/libexec/sftp-server: not found\nscp: Connection closed",
+            "bash: /usr/lib/openssh/sftp-server: No such file or directory",
+            "exec request failed on channel 0",
+        ] {
+            assert!(looks_like_no_sftp(yes), "{yes}");
+        }
+        for no in [
+            "root@web1: Permission denied (publickey).\r\nscp: Connection closed",
+            "scp: /etc/x: No such file or directory",
+            "scp: stub failure",
+            "",
+        ] {
+            assert!(!looks_like_no_sftp(no), "{no}");
         }
     }
 

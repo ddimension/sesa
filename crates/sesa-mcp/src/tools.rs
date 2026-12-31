@@ -458,7 +458,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
         {
             "name": "ssh_copy",
             "title": "Copy a file to or from a remote host over ssh",
-            "description": "Copy ONE file (or one directory with `recursive`) between this machine and a remote host through the system `scp -s` (sftp protocol). Use this for EVERY file transfer instead of `scp`, `sftp`, `rsync` or `ssh ... cat` in your own shell or in run_with_secrets (refused there). The host, login (key, password, ssh-agent), host key handling and approval work exactly as for ssh_exec (see there; you pass no ssh options and never see keys or passwords). The USER approves the transfer as the string `scp-up <host>:<remote path> <local path>` or `scp-down <host>:<remote path> <local path>` (with `-J <hops>` / `-p PORT` / `user@` / login markers as for ssh_exec; `jump` works as for ssh_exec), or a grant with a matching command pattern covers it. LOCAL paths must be INSIDE the project directory (relative paths start in your working directory; no `..`, no symlinks that leave the project; a download never overwrites through a symlink; the target directory must exist); a directory needs `recursive: true` and must contain no symlinks. REMOTE paths are literal names for the sftp server: no globs (`* ? [ ] { }`), no spaces or control characters, not starting with `-`, no shell expansion; transfer several files with several calls or one directory with `recursive`. Transfers are limited by what scp does; the result reports the bytes transferred. Config files that need secret values do not go through ssh_copy: use `files` of ssh_exec. If access is pending or denied, tell the user and wait; do not try other ways to move the file.",
+            "description": "Copy ONE file (or one directory with `recursive`) between this machine and a remote host through the system `scp -s` (sftp protocol; `legacy_scp` for hosts without an SFTP server, e.g. dropbear/OpenWrt). Use this for EVERY file transfer instead of `scp`, `sftp`, `rsync` or `ssh ... cat` in your own shell or in run_with_secrets (refused there). The host, login (key, password, ssh-agent), host key handling and approval work exactly as for ssh_exec (see there; you pass no ssh options and never see keys or passwords). The USER approves the transfer as the string `scp-up <host>:<remote path> <local path>` or `scp-down <host>:<remote path> <local path>` (with `-J <hops>` / `-p PORT` / `user@` / login markers as for ssh_exec; `jump` works as for ssh_exec), or a grant with a matching command pattern covers it. LOCAL paths must be INSIDE the project directory (relative paths start in your working directory; no `..`, no symlinks that leave the project; a download never overwrites through a symlink; the target directory must exist); a directory needs `recursive: true` and must contain no symlinks. REMOTE paths are literal names for the sftp server: no globs (`* ? [ ] { }`), no spaces or control characters, not starting with `-`, no shell expansion; transfer several files with several calls or one directory with `recursive`. Transfers are limited by what scp does; the result reports the bytes transferred. Config files that need secret values do not go through ssh_copy: use `files` of ssh_exec. If access is pending or denied, tell the user and wait; do not try other ways to move the file.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -466,6 +466,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
                     "direction": {"type": "string", "enum": ["upload", "download"], "description": "upload: local_path -> remote_path; download: remote_path -> local_path."},
                     "local_path": {"type": "string", "description": "Path on this machine, inside the project directory (relative: to your working directory). Upload: the existing file or directory to send. Download: the target file name, or an existing directory (the file lands inside it under its remote name); its directory must exist."},
                     "remote_path": {"type": "string", "description": "Literal path on the remote host (absolute, or relative to the login directory). No globs, no spaces."},
+                    "legacy_scp": {"type": "boolean", "description": "Use the legacy SCP protocol (`scp -O`) for hosts without an SFTP server, e.g. dropbear/OpenWrt (default false). The remote login shell must be a POSIX shell."},
                     "recursive": {"type": "boolean", "description": "Copy a directory tree (default false). Needed for directories; the local tree must contain no symlinks."},
                     "user": {"type": "string", "description": "Remote user (default: from the ssh config, or the password login item's user). A vault password login is only used if its user name equals this, so omit it unless the task needs a specific user."},
                     "port": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Remote port (default: from the ssh config)."},
@@ -949,6 +950,9 @@ struct CopyArgs {
     /// Copy directories.
     #[serde(default)]
     recursive: bool,
+    /// The legacy SCP protocol (`scp -O`).
+    #[serde(default)]
+    legacy_scp: bool,
     /// Login user.
     user: Option<String>,
     /// ssh port.
@@ -2635,7 +2639,7 @@ impl State {
     /// `ssh_copy` (ADR 0038, X4): one file or directory through `scp -s`; the local side stays
     /// inside the project directory.
     async fn ssh_copy(&self, a: CopyArgs) -> ToolOut {
-        use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope};
+        use sesa_client::ssh_copy::{CopyRequest, Direction, LocalScope, NO_SFTP_HINT};
         let proxy = match parse_proxy(a.proxy.as_deref()) {
             Ok(p) => p,
             Err(m) => return ToolOut::err(m),
@@ -2675,6 +2679,7 @@ impl State {
             local_path: a.local_path,
             remote_path: a.remote_path.clone(),
             recursive: a.recursive,
+            legacy_scp: a.legacy_scp,
         };
         match Box::pin(sesa_client::ssh_copy::ssh_copy(&c, spec, &scope, req)).await {
             Ok(out) => match out.result {
@@ -2699,6 +2704,10 @@ impl State {
                         "the transfer failed\n".to_owned()
                     };
                     r.text = format!("{head}{}", r.text);
+                    if o.warnings.iter().any(|w| w == NO_SFTP_HINT) {
+                        r.text.push('\n');
+                        r.text.push_str(NO_SFTP_HINT);
+                    }
                     if let Some(n) = &timeout_note {
                         r.text.push('\n');
                         r.text.push_str(n);
@@ -3489,6 +3498,17 @@ mod tests {
             }))
             .is_ok()
         );
+        assert_eq!(props["legacy_scp"]["type"], "boolean");
+        let parse = |v: Value| serde_json::from_value::<CopyArgs>(v).map(|a| a.legacy_scp);
+        let mut args = json!({
+            "host": "h", "direction": "upload", "local_path": "a", "remote_path": "/b",
+            "reason": "r"
+        });
+        assert!(!parse(args.clone()).unwrap());
+        args["legacy_scp"] = json!(true);
+        assert!(parse(args.clone()).unwrap());
+        args["legacy_scp"] = json!("yes");
+        assert!(parse(args).is_err());
         // no ssh options, no secrets
         assert!(
             serde_json::from_value::<CopyArgs>(json!({
