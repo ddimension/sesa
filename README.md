@@ -37,7 +37,7 @@ scripts/install.sh          # copies sesa and sesad to ~/bin
 scripts/clean.sh            # cleanup (incremental, old versions)
 ```
 
-**Debian / Ubuntu (amd64), APT repository:** every release is published in the signed APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (suite `trixie`), so `apt upgrade` updates sesa:
+**Debian / Ubuntu (amd64 and arm64), APT repository:** every release is published in the signed APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) (suite `trixie`), so `apt upgrade` updates sesa:
 
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/ddimension-archive-keyring.gpg \
@@ -52,9 +52,11 @@ EOF
 sudo apt update && sudo apt install sesa sesa-gui
 ```
 
-**Debian / Ubuntu (amd64), single files:** the release page and `scripts/build-deb.sh` provide `sesa_X.Y.Z_amd64.deb` with the static `sesa` and `sesad` in `/usr/bin`, the credential helper links, the polkit policy for quick unlock, a systemd user unit (`sesad.service`, not enabled: `systemctl --user enable --now sesad`) and the static binaries for `sesa remote add`. Install it together with `sesa-gui_X.Y.Z_amd64.deb` (`sudo apt install ./sesa_X.Y.Z_amd64.deb ./sesa-gui_X.Y.Z_amd64.deb`): the daemon trusts the GUI because `sesa-gui` lies next to `sesad` in `/usr/bin` ([ADR 0035](docs/adr/0035-debian-package.md)).
+**Debian / Ubuntu (amd64 and arm64), single files:** the release page and `scripts/build-deb.sh` provide `sesa_X.Y.Z_amd64.deb` and `sesa_X.Y.Z_arm64.deb` with the static `sesa` and `sesad` in `/usr/bin`, the credential helper links, the polkit policy for quick unlock, a systemd user unit (`sesad.service`, not enabled: `systemctl --user enable --now sesad`) and the static binaries for `sesa remote add`. Install it together with `sesa-gui_X.Y.Z_amd64.deb` (on arm64 use the `_arm64` files) (`sudo apt install ./sesa_X.Y.Z_amd64.deb ./sesa-gui_X.Y.Z_amd64.deb`): the daemon trusts the GUI because `sesa-gui` lies next to `sesad` in `/usr/bin` ([ADR 0035](docs/adr/0035-debian-package.md)).
 
-**AlmaLinux 10 / EL10 (x86_64), RPM from the release page:** `sesa-X.Y.Z-1.el10.x86_64.rpm` has the same content as the Debian package (static `sesa` and `sesad`, credential helper links, polkit policy, `sesad.service` user unit, remote bundle); `sesa-gui-X.Y.Z-1.el10.x86_64.rpm` is the desktop front end (needs EPEL for the tray library). There is no dnf repository; update by installing the newer files.
+**Linux arm64:** `sesa remote add` from an arm64 machine installs on arm64 hosts only, and from an x86_64 machine on x86_64 hosts only; each package ships the static binaries of its own architecture.
+
+**AlmaLinux 10 / EL10 (x86_64 and aarch64), RPM from the release page:** `sesa-X.Y.Z-1.el10.x86_64.rpm` has the same content as the Debian package (static `sesa` and `sesad`, credential helper links, polkit policy, `sesad.service` user unit, remote bundle); `sesa-gui-X.Y.Z-1.el10.x86_64.rpm` is the desktop front end (needs EPEL for the tray library). On arm64 use the `aarch64` files. There is no dnf repository; update by installing the newer files.
 
 ```sh
 sudo dnf install epel-release            # only needed for sesa-gui
@@ -62,10 +64,10 @@ sudo dnf install ./sesa-X.Y.Z-1.el10.x86_64.rpm ./sesa-gui-X.Y.Z-1.el10.x86_64.r
 systemctl --user enable --now sesad
 ```
 
-**Windows 11 (x64), MSI from the [releases page](https://github.com/ddimension/sesa/releases):** download `sesa_X.Y.Z_x64.msi` and run it (administrator rights needed). The MSI is **not signed** yet: SmartScreen shows "Windows protected your PC" (More info, Run anyway) and UAC names an unknown publisher; compare the file with `SHA256SUMS` of the release first (`Get-FileHash .\sesa_X.Y.Z_x64.msi`). It installs into `C:\Program Files\sesa`:
+**Windows 11 (x64 and arm64), MSI from the [releases page](https://github.com/ddimension/sesa/releases):** download `sesa_X.Y.Z_x64.msi` (arm64: `sesa_X.Y.Z_arm64.msi`) and run it (administrator rights needed). The MSI is **not signed** yet: SmartScreen shows "Windows protected your PC" (More info, Run anyway) and UAC names an unknown publisher; compare the file with `SHA256SUMS` of the release first (`Get-FileHash .\sesa_X.Y.Z_x64.msi`). It installs into `C:\Program Files\sesa`:
 
 - `sesa-gui.exe` (with a Start menu shortcut), `sesad.exe`, `sesa.exe`, and `sesa-askpass.exe`, `git-credential-sesa.exe`, `docker-credential-sesa.exe` (`sesa.exe` under other names),
-- the static Linux `sesa`/`sesad` that `sesa remote add` copies to hosts,
+- the static x86_64 Linux `sesa`/`sesad` that `sesa remote add` copies to hosts (also in the arm64 MSI),
 - the folder on the system `PATH`, the WebView2 runtime if it is missing (downloaded by Microsoft's bootstrapper), and a scheduled task that starts `sesad` when you log on.
 
 First steps: open a new terminal (for the new `PATH`), start **sesa** from the Start menu (it starts `sesad` if needed), add your server and account there, then connect your agent with `sesa integrate claude-code`. Install [Git for Windows](https://git-scm.com/download/win) as well: agents write POSIX shell syntax, and `run_with_secrets` uses Git Bash when it is present (`[exec] shell`, [ADR 0040](docs/adr/0040-windows-11-support.md)). The ssh tools need the Windows feature "OpenSSH Client". Details: [docs/operations.md](docs/operations.md#install-upgrade-and-remove-on-windows). Step-by-step guide: [docs/install-windows.md](docs/install-windows.md); further checks: [manual test plan](docs/windows-testing.md).

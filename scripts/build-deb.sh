@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the Debian package `sesa` (static sesa + sesad, polkit policy, user unit) with dpkg-deb.
 # Usage: scripts/build-deb.sh [--source DIR] [--out DIR] [--ci]
-#   --source DIR  directory with the static sesa, sesad and SHA256SUMS (default $SESA_RELEASE_ROOT/latest/linux-x86_64-musl)
-#   --out DIR     output directory (default $SESA_RELEASE_ROOT/<version>+<hash>/linux-x86_64-deb)
+#   --source DIR  directory with the static sesa, sesad and SHA256SUMS (default $SESA_RELEASE_ROOT/latest/linux-<host arch>-musl)
+#   --out DIR     output directory (default $SESA_RELEASE_ROOT/<version>+<hash>/linux-<arch>-deb)
+#   The package architecture (x86_64 or aarch64) follows the binaries in --source.
 #   --ci          no colors; the only stdout line is the path of the .deb; no lintian
 set -euo pipefail
 
@@ -36,8 +37,9 @@ VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/
 if HASH="$(git rev-parse --short HEAD 2>/dev/null)"; then FULL_VERSION="$VERSION+$HASH"; else FULL_VERSION="$VERSION"; fi
 
 R="$SESA_RELEASE_ROOT"
-SOURCE="${SOURCE:-$R/latest/linux-x86_64-musl}"
-OUT="${OUT:-$R/$FULL_VERSION/linux-x86_64-deb}"
+HOST_ARCH="$(uname -m)"
+[ "$HOST_ARCH" != arm64 ] || HOST_ARCH=aarch64
+SOURCE="${SOURCE:-$R/latest/linux-$HOST_ARCH-musl}"
 [ -d "$SOURCE" ] || fail "Source directory missing: $SOURCE (run scripts/build-static.sh)"
 
 # The binaries must be static and match the SHA256SUMS of the source directory.
@@ -51,11 +53,25 @@ for bin in sesa sesad; do
   grep -Eq "^[0-9a-f]{64} [ *]$bin\$" "$SOURCE/SHA256SUMS" || fail "$bin is not listed in $SOURCE/SHA256SUMS"
 done
 
+# The package architecture is the one of the binaries (not of this machine).
+ARCH=""
+for bin in sesa sesad; do
+  case "$(file -bL "$SOURCE/$bin")" in
+    *x86-64*) bin_arch=x86_64 ;;
+    *"ARM aarch64"*) bin_arch=aarch64 ;;
+    *) fail "unsupported architecture of $SOURCE/$bin: $(file -bL "$SOURCE/$bin")" ;;
+  esac
+  [ -z "$ARCH" ] || [ "$ARCH" = "$bin_arch" ] || fail "sesa and sesad in $SOURCE have different architectures"
+  ARCH="$bin_arch"
+done
+OUT="${OUT:-$R/$FULL_VERSION/linux-$ARCH-deb}"
+DEB_ARCH=amd64
+[ "$ARCH" = x86_64 ] || DEB_ARCH=arm64
 mkdir -p "$R/cache" "$OUT"
 STAGE="$(mktemp -d "$R/cache/deb.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/pkg"
-REMOTE="usr/lib/sesa/remote/linux-x86_64-musl"
+REMOTE="usr/lib/sesa/remote/linux-$ARCH-musl"
 install -d -m 0755 "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/polkit-1/actions" "$PKG/usr/lib/systemd/user" \
   "$PKG/usr/share/doc/sesa" "$PKG/$REMOTE"
 
@@ -127,7 +143,7 @@ SIZE_KB="$(du -sk --apparent-size --exclude=DEBIAN "$PKG" | cut -f1)"
 cat > "$PKG/DEBIAN/control" <<CTRL
 Package: sesa
 Version: $VERSION
-Architecture: amd64
+Architecture: $DEB_ARCH
 Maintainer: sesa project <sesa@users.noreply.github.com>
 Installed-Size: $SIZE_KB
 Recommends: polkitd
@@ -147,7 +163,7 @@ Description: approval-based secret access for AI agents (CLI and daemon)
 CTRL
 chmod 0644 "$PKG/DEBIAN/control"
 
-DEB="$OUT/sesa_${VERSION}_amd64.deb"
+DEB="$OUT/sesa_${VERSION}_$DEB_ARCH.deb"
 info "Building $DEB"
 dpkg-deb --root-owner-group -Zxz --build "$PKG" "$DEB" >&2
 (cd "$OUT" && sha256sum "$(basename "$DEB")" > SHA256SUMS)

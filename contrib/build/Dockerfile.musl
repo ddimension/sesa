@@ -1,5 +1,6 @@
-# Build container for the fully static server binaries (sesa, sesad) for x86_64-unknown-linux-musl.
-# Alpine = musl libc; the binaries run on any Linux x86_64 host regardless of its glibc.
+# Build container for the fully static server binaries (sesa, sesad) for <arch>-unknown-linux-musl
+# (x86_64 or aarch64, the architecture of the build host; the base image is multi-arch).
+# Alpine = musl libc; the binaries run on any Linux host of that architecture regardless of its glibc.
 # Build: scripts/build-static.sh (tag sesa-build-musl:alpine). See docs/operations.md.
 # Official Docker library image; LIBRARY is the registry mirror (scripts/docker-image.sh tries
 # several, anonymous pulls are rate limited on shared CI runners).

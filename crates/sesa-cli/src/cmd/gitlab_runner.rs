@@ -3,6 +3,7 @@
 //! `config.toml` (comment-preserving), applies them on request and prints the `.gitlab-ci.yml`
 //! snippets. The runner is never restarted; it reloads `config.toml` itself.
 
+use super::remote::probe::BUNDLE_DIR;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -484,17 +485,17 @@ pub async fn run(ctx: &Ctx, a: &GitlabRunnerArgs) -> Res<u8> {
                 Ok(b)
             }) {
                 Ok(h) if is_dynamic_elf(&h) == Some(true) => println!(
-                    "warning: {} is dynamically linked; job images need the static build (linux-x86_64-musl)",
+                    "warning: {} is dynamically linked; job images need the static build ({BUNDLE_DIR})",
                     plan.bin_host.display()
                 ),
                 Ok(h) if is_dynamic_elf(&h).is_none() => println!(
-                    "warning: {} is not a Linux x86-64/ELF64 executable",
+                    "warning: {} is not a Linux ELF64 executable (64-bit, little-endian)",
                     plan.bin_host.display()
                 ),
                 _ => {}
             },
             Err(_) => println!(
-                "warning: {} does not exist; install the static sesa build there (linux-x86_64-musl)",
+                "warning: {} does not exist; install the static sesa build there ({BUNDLE_DIR})",
                 plan.bin_host.display()
             ),
         }

@@ -2,7 +2,7 @@
 
 This guide takes a Windows 11 machine from nothing to Claude Code using secrets through sesa. It follows the steps of the first real installation (sesa 0.4.0). Background and all options: [howto](howto.md), [ADR 0040](adr/0040-windows-11-support.md). Linux: [install-linux.md](install-linux.md).
 
-What you need: Windows 11 x64, an administrator account for the installation, the account you work with (a standard user is fine and recommended), and a Vaultwarden or Bitwarden account.
+What you need: Windows 11 (x64 or arm64; on arm64 take the `_arm64` files where this guide says `_x64`), an administrator account for the installation, the account you work with (a standard user is fine and recommended), and a Vaultwarden or Bitwarden account.
 
 ## 1. Prerequisites
 
@@ -24,7 +24,7 @@ Why: agents (Claude Code) write POSIX shell syntax; sesa runs their command stri
 
 ## 2. Install sesa
 
-1. Download `sesa_X.Y.Z_x64.msi` and `SHA256SUMS` from the [releases page](https://github.com/ddimension/sesa/releases).
+1. Download `sesa_X.Y.Z_x64.msi` (arm64: `sesa_X.Y.Z_arm64.msi`; if the x64 version is installed on an arm64 machine, uninstall it first) and `SHA256SUMS` from the [releases page](https://github.com/ddimension/sesa/releases).
 2. Compare the checksum:
 
    ```powershell

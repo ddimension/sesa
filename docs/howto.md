@@ -56,7 +56,7 @@ Step-by-step guides from zero, including Claude Code: [Linux](install-linux.md),
 
 A tag `vX.Y.Z` publishes a release with these assets (details: [release.md](release.md)):
 
-**Debian / Ubuntu (amd64), recommended:** the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) carries every release (`sesa`: `sesad` + `sesa` in `/usr/bin`, polkit policy, systemd user unit; `sesa-gui`); updates come with `apt upgrade`:
+**Debian / Ubuntu (amd64 and arm64), recommended:** the APT repository [ddimension/debian_repository](https://github.com/ddimension/debian_repository) carries every release (`sesa`: `sesad` + `sesa` in `/usr/bin`, polkit policy, systemd user unit; `sesa-gui`); updates come with `apt upgrade`:
 
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/ddimension-archive-keyring.gpg \
@@ -77,10 +77,10 @@ Without the repository, from the release page:
 
 | Asset | Contents |
 | --- | --- |
-| `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `sesa`, `sesad` (glibc 2.39 or newer) |
-| `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` | fully static `sesa`, `sesad` (any Linux x86_64, also what `sesa remote add` copies to servers) |
-| `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` | the desktop GUI |
-| `sesa_X.Y.Z_x64.msi`, Windows `.zip` | Windows 11: CLI, daemon, GUI and helpers ([below](#windows-11)) |
+| `sesa-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` (also `aarch64`) | `sesa`, `sesad` (glibc 2.39 or newer) |
+| `sesa-X.Y.Z-x86_64-unknown-linux-musl.tar.gz` | fully static `sesa`, `sesad` (any Linux x86_64; also built for `aarch64`; also what `sesa remote add` copies to servers) |
+| `sesa-gui_X.Y.Z_amd64.deb`, `sesa-gui_X.Y.Z_amd64.AppImage` (arm64: `_arm64.deb`, `_aarch64.AppImage`) | the desktop GUI |
+| `sesa_X.Y.Z_x64.msi` and `_arm64.msi`, Windows `.zip` | Windows 11: CLI, daemon, GUI and helpers ([below](#windows-11)) |
 | `SHA256SUMS`, `*.cdx.json` | checksums and SBOMs |
 
 ```bash

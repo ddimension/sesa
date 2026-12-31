@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds the fully static server binaries (sesa, sesad) for x86_64-unknown-linux-musl in the Docker
-# build container (contrib/build/Dockerfile.musl, Alpine). They run on any Linux x86_64 host and are
-# what `sesa remote add|upgrade` copies to remote hosts.
+# Builds the fully static server binaries (sesa, sesad) for <arch>-unknown-linux-musl (the host's
+# architecture, x86_64 or aarch64) in the Docker build container (contrib/build/Dockerfile.musl, Alpine).
+# They run on any Linux host of that architecture and are what `sesa remote add|upgrade` copies.
 # Usage: scripts/build-static.sh [--release|--debug] [--ci]
-#   Output: $SESA_RELEASE_ROOT/<version>/linux-x86_64-musl/{sesa,sesad,SHA256SUMS}
+#   Output: $SESA_RELEASE_ROOT/<version>/linux-<arch>-musl/{sesa,sesad,SHA256SUMS}
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -50,7 +50,14 @@ fi
 VERSION="$(awk '/^\[workspace.package\]/{f=1;next} /^\[/{f=0} f && /^version *=/{gsub(/[" ]/,"",$0); sub(/^version=/,"",$0); print; exit}' Cargo.toml)"
 [ -n "$VERSION" ] || fail "Version not found in Cargo.toml"
 if HASH="$(git rev-parse --short HEAD 2>/dev/null)"; then FULL_VERSION="$VERSION+$HASH"; else FULL_VERSION="$VERSION"; fi
-DEST="$R/$FULL_VERSION/linux-x86_64-musl"
+# Native build only: the container has the architecture of the host.
+ARCH="$(uname -m)"
+case "$ARCH" in
+  x86_64 | aarch64) ;;
+  arm64) ARCH=aarch64 ;;
+  *) fail "unsupported architecture: $ARCH" ;;
+esac
+DEST="$R/$FULL_VERSION/linux-$ARCH-musl"
 
 CARGO_FLAGS=""
 [ "$PROFILE" = release ] && CARGO_FLAGS="--release"
@@ -60,7 +67,7 @@ CARGO_FLAGS=""
 # The project is mounted read-only; strip keeps the binaries small for the copy to remote hosts.
 info "Building sesa and sesad (static, musl, $PROFILE) in $IMAGE"
 docker run --rm -u "$(id -u):$(id -g)" \
-  -e HOME=/tmp -e RUSTUP_TOOLCHAIN=1.101.0-x86_64-unknown-linux-musl \
+  -e HOME=/tmp -e RUSTUP_TOOLCHAIN="1.101.0-$ARCH-unknown-linux-musl" \
   -e CARGO_HOME="$R/cache/cargo-home-musl" -e CARGO_TARGET_DIR="$MUSL_TARGET" \
   -e CARGO_PROFILE_RELEASE_STRIP=symbols \
   -e SESA_BUILD_ID="${HASH:-}" \

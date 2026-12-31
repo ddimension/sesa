@@ -6,6 +6,9 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Build-only run (no tag, nothing is published): builds and checks every artifact of the version on
+  # the selected branch, e.g. to try new platforms before a release. The release and winget jobs are skipped.
+  workflow_dispatch:
   # Called by the CI workflow after it tagged a new version on main (tags pushed with GITHUB_TOKEN do not
   # trigger workflows, so CI calls this one directly).
   workflow_call:
@@ -47,7 +50,8 @@ jobs:
       - name: Tag must equal the workspace version
         id: v
         env:
-          TAG: ${{ inputs.tag || github.ref_name }}
+          # a build-only run has no tag: only the version declarations are checked
+          TAG: ${{ inputs.tag || (github.event_name != 'workflow_dispatch' && github.ref_name || '') }}
         run: |
           version="$(scripts/check-version.sh "$TAG")"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -59,10 +63,19 @@ jobs:
           path: release-notes/notes.md
           if-no-files-found: error
 
+  # The Linux jobs run natively once per architecture (no cross compiling).
   build-gnu:
-    name: sesa + sesad (x86_64-unknown-linux-gnu)
+    name: sesa + sesad (${{ matrix.arch }}-unknown-linux-gnu)
     needs: verify
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +87,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: release-gnu
+          shared-key: release-gnu-${{ matrix.arch }}
           cache-directories: ${{ runner.temp }}/sesa/cache/target
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # scripts/build.sh builds the workspace in release mode and copies sesa and sesad to $SESA_RELEASE_ROOT/<version>/<platform>.
@@ -88,22 +101,31 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           DEST: ${{ steps.build.outputs.dest }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          name="sesa-$VERSION-x86_64-unknown-linux-gnu"
+          name="sesa-$VERSION-$ARCH-unknown-linux-gnu"
           mkdir -p "dist/$name"
           cp "$DEST/sesa" "$DEST/sesad" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: asset-gnu
+          name: asset-gnu-${{ matrix.arch }}
           path: dist/*.tar.gz
           if-no-files-found: error
 
   build-musl:
-    name: sesa + sesad (x86_64-unknown-linux-musl, static)
+    name: sesa + sesad (${{ matrix.arch }}-unknown-linux-musl, static)
     needs: verify
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +145,9 @@ jobs:
         env:
           VERSION: ${{ needs.verify.outputs.version }}
           DEST: ${{ steps.build.outputs.dest }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          name="sesa-$VERSION-x86_64-unknown-linux-musl"
+          name="sesa-$VERSION-$ARCH-unknown-linux-musl"
           mkdir -p "dist/$name"
           cp "$DEST/sesa" "$DEST/sesad" LICENSE README.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
@@ -135,7 +158,7 @@ jobs:
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: asset-musl
+          name: asset-musl-${{ matrix.arch }}
           path: |
             dist/*.tar.gz
             dist/*.deb
@@ -143,9 +166,17 @@ jobs:
           if-no-files-found: error
 
   build-gui:
-    name: sesa-gui (.deb, .AppImage, .rpm)
+    name: sesa-gui (.deb, .AppImage, .rpm, ${{ matrix.arch }})
     needs: verify
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -170,7 +201,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: release-gui
+          shared-key: release-gui-${{ matrix.arch }}
           workspaces: crates/sesa-gui
           cache-directories: ${{ runner.temp }}/sesa/cache/target-gui
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -219,20 +250,32 @@ jobs:
           [ "$(find dist -maxdepth 1 -name '*.rpm' | wc -l)" -eq 1 ] || { echo "expected exactly one .rpm" >&2; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: asset-gui
+          name: asset-gui-${{ matrix.arch }}
           path: |
             dist/*.deb
             dist/*.AppImage
             dist/*.rpm
           if-no-files-found: error
 
-  # Windows 11 (ADR 0040): sesa_<version>_x64.msi (unsigned) and a zip with the plain programs. A broken MSI
-  # (silent install and uninstall on the runner) blocks the release.
+  # Windows 11 (ADR 0040): sesa_<version>_<x64|arm64>.msi (unsigned) and a zip with the plain programs, each
+  # built natively. A broken MSI (silent install and uninstall on the runner) blocks the release.
   build-windows:
-    name: Windows MSI (x86_64-pc-windows-msvc)
-    # build-musl: the MSI ships its static binaries for `sesa remote`
+    name: Windows MSI (${{ matrix.target }})
+    # build-musl: the MSI ships its static x86_64 binaries for `sesa remote` (also the arm64 MSI)
     needs: [verify, build-musl]
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            cache: windows-msi
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            cache: windows-msi-arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     steps:
       - name: Configure git
@@ -255,7 +298,7 @@ jobs:
         run: rustup toolchain install --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: windows-msi
+          shared-key: ${{ matrix.cache }}
           workspaces: |
             .
             crates/sesa-gui
@@ -268,9 +311,19 @@ jobs:
         run: |
           npm ci --prefix .github/tauri-cli --no-audit --no-fund
           echo "$GITHUB_WORKSPACE/.github/tauri-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      # `ring` assembles with clang on Windows arm64; the runner image has LLVM, not necessarily on PATH.
+      - name: Find clang
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            $llvm = Join-Path $env:ProgramFiles 'LLVM\bin'
+            if (-not (Test-Path (Join-Path $llvm 'clang.exe'))) { throw 'clang not found' }
+            $llvm >> $env:GITHUB_PATH
+          }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: asset-musl
+          name: asset-musl-x86_64
           path: ${{ runner.temp }}/asset-musl
       - name: Unpack the static Linux binaries
         shell: pwsh
@@ -284,7 +337,9 @@ jobs:
           "SESA_MUSL_DIR=$env:RUNNER_TEMP\asset-musl\$name" >> $env:GITHUB_ENV
       - name: Build the MSI
         shell: pwsh
-        run: ./scripts/build-msi.ps1 -OutDir dist -MuslDir $env:SESA_MUSL_DIR
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: ./scripts/build-msi.ps1 -Arch $env:ARCH -OutDir dist -MuslDir $env:SESA_MUSL_DIR
       - name: Install, verify, uninstall
         shell: pwsh
         run: |
@@ -298,6 +353,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
           if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
             echo "::notice::TAURI_SIGNING_PRIVATE_KEY is not set; the MSI is not signed for in-app updates"
@@ -306,19 +362,19 @@ jobs:
           # --app-version: clients require the signature to name the version (requireSignedVersion).
           # A failed signature must not block the release: without .sig there is no latest.json, so
           # clients simply see no in-app update (they never accept an unsigned one).
-          if ! tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_x64.msi"; then
-            rm -f "dist/sesa_${VERSION}_x64.msi.sig"
-            echo "::warning::signing the MSI for in-app updates failed (key or password secret); released without .sig and latest.json"
+          if ! tauri signer sign --app-version "$VERSION" "dist/sesa_${VERSION}_$ARCH.msi"; then
+            rm -f "dist/sesa_${VERSION}_$ARCH.msi.sig"
+            echo "::warning::signing the $ARCH MSI for in-app updates failed (key or password secret); released without its .sig and latest.json entry"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: msi-logs-release
+          name: msi-logs-release-${{ matrix.arch }}
           path: msi-logs
           if-no-files-found: ignore
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: asset-windows
+          name: asset-windows-${{ matrix.arch }}
           path: |
             dist/*.msi
             dist/*.msi.sig
@@ -327,9 +383,17 @@ jobs:
 
   # Installs both RPMs in an AlmaLinux 10 container (EPEL for the GUI dependencies); a broken package blocks the release.
   smoke-rpm:
-    name: RPM install check (AlmaLinux 10)
+    name: RPM install check (AlmaLinux 10, ${{ matrix.arch }})
     needs: [build-musl, build-gui]
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -337,12 +401,14 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: asset-*
+          pattern: asset-{musl,gui}-${{ matrix.arch }}
           path: artifacts
       - name: Install both RPMs in almalinux:10
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          sesa_rpm="$(find artifacts/asset-musl -name 'sesa-[0-9]*.rpm')"
-          gui_rpm="$(find artifacts/asset-gui -name 'sesa-gui-*.rpm')"
+          sesa_rpm="$(find "artifacts/asset-musl-$ARCH" -name 'sesa-[0-9]*.rpm')"
+          gui_rpm="$(find "artifacts/asset-gui-$ARCH" -name 'sesa-gui-*.rpm')"
           scripts/smoke-rpm.sh "$sesa_rpm" "$gui_rpm"
 
   sbom:
@@ -383,7 +449,9 @@ jobs:
             cp crates/sesa-gui/sbom.json "dist/sesa-gui-$VERSION$2.cdx.json"
           }
           generate x86_64-unknown-linux-gnu ""
+          generate aarch64-unknown-linux-gnu -aarch64-unknown-linux-gnu
           generate x86_64-pc-windows-msvc -x86_64-pc-windows-msvc
+          generate aarch64-pc-windows-msvc -aarch64-pc-windows-msvc
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -394,6 +462,7 @@ jobs:
   release:
     name: publish GitHub release
     needs: [verify, build-gnu, build-musl, build-gui, build-windows, smoke-rpm, sbom]
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -419,8 +488,10 @@ jobs:
           mkdir -p release-assets
           find artifacts -type f -exec cp {} release-assets/ \;
           sig="release-assets/sesa_${VERSION}_x64.msi.sig"
+          arm64_sig="release-assets/sesa_${VERSION}_arm64.msi.sig"
+          [ -f "$arm64_sig" ] || arm64_sig=""
           if [ -f "$sig" ]; then
-            scripts/latest-json.sh "$VERSION" "$sig" release-notes/notes.md > release-assets/latest.json
+            scripts/latest-json.sh "$VERSION" "$sig" release-notes/notes.md "" "$arm64_sig" > release-assets/latest.json
           fi
           cd release-assets
           sha256sum -- * > ../SHA256SUMS
@@ -495,6 +566,20 @@ jobs:
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
             throw 'wingetcreate.exe is not signed by Microsoft'
           }
-          $url = "https://github.com/$env:REPO/releases/download/v$env:VERSION/sesa_$($env:VERSION)_x64.msi"
-          & $tool update ddimension.sesa --version $env:VERSION --urls $url --submit
+          $base = "https://github.com/$env:REPO/releases/download/v$env:VERSION/sesa_$($env:VERSION)"
+          $urls = @("$($base)_x64.msi")
+          # `update` needs exactly one URL per installer of the published manifest, so the arm64 MSI is only
+          # passed once the newest manifest lists an arm64 installer (added by hand once, docs/release.md).
+          $dir = 'repos/microsoft/winget-pkgs/contents/manifests/d/ddimension/sesa'
+          $newest = gh api $dir --jq '.[] | select(.type == "dir") | .name' |
+            Where-Object { $_ -match '^\d+(\.\d+)+$' } | Sort-Object { [version]$_ } | Select-Object -Last 1
+          if (-not $newest) { throw 'no version found in the winget-pkgs manifests of ddimension.sesa' }
+          $manifest = gh api -H 'Accept: application/vnd.github.raw+json' "$dir/$newest/ddimension.sesa.installer.yaml"
+          if ($LASTEXITCODE -ne 0) { throw "cannot read the installer manifest of $newest" }
+          if ($manifest -match 'Architecture:\s*arm64') {
+            $urls += "$($base)_arm64.msi"
+          } else {
+            Write-Host '::warning::the winget manifest has no arm64 installer yet; only x64 is submitted (docs/release.md)'
+          }
+          & $tool update ddimension.sesa --version $env:VERSION --urls @urls --submit
           exit $LASTEXITCODE

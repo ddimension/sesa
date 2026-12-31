@@ -1,14 +1,17 @@
-# Builds the Windows 11 programs (x86_64-pc-windows-msvc, static CRT) and the MSI (ADR 0040 point 10).
+# Builds the Windows 11 programs (x86_64 or aarch64 pc-windows-msvc, static CRT) and the MSI (ADR 0040 point 10).
 # Runs on Windows only (CI: ci.yml and release.yml); locally, scripts/check-windows.sh cross-checks from Linux.
-# Usage: pwsh scripts/build-msi.ps1 [-OutDir dist] [-BuildRoot <dir outside the project>] [-MuslDir <dir>]
-# -MuslDir: the static Linux sesa and sesad (scripts/build-static.sh, or the release tarball) that
+# Usage: pwsh scripts/build-msi.ps1 [-Arch x64|arm64] [-OutDir dist] [-BuildRoot <dir outside the project>] [-MuslDir <dir>]
+# -Arch: the Windows architecture (default x64). arm64 needs clang on PATH (for the `ring` crate).
+# -MuslDir: the static x86_64 Linux sesa and sesad (also for arm64: remote hosts; scripts/build-static.sh, or the release tarball) that
 # `sesa remote add|upgrade` copies to remote hosts; installed to remote\linux-x86_64-musl. Without it the MSI
 # has no such folder and `sesa remote` needs --source on that machine.
 # Needs: rustup (rust-toolchain.toml), MSVC build tools, Node.js, the Tauri CLI (`tauri`, npm package
 # @tauri-apps/cli). The bundler downloads WiX 3 and the WebView2 bootstrapper itself.
-# Result in OutDir: sesa_<version>_x64.msi (unsigned) and sesa-<version>-x86_64-pc-windows-msvc.zip.
+# Result in OutDir: sesa_<version>_<arch>.msi (unsigned) and sesa-<version>-<target>.zip.
 [CmdletBinding()]
 param(
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch = 'x64',
     [string]$OutDir = 'dist',
     [string]$MuslDir = '',
     [string]$BuildRoot = $(if ($env:SESA_RELEASE_ROOT) { $env:SESA_RELEASE_ROOT } else { Join-Path $env:TEMP 'sesa' })
@@ -25,7 +28,7 @@ function Invoke-Checked {
 }
 
 $root = Split-Path -Parent $PSScriptRoot
-$target = 'x86_64-pc-windows-msvc'
+$target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $OutDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutDir)
 
 $manifest = Get-Content -Raw (Join-Path $root 'Cargo.toml')
@@ -104,7 +107,7 @@ try { Invoke-Checked tauri.cmd $tauriArgs } finally { Pop-Location }
 
 $built = @(Get-ChildItem -Path $bundle -Filter '*.msi')
 if ($built.Count -ne 1) { throw "expected exactly one MSI in $bundle, found $($built.Count)" }
-$msi = Join-Path $OutDir "sesa_${version}_x64.msi"
+$msi = Join-Path $OutDir "sesa_${version}_$Arch.msi"
 Copy-Item $built[0].FullName $msi
 
 Copy-Item (Join-Path $guiTarget "$target\release\sesa-gui.exe") $stage

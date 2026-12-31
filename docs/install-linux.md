@@ -1,6 +1,6 @@
 # Install sesa on Linux (from zero)
 
-This guide takes a Debian or Ubuntu desktop (amd64) from nothing to Claude Code using secrets through sesa. AlmaLinux / EL10 differs only in step 1. Background and all options: [howto](howto.md). Windows: [install-windows.md](install-windows.md).
+This guide takes a Debian or Ubuntu desktop (amd64 or arm64; on arm64 the file names end in `arm64` / `aarch64`) from nothing to Claude Code using secrets through sesa. AlmaLinux / EL10 differs only in step 1. Background and all options: [howto](howto.md). Windows: [install-windows.md](install-windows.md).
 
 What you need: a Linux desktop with a graphical session (GNOME, KDE, ...), `sudo`, and a Vaultwarden or Bitwarden account.
 
@@ -26,7 +26,7 @@ sudo apt update && sudo apt install sesa sesa-gui
 
 ```bash
 sudo dnf install epel-release            # for the tray library of sesa-gui
-sudo dnf install ./sesa-X.Y.Z-1.el10.x86_64.rpm ./sesa-gui-X.Y.Z-1.el10.x86_64.rpm
+sudo dnf install ./sesa-X.Y.Z-1.el10.x86_64.rpm ./sesa-gui-X.Y.Z-1.el10.x86_64.rpm # arm64: the .aarch64.rpm files
 ```
 
 The packages install `sesa`, `sesad` and `sesa-gui` into `/usr/bin`, the polkit policy for quick unlock and the systemd user unit `sesad.service`. Remove an older copy in `~/bin` or `~/.local/bin` (`sesa doctor` warns when one shadows `/usr/bin`).

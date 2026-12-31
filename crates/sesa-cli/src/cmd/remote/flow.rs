@@ -566,9 +566,10 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             });
             do_install = rel != ver::Relation::Newer && (rel.needs_upgrade() || sha_diff);
             if do_install {
-                if !matches!(p.arch.as_str(), "x86_64" | "amd64") {
+                if !probe::bundle_runs_on(&p.arch) {
                     return Err(err(format!(
-                        "the static binaries are x86_64 only, {host} is {}; install sesa there by hand and use --no-install",
+                        "the static binaries here ({}) do not run on {host} ({}); install sesa there by hand and use --no-install",
+                        probe::BUNDLE_DIR,
                         p.arch
                     )));
                 }

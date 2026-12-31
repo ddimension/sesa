@@ -2,6 +2,7 @@
 //! container access to the desktop daemon. Nothing is written: `devcontainer.json` is JSONC
 //! (comments), and a merge that loses the user's comments is worse than a paste.
 
+use super::remote::probe::BUNDLE_DIR;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -68,7 +69,7 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
     let bin_path = bin.clone().unwrap_or_else(|| {
         std::env::var_os("HOME").map_or_else(
             || PathBuf::from("/opt/sesa/bin/sesa"),
-            |h| PathBuf::from(h).join(".local/share/sesa/remote/linux-x86_64-musl/sesa"),
+            |h| PathBuf::from(h).join(".local/share/sesa/remote").join(BUNDLE_DIR).join("sesa"),
         )
     });
     let bin_note = match std::fs::File::open(&bin_path).and_then(|mut f| {
@@ -81,13 +82,13 @@ fn plan(ctx: &Ctx, sesa_bin: Option<&Path>, mount_dir: bool, style: Style) -> Pl
         Ok(h) => match super::gitlab_runner::is_dynamic_elf(&h) {
             Some(false) => None,
             Some(true) => Some(format!(
-                "{} is dynamically linked; container images need the static build (linux-x86_64-musl)",
+                "{} is dynamically linked; container images need the static build ({BUNDLE_DIR})",
                 bin_path.display()
             )),
-            None => Some(format!("{} is not a Linux x86-64 ELF64 executable", bin_path.display())),
+            None => Some(format!("{} is not a Linux ELF64 executable", bin_path.display())),
         },
         Err(_) => Some(format!(
-            "{} does not exist; install the static sesa build (`scripts/install.sh` puts it in ~/.local/share/sesa/remote/linux-x86_64-musl/) or pass --sesa-bin",
+            "{} does not exist; install the static sesa build (`scripts/install.sh` puts it in ~/.local/share/sesa/remote/{BUNDLE_DIR}/) or pass --sesa-bin",
             bin_path.display()
         )),
     };

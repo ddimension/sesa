@@ -4,6 +4,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- arm64 (aarch64) packages for Linux (`.deb`, `.rpm`, `.tar.gz`, AppImage; the debs also go to the
+  APT repository) and Windows (MSI, zip), built natively by the release workflow, with their own
+  SBOMs and an in-app update entry for Windows arm64. On Linux arm64, `sesa remote add` and the
+  container integrations use arm64 static binaries (`linux-aarch64-musl`); the Windows arm64 MSI
+  ships the x86_64 ones for remote hosts.
+- Build-only run of the release workflow (`workflow_dispatch`): builds and checks every artifact
+  without a tag and publishes nothing.
+
 ### Changed
 
 - Approving an `ssh` / `scp` command **Once** no longer needs a host or command pattern: the approval

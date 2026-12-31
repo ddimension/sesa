@@ -25,7 +25,7 @@ docker run --rm -e HAVE_GUI="$HAVE_GUI" -v "$DIR:/rpms:ro" "$IMAGE" bash -euo pi
   test "$(readlink /usr/bin/git-credential-sesa)" = sesa
   test -f /usr/share/polkit-1/actions/org.sesa.quick-unlock.policy
   test -f /usr/lib/systemd/user/sesad.service
-  (cd /usr/lib/sesa/remote/linux-x86_64-musl && sha256sum -c SHA256SUMS)
+  (cd "/usr/lib/sesa/remote/linux-$(uname -m)-musl" && sha256sum -c SHA256SUMS)
   rpm -V sesa
   if [ "$HAVE_GUI" = 1 ]; then
     dnf install -y /rpms/sesa-gui-*.rpm

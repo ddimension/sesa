@@ -1,6 +1,6 @@
 # Installs the MSI silently, checks what it installed, uninstalls it and checks that it is gone.
 # Changes the machine (Program Files, PATH, scheduled task): meant for throw-away CI runners.
-# Usage (elevated, not as SYSTEM): pwsh scripts/smoke-msi.ps1 -Msi dist/sesa_X.Y.Z_x64.msi [-LogDir logs] [-ExpectRemote]
+# Usage (elevated, not as SYSTEM): pwsh scripts/smoke-msi.ps1 -Msi dist/sesa_X.Y.Z_<x64|arm64>.msi [-LogDir logs] [-ExpectRemote]
 # -ExpectRemote: the MSI was built with -MuslDir and must hold the static Linux binaries for `sesa remote`.
 [CmdletBinding()]
 param(

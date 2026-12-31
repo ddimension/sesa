@@ -162,6 +162,23 @@ fn sha_hex(data: &[u8]) -> String {
     })
 }
 
+/// Directory of the static Linux binaries that come with this program. The Linux arm64 builds carry
+/// aarch64 binaries; every other build carries x86_64 ones (both Windows installers ship those).
+pub const BUNDLE_DIR: &str = if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "linux-aarch64-musl"
+} else {
+    "linux-x86_64-musl"
+};
+
+/// True if the binaries of [`BUNDLE_DIR`] run on a host that reports `arch` in `uname -m`.
+pub fn bundle_runs_on(arch: &str) -> bool {
+    if BUNDLE_DIR == "linux-aarch64-musl" {
+        matches!(arch, "aarch64" | "arm64")
+    } else {
+        matches!(arch, "x86_64" | "amd64")
+    }
+}
+
 /// Candidate directories, first match wins. The Unix system paths are never used on Windows:
 /// `\vol\...` and `\usr\...` there are directories any local user can create.
 pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
@@ -176,23 +193,23 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     // Windows: next to the installed programs (the desktop does not run these binaries).
     #[cfg(windows)]
     if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        v.push(d.join("remote").join("linux-x86_64-musl"));
+        v.push(d.join("remote").join(BUNDLE_DIR));
     }
     let root = std::env::var_os("SESA_RELEASE_ROOT").map(PathBuf::from);
     #[cfg(unix)]
     let root = root.or_else(|| Some(PathBuf::from("/vol/release/sesa")));
     if let Some(root) = root {
-        v.push(root.join("latest/linux-x86_64-musl"));
+        v.push(root.join("latest").join(BUNDLE_DIR));
     }
     if let Some(d) = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| crate::ctx::home_dir().map(|h| h.join(".local/share")))
     {
-        v.push(d.join("sesa/remote/linux-x86_64-musl"));
+        v.push(d.join("sesa/remote").join(BUNDLE_DIR));
     }
     // Shipped by the Debian package `sesa` (symlinks to /usr/bin/sesa and /usr/bin/sesad).
     #[cfg(unix)]
-    v.push(PathBuf::from("/usr/lib/sesa/remote/linux-x86_64-musl"));
+    v.push(Path::new("/usr/lib/sesa/remote").join(BUNDLE_DIR));
     v
 }
 
@@ -276,7 +293,7 @@ fn bundled_version(dir: &Path) -> Option<String> {
         return None;
     }
     let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bundled = exe_dir.join("remote").join("linux-x86_64-musl");
+    let bundled = exe_dir.join("remote").join(BUNDLE_DIR);
     let same = match (dir.canonicalize(), bundled.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -359,7 +376,7 @@ mod tests {
     fn candidates_end_with_the_deb_directory() {
         assert_eq!(
             source_candidates(None).last().unwrap(),
-            Path::new("/usr/lib/sesa/remote/linux-x86_64-musl")
+            &Path::new("/usr/lib/sesa/remote").join(BUNDLE_DIR)
         );
         // An explicit directory is the only candidate.
         assert_eq!(source_candidates(Some(Path::new("/x"))), vec![PathBuf::from("/x")]);

@@ -19,7 +19,9 @@ done
 
 # shellcheck source=scripts/env.sh
 source "$SCRIPT_DIR/env.sh"
-PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
+ARCH="$(uname -m)"
+[ "$ARCH" != arm64 ] || ARCH=aarch64
+PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')-$ARCH"
 SRC="$SESA_RELEASE_ROOT/latest/$PLATFORM"
 DEST="$HOME/bin"
 [ -d "$SRC" ] || { echo "Error: $SRC is missing, run scripts/build.sh first" >&2; exit 1; }
@@ -36,17 +38,17 @@ done
 
 # Static server binaries (R1b): `sesa remote add|upgrade` copies them to remote hosts. Kept next to the user data so that
 # the command works without the release root. Atomic: a temporary folder is renamed over the old one.
-STATIC_SRC="$SESA_RELEASE_ROOT/latest/linux-x86_64-musl"
+STATIC_SRC="$SESA_RELEASE_ROOT/latest/linux-$ARCH-musl"
 if [ -d "$STATIC_SRC" ]; then
   STATIC_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/sesa/remote"
   mkdir -p "$STATIC_DEST"
-  rm -rf "$STATIC_DEST/.linux-x86_64-musl.tmp.$$"
-  cp -r "$STATIC_SRC" "$STATIC_DEST/.linux-x86_64-musl.tmp.$$"
-  rm -rf "$STATIC_DEST/linux-x86_64-musl.old"
-  [ ! -d "$STATIC_DEST/linux-x86_64-musl" ] || mv "$STATIC_DEST/linux-x86_64-musl" "$STATIC_DEST/linux-x86_64-musl.old"
-  mv "$STATIC_DEST/.linux-x86_64-musl.tmp.$$" "$STATIC_DEST/linux-x86_64-musl"
-  rm -rf "$STATIC_DEST/linux-x86_64-musl.old"
-  [ "$CI" -eq 1 ] || echo "installed: $STATIC_DEST/linux-x86_64-musl (static binaries for remote hosts)" >&2
+  rm -rf "$STATIC_DEST/.linux-$ARCH-musl.tmp.$$"
+  cp -r "$STATIC_SRC" "$STATIC_DEST/.linux-$ARCH-musl.tmp.$$"
+  rm -rf "$STATIC_DEST/linux-$ARCH-musl.old"
+  [ ! -d "$STATIC_DEST/linux-$ARCH-musl" ] || mv "$STATIC_DEST/linux-$ARCH-musl" "$STATIC_DEST/linux-$ARCH-musl.old"
+  mv "$STATIC_DEST/.linux-$ARCH-musl.tmp.$$" "$STATIC_DEST/linux-$ARCH-musl"
+  rm -rf "$STATIC_DEST/linux-$ARCH-musl.old"
+  [ "$CI" -eq 1 ] || echo "installed: $STATIC_DEST/linux-$ARCH-musl (static binaries for remote hosts)" >&2
 fi
 
 # Credential helpers (ADR 0017): `sesa` dispatches on its file name. Relative links, replaced atomically.
