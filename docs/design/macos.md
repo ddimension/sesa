@@ -1,6 +1,6 @@
 # macOS port: plan
 
-Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented, not yet run on a Mac ([ADR 0048](../adr/0048-macos-support.md)). Test machine: a macOS 15 VM (Touch ID cannot be tested in a VM); signing decided after M1.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). Decisions become an ADR when it is approved.
+Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented, tests green on the macOS CI runner, not yet tried on the test machine ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signing decided after M1.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). Decisions become an ADR when it is approved.
 
 ## Scope
 
@@ -52,7 +52,7 @@ Compiling is not working: the non-Linux peer identification is a stub that retur
 - **Touch ID from a background process.** An Apple engineer states that Touch ID is supported only from a standard app context ([forum](https://developer.apple.com/forums/thread/672162), about the lock screen). As on Windows the daemon must verify by itself, not trust a result reported by the GUI. Proposal: `sesad` inside the `.app` bundle, registered as a launchd agent; test this first. Fallback: PIN.
 - **Audit token with `SecCodeCopyGuestWithAttributes`:** recommended in Apple's forum, but one report of `Operation not permitted`; test early.
 - **Same-user attackers:** accessibility and input automation permissions let other programs click in the GUI. Touch ID per approval (like `hello_confirm`) is the answer.
-- **Architecture:** Apple silicon only is proposed; GitHub ends Intel macOS runners with the macOS 15 image in autumn 2027 ([announcement](https://github.com/actions/runner-images/issues/13008)).
+- **Architecture:** Apple silicon and Intel (decided 2027-01-01; the test machine is an Intel iMac with macOS 15); GitHub ends Intel macOS runners with the macOS 15 image in autumn 2027 ([announcement](https://github.com/actions/runner-images/issues/13008)).
 - **Test machine:** CI runners cover build and unit tests, but not Touch ID, screen lock, Keychain prompts and the GUI. A real Mac is required.
 
 ## Packages
@@ -61,7 +61,7 @@ Compiling is not working: the non-Linux peer identification is a stub that retur
 | --- | --- | --- |
 | **M0 build** | fix the 10 errors, macOS CI job (build, unit tests), spike on a Mac: audit token, Touch ID from a launchd agent | CI is green, both questions answered |
 | **M1 daemon, CLI, MCP, hub, relay** | peer identity, process chain, presence, hardening, Keychain, launchd, lock events, file delivery, `doctor`, hub host and relay, ADR, threat model | Claude Code on a Mac uses sesa with PIN approval; a Mac serves as hub and relay |
-| **M2 GUI and release** | GUI, Touch ID, menu bar, DMG, signing and notarization, update check, install guide | signed release for Apple silicon |
+| **M2 GUI and release** | GUI, Touch ID, menu bar, DMG, signing and notarization, update check, install guide | signed release for Apple silicon and Intel |
 
 ## Path
 
@@ -71,7 +71,7 @@ Each package starts only after approval; Linux and Windows behaviour must not ch
 
 1. Fix the 10 compile errors: `fcntl` instead of `SOCK_NONBLOCK`/`SOCK_CLOEXEC`, mutable pointers for `openpty`, close-on-exec per descriptor instead of `close_range`, matching device number types.
 2. Move the Secret Service store in `sesa-backend-sdk` from `cfg(unix)` to Linux.
-3. CI job on an Apple silicon runner: build and unit tests of all crates, GUI included. Tests of Linux-only mechanisms are marked as such, not deleted.
+3. CI jobs on Apple silicon and Intel runners: build and unit tests of all crates, GUI included. Tests of Linux-only mechanisms are marked as such, not deleted.
 4. Two throwaway programs on a real Mac, below `spikes/`: (a) audit token of a socket peer and its code signature, (b) Touch ID from a launchd agent inside an `.app` bundle.
 
 *Decision after M0:* Touch ID in `sesad`, or PIN only. If (a) fails, the GUI trust needs another design before M1 starts.

@@ -1,10 +1,10 @@
 # ADR 0048: macOS support
 
-Status: accepted (2027-01-01, full scope of [docs/design/macos.md](../design/macos.md): packages M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented (unreleased), not yet run on a Mac. Complements [ADR 0040](0040-windows-11-support.md) (Windows 11).
+Status: accepted (2027-01-01, full scope of [docs/design/macos.md](../design/macos.md): packages M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented (unreleased); tests green on the macOS CI runner, not yet tried on the test machine. Complements [ADR 0040](0040-windows-11-support.md) (Windows 11).
 
 ## Context
 
-sesa runs on Linux and Windows 11. macOS is the third desktop platform: the same Unix model as Linux (sockets, ssh, ptys), but no `/proc`, no memfd, no user tmpfs, no systemd, no Secret Service, and trust in programs is expressed by code signatures instead of file ownership. Only Apple silicon is targeted.
+sesa runs on Linux and Windows 11. macOS is the third desktop platform: the same Unix model as Linux (sockets, ssh, ptys), but no `/proc`, no memfd, no user tmpfs, no systemd, no Secret Service, and trust in programs is expressed by code signatures instead of file ownership. Targets: Apple silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`, decided 2027-01-01 because the test machine is an Intel iMac).
 
 ## Decision
 
@@ -19,7 +19,7 @@ sesa runs on Linux and Windows 11. macOS is the third desktop platform: the same
 - **Autostart:** launchd agents in `~/Library/LaunchAgents` (`sesad --install-autostart`, `sesa daemon install`/`uninstall`/`status`, `sesa hub setup`), managed with `launchctl bootstrap`/`bootout`/`print`/`kickstart`. The kind follows the config and the flags: desktop daemon `org.sesa.sesad` (session type `Aqua`, loaded at the next graphical login), headless hub `org.sesa.sesad` (`Aqua` and `Background`), relay `org.sesa.sesad-relay` (`sesad --relay`, `Aqua` and `Background`). Without a graphical session a job is loaded into `user/<uid>`; it does not survive logout or a reboot until the user has a session again. No LaunchDaemon (it would need root). With the agent loaded, `sesa daemon start` and `restart` go through `launchctl kickstart`, so the daemon stays supervised.
 - **`KERN_PROCARGS2` is read exactly sized:** a short buffer would return the tail of the area, which is the environment; a result that fills the buffer counts as truncated and yields no command line (and an unreadable environment for the GUI check).
 - **Hub and relay** use the same sockets and ssh forwards as on Linux; relay peers have no container detection (no cgroups), terminal anchors know Terminal.app, iTerm2 and Ghostty.
-- **CI:** a `macos` job on `macos-15` runs clippy and the tests; it is not a release gate until the port is released.
+- **CI:** a `macos` job on `macos-15` (arm64) and `macos-15-intel` (x86_64) runs clippy and the tests and uploads `sesa` and `sesad` as a test artifact; it is not a release gate until the port is released. GitHub ends the Intel runners in autumn 2027; Intel builds then continue as cross-builds on arm64, tested only on the Intel test machine.
 
 - **Sessions:** `launchd`'s own session (and any session id up to 1) never counts as "the same session" (launchd jobs share it); a stop request without the approver secret is therefore never accepted on its strength. Nested `sesa run` is detected through the process chain by executable name or argv[0].
 - **Remote helpers from a Mac:** `sshpass` is accepted only from root-owned `/usr/bin`, `/bin` or `/usr/local/bin` (a Homebrew install in `/opt/homebrew` is refused for `ssh_su_exec` password logins). A macOS *remote* host with a non-root `su` user is refused for secret delivery (no `setfacl`), failing closed. Without `XDG_RUNTIME_DIR` the ssh `ControlPath` directory is limited to 45 bytes; very long user names lose connection multiplexing.

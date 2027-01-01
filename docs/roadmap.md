@@ -4,7 +4,7 @@ Status and agreed order of the remaining work. Every package starts only after e
 
 ## Resume here (state 2026-12-31)
 
-- **Platform evaluations (2026-12-31, docs only, nothing approved):** [Android approver app](design/android.md) (ssh through `russh`, packages A0 to A2) and [macOS port](design/macos.md) (approved 2027-01-01 in full scope, hub host and relay included; M0 and the M1 platform code implemented, [ADR 0048](adr/0048-macos-support.md), CI job on macOS 15, waiting for the first CI run and the macOS 15 test VM). Android waits for approval of A0.
+- **Platform evaluations (2026-12-31, docs only, nothing approved):** [Android approver app](design/android.md) (ssh through `russh`, packages A0 to A2) and [macOS port](design/macos.md) (approved 2027-01-01 in full scope, hub host and relay included; M0 and the M1 platform code implemented, [ADR 0048](adr/0048-macos-support.md), CI job on macOS 15 arm64 green, Intel job added, tests on the Intel iMac `sesas-imac` next). Android waits for approval of A0.
 - **`scp -O` for hosts without an SFTP server (2026-12-31, working tree, next release):** `ssh_copy` `legacy_scp` / `sesa scp -O` (dropbear, OpenWrt), remote path escaped for the remote shell, hint on a missing sftp server; scp now runs with `LogLevel=ERROR` instead of `-q`. Not yet tried against a real dropbear host.
 - **arm64 packages (2026-12-31, working tree):** the release workflow builds Linux (deb, rpm, tar.gz, AppImage) and Windows (MSI, zip) for arm64 on native runners (`ubuntu-24.04-arm`, `windows-11-arm`); see [release.md](release.md). Not run on GitHub yet: watch the first release run. Open: add the arm64 installer to the winget manifest by hand once; an arm64 desktop has no x86_64 binaries for `sesa remote add` (and vice versa).
 - **Once approvals of ssh commands without a pattern (2026-12-30, working tree):** a new `once` approval of an ssh/scp command string is bound to exactly that command line (`Grant.command_exact`, ADR 0038); GUI, CLI approver and daemon no longer demand a pattern for Once. Unreleased.
@@ -157,7 +157,7 @@ Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, 
 - C1: a grant without container binding also serves container callers (current default, container shown in the approval). Alternative: such grants serve host callers only.
 - I2: the default of `[inbox] auto_grant` stays `unlimited` (previous behaviour, now bound to the caller and adjustable when placing). Switch the default to `until_placed`? Proposal: decide after some weeks of use.
 - Android: approver key in the Android Keystore instead of the vault (ADR 0028)? Proposal: yes, the app then holds no vault.
-- macOS: Apple Developer ID for releases? A real Mac for tests? Apple silicon only? Proposal: yes to all three.
+- macOS: Apple Developer ID for releases? Decided after M1. Test machine: an Intel iMac (macOS 15). Architectures: Apple silicon and Intel (decided 2027-01-01).
 - Platforms: Mac build host available? Windows VM on Proxmox as build/test runner? Do Windows admins run agents inside WSL or natively? Unsigned/ad-hoc signed builds acceptable internally at first?
 
 ## Dropped
