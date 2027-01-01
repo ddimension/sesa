@@ -85,7 +85,7 @@ pub struct RelayOptions {
     pub jobs_group: Option<sesa_core::config::JobsGroup>,
     /// Mode of the jobs sockets.
     pub jobs_mode: u32,
-    /// `/proc` and socket access of the session mapping (replaced in tests).
+    /// Process and socket access of the session mapping (replaced in tests).
     pub env: Arc<dyn ProcEnv + Send + Sync>,
 }
 
@@ -1312,7 +1312,15 @@ async fn serve_jobs(
     }
 }
 
+/// Container the process runs in, if its cgroup path says so. macOS has no cgroups (containers
+/// run in a virtual machine), so there is never one.
+#[cfg(target_os = "macos")]
+const fn container_of(_pid: u32) -> Option<String> {
+    None
+}
+
 /// Container the process runs in, if its cgroup path says so.
+#[cfg(not(target_os = "macos"))]
 fn container_of(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;

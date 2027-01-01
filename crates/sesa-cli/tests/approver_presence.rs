@@ -149,7 +149,11 @@ impl Env {
         unsafe {
             sh.pre_exec(|| {
                 libc::setsid();
-                libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                #[cfg(target_os = "macos")]
+                let request = libc::c_ulong::from(libc::TIOCSCTTY);
+                #[cfg(not(target_os = "macos"))]
+                let request = libc::TIOCSCTTY as _;
+                libc::ioctl(0, request, 0);
                 Ok(())
             });
         }
@@ -168,8 +172,9 @@ fn open_pty() -> (OwnedFd, OwnedFd) {
                 &raw mut m,
                 &raw mut s,
                 std::ptr::null_mut(),
-                std::ptr::null(),
-                &raw const ws
+                // Mutable pointers: macOS declares them `*mut`, Linux `*const` (coerces).
+                std::ptr::null_mut::<libc::termios>(),
+                (&raw const ws).cast_mut()
             ),
             0
         );

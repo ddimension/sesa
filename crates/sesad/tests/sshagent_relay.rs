@@ -160,7 +160,7 @@ struct Env {
 
 impl ProcEnv for Env {
     fn node(&self, pid: u32) -> Option<ProcNode> {
-        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        let uid = sesa_platform::user::current_uid();
         (pid == std::process::id()).then(|| ProcNode { ppid: 1, uid, title: "ssh".into() })
     }
     fn listener_pid(&self, path: &Path) -> Option<u32> {

@@ -2292,13 +2292,22 @@ it approves the remote command as `ssh <host> <command>`, picks the key (vault o
 struct PrivDir(PathBuf);
 
 impl PrivDir {
-    /// Fresh directory below `$XDG_RUNTIME_DIR` or the temp directory.
+    /// Fresh directory below `$XDG_RUNTIME_DIR` or the temp directory (macOS: below
+    /// `~/.local/state/sesa/run`, as its `/var/folders` temp paths leave no room for sockets).
     fn create() -> std::io::Result<Self> {
-        #[cfg(unix)]
+        #[cfg(all(unix, not(target_os = "macos")))]
         let base = std::env::var_os("XDG_RUNTIME_DIR")
             .map(PathBuf::from)
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
+        #[cfg(target_os = "macos")]
+        let base = {
+            let base = sesa_platform::dirs::standard_dirs()
+                .ok_or_else(|| std::io::Error::other("HOME is not set"))?
+                .runtime_dir;
+            sesa_platform::fs::create_private_dir_all(&base)?;
+            base
+        };
         #[cfg(windows)]
         let base = {
             let base = sesa_platform::dirs::standard_dirs()

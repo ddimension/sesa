@@ -310,14 +310,12 @@ pub async fn run_pty_with(
         let (mut m, mut s) = (0, 0);
         // SAFETY: out pointers are valid; ws (if any) outlives the call.
         unsafe {
-            let wsp = ws.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
-            cvt(libc::openpty(
-                &raw mut m,
-                &raw mut s,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                wsp,
-            ))?;
+            // macOS declares both pointers `*mut`, Linux `*const` (a `*mut` coerces); the call
+            // only reads them.
+            let wsp =
+                ws.as_ref().map_or(std::ptr::null_mut(), |w| std::ptr::from_ref(w).cast_mut());
+            let tp = std::ptr::null_mut::<libc::termios>();
+            cvt(libc::openpty(&raw mut m, &raw mut s, std::ptr::null_mut(), tp, wsp))?;
             (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
         }
     };
@@ -355,7 +353,11 @@ pub async fn run_pty_with(
             if libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+            #[cfg(target_os = "macos")]
+            let request = libc::c_ulong::from(libc::TIOCSCTTY);
+            #[cfg(not(target_os = "macos"))]
+            let request = libc::TIOCSCTTY as _;
+            if libc::ioctl(0, request, 0) < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())

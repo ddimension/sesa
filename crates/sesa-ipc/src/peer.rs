@@ -1,12 +1,12 @@
-//! Peer identification over Unix domain sockets (Linux) or named pipes (Windows) and process
-//! tree analysis.
+//! Peer identification over Unix domain sockets (Linux, macOS) or named pipes (Windows) and
+//! process tree analysis.
 //!
 //! The results serve as a binding and for display, **not** as sole
 //! authentication (see `docs/spikes/spike-b-peer-identification.md`).
 //! `/proc/<pid>/environ` (the environment block on Windows) is deliberately never read.
 
 use std::io;
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
 
@@ -35,8 +35,15 @@ pub struct PeerCred {
     /// Gid; 0 on Windows.
     pub gid: u32,
     /// Stable process handle (`SO_PEERPIDFD`, Linux >= 6.5), if available.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     pub pidfd: Option<OwnedFd>,
+    /// Audit token of the peer (`LOCAL_PEERTOKEN`): pid (word 5) and pid version (word 7),
+    /// against pid reuse and for code-signature checks.
+    #[cfg(target_os = "macos")]
+    pub audit_token: Option<[u32; 8]>,
+    /// Start time of the peer at accept time, as [`ProcessInfo::start_time_ticks`].
+    #[cfg(target_os = "macos")]
+    start: Option<u64>,
     /// SID of the token user.
     #[cfg(windows)]
     pub user: sesa_platform::user::UserId,
@@ -60,8 +67,8 @@ pub struct ProcessInfo {
     pub cmdline: Vec<String>,
     /// Working directory, if readable.
     pub cwd: Option<PathBuf>,
-    /// Start time in clock ticks since boot (stat field 22), on Windows the creation FILETIME;
-    /// protection against PID reuse.
+    /// Start time in clock ticks since boot (stat field 22), on Windows the creation FILETIME,
+    /// on macOS microseconds since the epoch; protection against PID reuse.
     pub start_time_ticks: u64,
 }
 
@@ -88,6 +95,62 @@ pub fn parse_stat(stat: &str) -> Result<StatFields, PeerError> {
     let start_time_ticks =
         f.get(19).and_then(|s| s.parse().ok()).ok_or_else(|| err("starttime"))?;
     Ok(StatFields { ppid, start_time_ticks })
+}
+
+/// Arguments in the buffer of the macOS sysctl `KERN_PROCARGS2`: `argc`, the path of the
+/// executable padded with NULs to a multiple of 8 bytes, then `argc` NUL-terminated arguments,
+/// then the environment. **Nothing after the last argument is read.** Empty arguments are
+/// dropped, as on Linux.
+///
+/// The padding is skipped only up to its expected end, so that an empty first argument does
+/// not shift an environment variable into the result.
+#[cfg(any(target_os = "macos", test))]
+fn parse_procargs2(buf: &[u8]) -> Vec<String> {
+    let Some((argc, rest)) = buf.split_first_chunk::<4>() else {
+        return Vec::new();
+    };
+    let argc = usize::try_from(i32::from_ne_bytes(*argc)).unwrap_or(0);
+    let Some(path_len) = rest.iter().position(|&c| c == 0) else {
+        return Vec::new();
+    };
+    let padded = (path_len + 1).next_multiple_of(8).min(rest.len());
+    let mut pos = path_len + 1;
+    while pos < padded && rest[pos] == 0 {
+        pos += 1;
+    }
+    let mut found = Vec::new();
+    // `argc` may be absurd: the buffer bounds the loop
+    for _ in 0..argc {
+        let Some(tail) = rest.get(pos..).filter(|t| !t.is_empty()) else {
+            break;
+        };
+        let len = tail.iter().position(|&c| c == 0).unwrap_or(tail.len());
+        if len > 0 {
+            found.push(String::from_utf8_lossy(&tail[..len]).into_owned());
+        }
+        pos += len + 1;
+    }
+    found
+}
+
+/// Largest `KERN_PROCARGS2` block that is read at all.
+#[cfg(any(target_os = "macos", test))]
+const PROCARGS_LIMIT: usize = 16 << 20;
+
+/// Buffer size for a `KERN_PROCARGS2` block of which the size query reported `queried` bytes:
+/// some room on top, so that a complete block never fills the buffer, but not more than the
+/// kernel accepts (`arg_max` plus the leading `argc`). `None` above [`PROCARGS_LIMIT`].
+#[cfg(any(target_os = "macos", test))]
+fn procargs_capacity(queried: usize, arg_max: usize) -> Option<usize> {
+    (queried <= PROCARGS_LIMIT)
+        .then(|| (queried + 64).min(arg_max.saturating_add(size_of::<i32>())))
+}
+
+/// A `KERN_PROCARGS2` read that fills the buffer may be the tail of a larger block, that is the
+/// environment instead of the arguments: it must be discarded.
+#[cfg(any(target_os = "macos", test))]
+const fn procargs_truncated(len: usize, capacity: usize) -> bool {
+    len >= capacity
 }
 
 /// Kind of anchor rule.
@@ -168,6 +231,11 @@ impl AnchorRule {
             "foot",
             "xterm",
         ] {
+            v.push(Self::terminal(t));
+        }
+        // macOS: Terminal.app (`.../MacOS/Terminal`), iTerm2 (`.../MacOS/iTerm2`), Ghostty.
+        #[cfg(target_os = "macos")]
+        for t in ["Terminal", "iTerm2", "ghostty"] {
             v.push(Self::terminal(t));
         }
         #[cfg(windows)]
@@ -314,7 +382,9 @@ pub const MAX_CHAIN_DEPTH: usize = 32;
 /// Linux implementation.
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::{AsFd, MAX_CHAIN_DEPTH, OwnedFd, PeerCred, PeerError, ProcessInfo, io, parse_stat};
+    use super::{
+        AsFd, OwnedFd, PeerCred, PeerError, ProcessInfo, io, parse_stat, verify_same_process,
+    };
     use std::fs;
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::MetadataExt;
@@ -442,37 +512,36 @@ mod linux {
             })
         }
     }
-
-    /// Chain `pid`, parents, ... up to PID 1 or [`MAX_CHAIN_DEPTH`] levels.
-    #[must_use]
-    pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
-        let mut chain = Vec::new();
-        let mut cur = pid;
-        while chain.len() < MAX_CHAIN_DEPTH && cur != 0 {
-            let Ok(info) = ProcessInfo::read(cur) else {
-                break;
-            };
-            let next = info.ppid;
-            chain.push(info);
-            if cur == 1 {
-                break;
-            }
-            cur = next;
-        }
-        chain
-    }
-
-    /// Re-reads the process and compares the start time (PID-reuse protection).
-    #[must_use]
-    pub fn verify_same_process(info: &ProcessInfo) -> bool {
-        ProcessInfo::read(info.pid).is_ok_and(|n| n.start_time_ticks == info.start_time_ticks)
-    }
 }
 
-#[cfg(target_os = "linux")]
-pub use linux::{process_chain, verify_same_process};
+/// Chain `pid`, parents, ... up to PID 1 or [`MAX_CHAIN_DEPTH`] levels.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[must_use]
+pub fn process_chain(pid: u32) -> Vec<ProcessInfo> {
+    let mut chain = Vec::new();
+    let mut cur = pid;
+    while chain.len() < MAX_CHAIN_DEPTH && cur != 0 {
+        let Ok(info) = ProcessInfo::read(cur) else {
+            break;
+        };
+        let next = info.ppid;
+        chain.push(info);
+        if cur == 1 {
+            break;
+        }
+        cur = next;
+    }
+    chain
+}
 
-#[cfg(unix)]
+/// Re-reads the process and compares the start time (PID-reuse protection).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[must_use]
+pub fn verify_same_process(info: &ProcessInfo) -> bool {
+    ProcessInfo::read(info.pid).is_ok_and(|n| n.start_time_ticks == info.start_time_ticks)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 impl PeerCred {
     /// Credentials of a child process of this one: the daemon's ssh, on whose behalf it takes
     /// the channels of a stdio link (ADR 0040 point 9).
@@ -493,7 +562,13 @@ pub(crate) use windows::{now_filetime, server_pid};
 #[cfg(windows)]
 pub use windows::{process_chain, standard_handles, verify_same_process};
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(target_os = "macos")]
+#[path = "peer_macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::read_procargs;
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 mod other {
     use super::*;
 
@@ -532,7 +607,7 @@ mod other {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
 pub use other::{process_chain, verify_same_process};
 
 #[cfg(test)]
@@ -570,6 +645,54 @@ mod tests {
             cmdline: args.iter().map(std::string::ToString::to_string).collect(),
             cwd: None,
             start_time_ticks: 1,
+        }
+    }
+
+    /// A `KERN_PROCARGS2` buffer: `argc`, the executable padded to 8 bytes, then `tail`.
+    fn procargs(argc: i32, tail: &[u8]) -> Vec<u8> {
+        let mut b = argc.to_ne_bytes().to_vec();
+        b.extend_from_slice(b"/bin/x\0\0");
+        b.extend_from_slice(tail);
+        b
+    }
+
+    #[test]
+    fn a_full_procargs_buffer_counts_as_truncated() {
+        assert!(!procargs_truncated(99, 100));
+        assert!(procargs_truncated(100, 100));
+        assert!(procargs_truncated(101, 100));
+        assert_eq!(procargs_capacity(1000, 1 << 20), Some(1064));
+        assert_eq!(procargs_capacity(1 << 20, 1 << 20), Some((1 << 20) + 4));
+        assert_eq!(procargs_capacity(PROCARGS_LIMIT + 1, 1 << 20), None);
+    }
+
+    #[test]
+    fn procargs2_stops_at_argc() {
+        let b = procargs(2, b"x\0-v\0SECRET=1\0");
+        assert_eq!(parse_procargs2(&b), ["x", "-v"]);
+        assert_eq!(parse_procargs2(&procargs(0, b"SECRET=1\0")), [] as [String; 0]);
+        assert_eq!(parse_procargs2(&procargs(-1, b"SECRET=1\0")), [] as [String; 0]);
+    }
+
+    #[test]
+    fn procargs2_empty_arguments_do_not_reveal_the_environment() {
+        assert_eq!(parse_procargs2(&procargs(2, b"\0-v\0SECRET=1\0")), ["-v"]);
+        assert_eq!(parse_procargs2(&procargs(1, b"\0SECRET=1\0")), [] as [String; 0]);
+    }
+
+    #[test]
+    fn procargs2_broken_buffers() {
+        assert_eq!(parse_procargs2(&[]), [] as [String; 0]);
+        assert_eq!(parse_procargs2(&[1, 0]), [] as [String; 0]);
+        assert_eq!(parse_procargs2(&1i32.to_ne_bytes()), [] as [String; 0]);
+        let mut no_nul = 1i32.to_ne_bytes().to_vec();
+        no_nul.extend_from_slice(b"/bin/x");
+        assert_eq!(parse_procargs2(&no_nul), [] as [String; 0]);
+        assert_eq!(parse_procargs2(&procargs(3, b"x\0-lon")), ["x", "-lon"]);
+        assert_eq!(parse_procargs2(&procargs(i32::MAX, b"x\0")), ["x"]);
+        let full = procargs(2, b"x\0y\0");
+        for n in 0..full.len() {
+            let _ = parse_procargs2(&full[..n]);
         }
     }
 

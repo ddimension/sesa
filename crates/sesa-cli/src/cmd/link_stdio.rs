@@ -59,10 +59,12 @@ mod imp {
 
     /// Refuses relative socket paths and paths longer than a Unix socket address takes.
     fn check_path(path: &Path) -> Res<()> {
-        if !path.is_absolute() || path.as_os_str().len() > 107 {
+        let limit = sesa_platform::dirs::SUN_PATH_LEN;
+        if !path.is_absolute() || sesa_platform::dirs::socket_path_error(path, limit).is_some() {
             return Err(err(format!(
-                "{} is not an absolute socket path of at most 107 bytes",
-                path.display()
+                "{} is not an absolute socket path of at most {} bytes",
+                path.display(),
+                limit - 1
             )));
         }
         Ok(())

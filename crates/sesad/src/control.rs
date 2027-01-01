@@ -41,20 +41,31 @@ fn same_scope(proc_root: &Path, pid: u32) -> bool {
 
 impl Inner {
     /// Windows has no forwarding of named pipes by ssh: [`local_only`] is the whole check.
+    ///
+    /// macOS has no cgroups; the positive sign there is the same session as the daemon. A
+    /// daemon started by launchd or detached shares it with nobody, so such a stop request is
+    /// refused and the client falls back to `SIGTERM`, which a remote host cannot send.
     #[cfg_attr(
         windows,
         expect(
             clippy::missing_const_for_fn,
-            clippy::unused_self,
-            reason = "only the Unix variant reads daemon state"
+            reason = "only the Unix variants call into the system"
         )
+    )]
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(clippy::unused_self, reason = "only the Linux variant reads daemon state")
     )]
     fn beside_the_daemon(&self, pid: u32) -> bool {
         #[cfg(target_os = "linux")]
         {
             same_scope(&self.containers.proc_root, pid)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            crate::presence::same_session(pid)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             let _ = pid;
             true

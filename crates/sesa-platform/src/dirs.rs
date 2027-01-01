@@ -10,6 +10,25 @@
 
 use std::path::{Path, PathBuf};
 
+/// Size of `sockaddr_un.sun_path` on this system, including the terminating NUL: 104 bytes on
+/// macOS (and other Apple systems), 108 on Linux.
+pub const SUN_PATH_LEN: usize = if cfg!(target_vendor = "apple") { 104 } else { 108 };
+
+/// Why `path` cannot be the address of a Unix socket on a system whose `sun_path` holds
+/// `sun_path_len` bytes (normally [`SUN_PATH_LEN`]); `None` if it fits.
+#[must_use]
+pub fn socket_path_error(path: &Path, sun_path_len: usize) -> Option<String> {
+    let len = path.as_os_str().len();
+    (len >= sun_path_len).then(|| {
+        format!(
+            "the socket path {} is {len} bytes long, but a Unix socket address takes at most {}; \
+             set a shorter one (`[paths] socket`, SESA_SOCKET or XDG_RUNTIME_DIR)",
+            path.display(),
+            sun_path_len - 1
+        )
+    })
+}
+
 /// The resolved directories (not created).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandardDirs {
@@ -73,6 +92,28 @@ mod tests {
     fn env(pairs: &[(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
         let pairs = pairs.to_vec();
         move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned())
+    }
+
+    #[test]
+    fn socket_path_length_limit() {
+        let fits = format!("/{}", "a".repeat(102));
+        assert_eq!(socket_path_error(Path::new(&fits), 104), None);
+        let long = format!("{fits}a");
+        let msg = socket_path_error(Path::new(&long), 104).unwrap();
+        assert!(msg.contains("104 bytes") && msg.contains("at most 103"), "{msg}");
+        assert_eq!(socket_path_error(Path::new(&long), 108), None);
+    }
+
+    /// The default runtime directory of a Mac (no `XDG_RUNTIME_DIR`) leaves room for the
+    /// longest socket names even with a long account name.
+    #[cfg(unix)]
+    #[test]
+    fn macos_default_sockets_fit() {
+        let home = format!("/Users/{}", "u".repeat(32));
+        let d = standard_dirs_from(|k| (k == "HOME").then(|| home.clone())).unwrap();
+        for name in ["sesad.sock", "approver.sock", "ssh-agent.sock", "f-123456789012.sock"] {
+            assert_eq!(socket_path_error(&d.runtime_dir.join(name), 104), None, "{name}");
+        }
     }
 
     #[cfg(unix)]

@@ -140,6 +140,13 @@ pub async fn start_with(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autosta
 
 /// Spawns under a file lock so concurrent clients start only one daemon.
 async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart> {
+    // macOS: a clear message instead of a daemon that dies while binding.
+    if cfg!(target_os = "macos")
+        && let Some(why) =
+            sesa_platform::dirs::socket_path_error(&r.socket, sesa_platform::dirs::SUN_PATH_LEN)
+    {
+        return Err(Error::Other(why));
+    }
     // A Windows socket may be given as a pipe name, which has no usable parent directory.
     let dir = if cfg!(windows) && r.socket.starts_with(r"\\.\pipe") {
         r.state_dir.as_path()

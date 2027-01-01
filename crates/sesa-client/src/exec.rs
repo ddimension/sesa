@@ -719,7 +719,12 @@ pub async fn run_with_secrets(
 fn render_runtime_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(|| {
+            cfg!(target_os = "macos")
+                .then(sesa_platform::dirs::standard_dirs)
+                .flatten()
+                .map(|d| d.runtime_dir)
+        })
     }
     #[cfg(windows)]
     {
@@ -2174,7 +2179,7 @@ pub fn check_not_nested() -> Result<(), String> {
 }
 
 /// Walks up the parent processes looking for a `sesa run` or `sesa mcp`.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn ancestor_is_sesa_run_or_mcp() -> bool {
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..64 {
@@ -2190,13 +2195,20 @@ fn ancestor_is_sesa_run_or_mcp() -> bool {
     false
 }
 
-/// Windows: the chain of parents from Toolhelp (it stops at reused pids).
-#[cfg(windows)]
+/// Windows and macOS (no `/proc`): the chain of parents from the platform (Toolhelp, which
+/// stops at reused pids; `proc_pidinfo`).
+#[cfg(any(windows, target_os = "macos"))]
 fn ancestor_is_sesa_run_or_mcp() -> bool {
     sesa_ipc::peer::process_chain(std::process::id())
         .iter()
         .skip(1)
         .any(|p| p.exe.as_deref().is_some_and(is_sesa_binary) && runs_commands(&p.cmdline))
+}
+
+/// Whether the executable is `sesa`.
+#[cfg(target_os = "macos")]
+fn is_sesa_binary(exe: &std::path::Path) -> bool {
+    exe.file_name().is_some_and(|n| n == "sesa")
 }
 
 /// Whether the executable is `sesa.exe`.
@@ -2206,13 +2218,13 @@ fn is_sesa_binary(exe: &std::path::Path) -> bool {
 }
 
 /// The first argument that is not an option names the subcommand.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn runs_commands(cmdline: &[String]) -> bool {
     cmdline.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|a| a == "run" || a == "mcp")
 }
 
 /// Parent pid from `/proc/<pid>/stat`.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn parent_pid(pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
@@ -2221,7 +2233,7 @@ fn parent_pid(pid: u32) -> Option<u32> {
 }
 
 /// Whether the process is a `sesa run` or `sesa mcp`.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn is_sesa_run_or_mcp(pid: u32) -> bool {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
         return false;
@@ -2337,20 +2349,28 @@ mod argv_tests {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn only_sesa_run_and_mcp_count_as_nesting() {
         let v = |a: &[&str]| a.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert!(runs_commands(&v(&["sesa.exe", "-v", "run", "--", "x"])));
         assert!(runs_commands(&v(&["sesa", "mcp"])));
         assert!(!runs_commands(&v(&["sesa", "doctor", "run"])));
-        assert!(is_sesa_binary(std::path::Path::new(r"C:\x\SESA.exe")));
-        assert!(!is_sesa_binary(std::path::Path::new(r"C:\x\sesad.exe")));
+        #[cfg(windows)]
+        {
+            assert!(is_sesa_binary(std::path::Path::new(r"C:\x\SESA.exe")));
+            assert!(!is_sesa_binary(std::path::Path::new(r"C:\x\sesad.exe")));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_sesa_binary(std::path::Path::new("/usr/local/bin/sesa")));
+            assert!(!is_sesa_binary(std::path::Path::new("/usr/local/bin/sesad")));
+        }
         assert!(!ancestor_is_sesa_run_or_mcp());
     }
 
-    // Unix only: `/proc`.
-    #[cfg(unix)]
+    // `/proc` only: not macOS.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn nesting_env_is_refused() {
         // Only the pure helper is testable without touching the process environment.

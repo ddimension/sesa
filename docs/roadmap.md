@@ -2,8 +2,9 @@
 
 Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
 
-## Resume here (state 2026-12-30)
+## Resume here (state 2026-12-31)
 
+- **Platform evaluations (2026-12-31, docs only, nothing approved):** [Android approver app](design/android.md) (ssh through `russh`, packages A0 to A2) and [macOS port](design/macos.md) (approved 2027-01-01 in full scope, hub host and relay included; M0 and the M1 platform code implemented, [ADR 0048](adr/0048-macos-support.md), CI job on macOS 15, waiting for the first CI run and the macOS 15 test VM). Android waits for approval of A0.
 - **`scp -O` for hosts without an SFTP server (2026-12-31, working tree, next release):** `ssh_copy` `legacy_scp` / `sesa scp -O` (dropbear, OpenWrt), remote path escaped for the remote shell, hint on a missing sftp server; scp now runs with `LogLevel=ERROR` instead of `-q`. Not yet tried against a real dropbear host.
 - **arm64 packages (2026-12-31, working tree):** the release workflow builds Linux (deb, rpm, tar.gz, AppImage) and Windows (MSI, zip) for arm64 on native runners (`ubuntu-24.04-arm`, `windows-11-arm`); see [release.md](release.md). Not run on GitHub yet: watch the first release run. Open: add the arm64 installer to the winget manifest by hand once; an arm64 desktop has no x86_64 binaries for `sesa remote add` (and vice versa).
 - **Once approvals of ssh commands without a pattern (2026-12-30, working tree):** a new `once` approval of an ssh/scp command string is bound to exactly that command line (`Grant.command_exact`, ADR 0038); GUI, CLI approver and daemon no longer demand a pattern for Once. Unreleased.
@@ -113,7 +114,8 @@ Windows findings (research 2026-12-12, to be verified on a Windows host):
 - WSL2 has no direct AF_UNIX interop with Windows (adapters exist to bridge it to named pipes); the W-lite bridge through `wsl.exe -e sesa bridge` stays the plan.
 - Decision draft for W2: named pipe as the primary local transport (tokio support, reliable `GetNamedPipeClientProcessId`, Windows OpenSSH agent also uses a pipe); an additional AF_UNIX endpoint only after a test proves reliable peer PIDs. TCP stays opt-in.
 - Lowest-effort order: P-0 → W1 (WSL, document only) → W-lite (native Windows GUI talking to the daemon inside WSL) → W2 (fully native) only if agents run natively on Windows (Claude Code runs natively with PowerShell since 2.1.120).
-- macOS: cheapest port (Unix sockets, `getpeereid`/`LOCAL_PEERPID`, libproc instead of `/proc`, `fifo` instead of memfd, Keychain through `keyring`); needs a Mac build host; ad-hoc signing is enough to start internally.
+- macOS: cheapest port (Unix sockets, `getpeereid`/`LOCAL_PEERPID`, libproc instead of `/proc`, `fifo` instead of memfd, Keychain through `keyring`); needs a Mac build host; ad-hoc signing is enough to start internally. Evaluated in detail on 2026-12-31: [macOS port](design/macos.md).
+- Android (remote approver only): [plan](design/android.md).
 
 Open before M1/W2: build and test machines (macOS and Windows hosts or CI runners; this Linux host can only cross-compile), Windows versions in use, software distribution (e.g. Intune/MSI), Apple Developer ID and a Windows code-signing certificate (an internal PKI certificate is enough when trusted by policy).
 
@@ -145,6 +147,7 @@ Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, 
 - ssh-agent destination constraints (`ssh-add -h`) (ssh-agent through the relay is done, R1c).
 - `sesa remote add --install` does not restart an already running remote relay.
 - Agent authentication: mTLS/SPIFFE, MCP OAuth, delegation to sub-agents ([agent-auth.md](agent-auth.md)).
+- **GUI compact layout for phones** (seen 2026-12-31 in the Pixel Linux VM: the GUI is far too wide). Causes: minimum window widths 720 px (dashboard) and 520 px (approval window) in `crates/sesa-gui/src/windows.rs`, the fixed 11rem sidebar in `Dashboard.svelte`, 21 tables with minimum widths of 36-80rem, almost no breakpoints. Proposal (same code, extra CSS rules below about 640 px, desktops unchanged): (1) drop or lower the minimum window widths to about 360 px; (2) sidebar becomes a top bar with a menu, bottom tabs for Approvals, Inbox, Status, Hubs, the rest under "More"; (3) table rows become cards on narrow screens, first the approver pages (Approvals, Inbox, Status, Hubs); (4) approval dialog in one column, Deny/Approve always visible at the bottom, larger tap targets; (5) screenshots at 390x844 with the GUI mock and a check in the Pixel VM. Estimate: about 1 day for (1), (2) and the approval dialog; 2-3 more days for the approver pages as cards. The Android app ([design/android.md](design/android.md), package A2) needs the same layout.
 - Phase 4: hub mode with web UI, `bw` CLI backend, helper shims (git and docker are done, C2; AWS `credential_process`, HTTP header helpers remain), `aac` adapter, optional freedesktop Secret Service.
 
 ## Open decisions
@@ -153,6 +156,8 @@ Remaining (all awaiting approval, see the plan above and the backlog): P-0, W1, 
 - C1: build a second agent-only socket that accepts other uids (e.g. root containers under rootful docker)? Proposal: not now.
 - C1: a grant without container binding also serves container callers (current default, container shown in the approval). Alternative: such grants serve host callers only.
 - I2: the default of `[inbox] auto_grant` stays `unlimited` (previous behaviour, now bound to the caller and adjustable when placing). Switch the default to `until_placed`? Proposal: decide after some weeks of use.
+- Android: approver key in the Android Keystore instead of the vault (ADR 0028)? Proposal: yes, the app then holds no vault.
+- macOS: Apple Developer ID for releases? A real Mac for tests? Apple silicon only? Proposal: yes to all three.
 - Platforms: Mac build host available? Windows VM on Proxmox as build/test runner? Do Windows admins run agents inside WSL or natively? Unsigned/ad-hoc signed builds acceptable internally at first?
 
 ## Dropped

@@ -498,7 +498,24 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
     if cfg!(windows) {
         adjust_for_windows(&mut tools, shell);
     }
+    if cfg!(target_os = "macos") {
+        set_file_mode_description(&mut tools, MACOS_FILE_MODE);
+    }
     tools
+}
+
+/// `file_mode` on macOS: no memfd and no user tmpfs.
+const MACOS_FILE_MODE: &str = "How `file_mapping` content is handed over. macOS: fifo (default, named pipe in a private directory, readable ONCE per reader, no seek; `memfd` falls back to it) or tmpfs (0600 file in a private directory below ~/.local/state/sesa/run, on disk, removed after the command ended; use it for tools that reopen or seek the file).";
+
+/// Replaces the `file_mode` description of `run_with_secrets`.
+fn set_file_mode_description(tools: &mut Value, text: &str) {
+    for t in tools.as_array_mut().into_iter().flatten() {
+        if t["name"] == "run_with_secrets"
+            && let Some(p) = t.pointer_mut("/inputSchema/properties/file_mode/description")
+        {
+            *p = Value::String(text.to_owned());
+        }
+    }
 }
 
 /// The shell sentence for agents on Windows.

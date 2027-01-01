@@ -479,7 +479,7 @@ pub fn polkit_check(
 /// Probes polkit and evaluates the result.
 pub async fn polkit(methods: &[PresenceMethod], path: Option<&str>) -> Vec<Check> {
     // no polkit; the Windows presence check is covered by `approver.hello`
-    if cfg!(windows) {
+    if cfg!(any(windows, target_os = "macos")) {
         return Vec::new();
     }
     let wanted = methods.contains(&PresenceMethod::Polkit);
@@ -651,6 +651,12 @@ pub async fn gui(
     }
     let graphical = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
         || std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+    // macOS: no `/proc`, tray host or desktop entries to inspect
+    if cfg!(target_os = "macos") {
+        let candidates = gui_candidates(paths, info, daemon, path);
+        let usable: Vec<bool> = candidates.iter().map(|c| is_executable(c)).collect();
+        return vec![gui_binary_check(&candidates, &usable, true)];
+    }
     let candidates = gui_candidates(paths, info, daemon, path);
     let usable: Vec<bool> = candidates.iter().map(|c| is_executable(c)).collect();
     let mut v = vec![

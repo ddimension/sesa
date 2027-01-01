@@ -3,6 +3,8 @@
 //!
 //! Windows: the desktop daemon only (the hub and relay side run on Linux, ADR 0040), plus
 //! `--install-autostart` / `--remove-autostart` (the logon task) and `--no-console`.
+//!
+//! macOS: `--install-autostart` / `--remove-autostart` handle the launchd agent.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,7 +45,7 @@ struct Cli {
 
 /// Help and error text.
 const USAGE: &str = "usage: sesad [--config PATH] [--state-dir DIR] [--socket PATH] [--mock] [--accept-config] [--foreground]\n       sesad --hub [--config PATH] [--state-dir DIR] [--socket PATH]
-       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --install-autostart | --remove-autostart   (Windows: the task at logon)\n       sesad --version | -h | --help";
+       sesad --relay [--upstream PATH] [--relay-key PATH] [--socket PATH] [--config PATH]\n       sesad --install-autostart | --remove-autostart   (Windows: task at logon, macOS: launchd agent)\n       sesad --version | -h | --help";
 
 /// Parses the arguments; prints and exits for version and help.
 fn parse_args() -> Result<Cli, String> {
@@ -170,8 +172,63 @@ fn record_logon_task() {
     }
 }
 
+/// `--install-autostart` / `--remove-autostart`: the launchd agent. The configuration (and
+/// `--relay` / `--hub`) decides which one: desktop daemon, headless hub or relay.
+#[cfg(target_os = "macos")]
+fn autostart(cli: &Cli) -> Result<(), String> {
+    use sesad::autostart::AgentKind;
+    if cli.remove_autostart {
+        sesad::autostart::remove().map_err(|e| e.to_string())?;
+        println!("the launchd agent of sesad is removed");
+        return Ok(());
+    }
+    // launchd starts the agent in `/`: only absolute paths go into the plist.
+    let paths = sesad::autostart::AgentPaths {
+        config: cli.config.as_deref(),
+        state_dir: cli.state_dir.as_deref(),
+        socket: cli.socket.as_deref(),
+        upstream: cli.upstream.as_deref(),
+        relay_key: cli.relay_key.as_deref(),
+    }
+    .args()?;
+    if let Some(socket) = &cli.socket {
+        check_socket_paths(&std::path::absolute(socket).map_err(|e| e.to_string())?)?;
+    }
+    let file = match &cli.config {
+        Some(f) => f.clone(),
+        None => Dirs::from_env().map_err(|e| e.to_string())?.config_file,
+    };
+    let config = if file.exists() {
+        Config::load(&file).map_err(|e| e.to_string())?
+    } else {
+        Config::default()
+    };
+    let relay = cli.relay || config.is_relay();
+    if relay && (cli.hub || config.is_hub()) {
+        return Err("a host is either a relay or a hub, not both".into());
+    }
+    let kind = AgentKind::of(relay, config.headless(cli.hub));
+    let mut extra = Vec::new();
+    if cli.hub {
+        extra.push("--hub");
+    }
+    extra.extend(paths.iter().map(String::as_str));
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (plist, loaded) =
+        sesad::autostart::install(kind, &exe, &extra).map_err(|e| e.to_string())?;
+    if loaded {
+        println!("sesad starts at login (launchd agent {plist})");
+    } else {
+        println!(
+            "launchd agent {plist} installed; without a graphical session sesad starts at the \
+             next graphical login"
+        );
+    }
+    Ok(())
+}
+
 /// The logon task exists on Windows only.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn autostart(_cli: &Cli) -> Result<(), String> {
     Err("the logon task exists on Windows only; on Linux use the systemd user unit".into())
 }
@@ -201,6 +258,19 @@ fn main() {
         eprintln!("sesad: {e}");
         std::process::exit(1);
     }
+}
+
+/// macOS: `sun_path` is short (104 bytes), so the socket and the ones next to it are checked
+/// with a clear message before anything binds them.
+fn check_socket_paths(socket: &std::path::Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    // the longest fixed name the daemon puts next to its socket
+    [socket.to_path_buf(), socket.with_file_name("ssh-agent.sock")]
+        .iter()
+        .find_map(|p| sesa_platform::dirs::socket_path_error(p, sesa_platform::dirs::SUN_PATH_LEN))
+        .map_or(Ok(()), Err)
 }
 
 /// Loads the configuration and runs the daemon or the relay until it is stopped.
@@ -238,6 +308,7 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
     let state_dir = cli.state_dir.clone().unwrap_or_else(|| config.state_dir(&dirs));
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(&dirs));
+    check_socket_paths(&socket)?;
     let factory = factory(cli.mock, &config)?;
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory);
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may
@@ -336,6 +407,7 @@ async fn run_relay(
     config_file: &std::path::Path,
 ) -> Result<(), String> {
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(dirs));
+    check_socket_paths(&socket)?;
     let upstream_explicit =
         cli.upstream.is_some() || config.relay.as_ref().is_some_and(|r| r.upstream.is_some());
     let upstream = cli.upstream.clone().unwrap_or_else(|| config.relay_upstream(&socket));

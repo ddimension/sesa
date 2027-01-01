@@ -364,6 +364,9 @@ impl Drop for LiveGuard {
 /// Numeric id of a group in `/etc/group`.
 #[cfg(unix)]
 pub(crate) fn gid_of_group(name: &str) -> Option<u32> {
+    #[cfg(target_os = "macos")]
+    return crate::presence::mac::gid_by_name(name);
+    #[cfg(not(target_os = "macos"))]
     std::fs::read_to_string("/etc/group").ok()?.lines().find_map(|l| {
         let mut f = l.split(':');
         (f.next()? == name).then(|| f.nth(1)?.parse().ok())?

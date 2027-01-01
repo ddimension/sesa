@@ -118,7 +118,20 @@ pub fn detach_child(cmd: &mut std::process::Command) {
             libc::setsid();
             libc::umask(0o077);
             // CLOSE_RANGE_CLOEXEC (kernel 5.11+): keeps std's own exec-status pipe intact.
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::syscall(libc::SYS_close_range, 3u32, u32::MAX, 4u32);
+            // No close_range on macOS: mark each open descriptor close-on-exec (fcntl is
+            // async-signal-safe), bounded by the descriptor limit.
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let max = libc::sysconf(libc::_SC_OPEN_MAX).clamp(64, 65_536);
+                for fd in 3..max as libc::c_int {
+                    let flags = libc::fcntl(fd, libc::F_GETFD);
+                    if flags >= 0 && flags & libc::FD_CLOEXEC == 0 {
+                        libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+                    }
+                }
+            }
             Ok(())
         });
     }

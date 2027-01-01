@@ -27,8 +27,10 @@
 
 use std::fs;
 use std::io::Write;
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
 #[cfg(unix)]
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::Arc;
@@ -84,10 +86,32 @@ impl FileMode {
         }
     }
 
-    /// `memfd` where the kernel has it (Linux), else `tmpfs`.
+    /// `memfd` where the kernel has it (Linux), `fifo` on macOS (nothing on disk), else
+    /// `tmpfs`.
     #[must_use]
     pub const fn platform_default() -> Self {
-        if cfg!(target_os = "linux") { Self::Memfd } else { Self::Tmpfs }
+        if cfg!(target_os = "linux") {
+            Self::Memfd
+        } else if cfg!(target_os = "macos") {
+            Self::Fifo
+        } else {
+            Self::Tmpfs
+        }
+    }
+
+    /// The mode used on the system `os` (`std::env::consts::OS`) when `self` is asked for, and
+    /// the warning when it differs: only Linux has `memfd`.
+    fn on_system(self, os: &str) -> (Self, Option<&'static str>) {
+        match (self, os) {
+            (Self::Memfd, "macos") => (
+                Self::Fifo,
+                Some("memfd is Linux-only; using a named pipe (fifo, readable once) instead"),
+            ),
+            (Self::Memfd, os) if os != "linux" => {
+                (Self::Tmpfs, Some("memfd is Linux-only; using a tmpfs-style file instead"))
+            }
+            (mode, _) => (mode, None),
+        }
     }
 }
 
@@ -249,12 +273,8 @@ impl FileDelivery {
     /// # Errors
     /// Duplicate names, an unusable runtime dir, or a file/descriptor operation failed.
     pub fn create(items: &[FileItem<'_>], opts: &FileOptions) -> Result<Self> {
-        let mut mode = opts.mode;
-        let mut warnings = Vec::new();
-        if mode == FileMode::Memfd && !cfg!(target_os = "linux") {
-            warnings.push("memfd is Linux-only; using a tmpfs-style file instead".to_owned());
-            mode = FileMode::Tmpfs;
-        }
+        let (mode, fallback) = opts.mode.on_system(std::env::consts::OS);
+        let warnings = fallback.map(str::to_owned).into_iter().collect();
         let mut d = Self {
             mode,
             dir: None,
@@ -464,6 +484,24 @@ pub fn clear_cloexec(fds: &[RawFd]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Puts a new named pipe in place of the one at `path` (atomically, through a rename). On
+/// failure the old one stays.
+#[cfg(unix)]
+#[expect(unsafe_code, reason = "std cannot create a named pipe")]
+fn replace_fifo(path: &Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut next = path.as_os_str().to_owned();
+    next.push("~next");
+    let next = PathBuf::from(next);
+    let Ok(c) = std::ffi::CString::new(next.as_os_str().as_bytes()) else {
+        return;
+    };
+    // SAFETY: valid NUL-terminated path.
+    if unsafe { libc::mkfifo(c.as_ptr(), 0o600) } == 0 && fs::rename(&next, path).is_err() {
+        let _ = fs::remove_file(&next);
+    }
+}
+
 /// Writes `data` to the fifo once per reader, `max_reads` readers at most, then unlinks it
 /// (a later `open` fails with `ENOENT` instead of blocking forever).
 #[cfg(unix)]
@@ -503,6 +541,11 @@ fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
                 _ => break,
             }
         }
+        // macOS answers FIONREAD on the write end of a fifo with nothing about the reader, so
+        // the next reader gets a pipe of its own instead: this one keeps its data and its EOF.
+        if cfg!(target_os = "macos") && served + 1 < max_reads {
+            replace_fifo(path);
+        }
         // Keep the write end open until the reader has taken the data, so that it sees EOF
         // only after everything arrived; then close and give it a moment to close its end
         // before the next reader is served (readers must come one after another).
@@ -527,13 +570,16 @@ fn serve_fifo(path: &Path, data: &[u8], max_reads: u32, stop: &AtomicBool) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
     use std::os::unix::process::CommandExt;
+    #[cfg(target_os = "linux")]
     use std::process::{Command, Stdio};
 
     /// Binary content with a NUL and invalid UTF-8.
     const BIN: &[u8] = b"\x00\x01\x02binary\xff\xfe line two\nline three\n";
 
     /// Runs `script` with the first delivered path in `$env`, inheriting the descriptors.
+    #[cfg(target_os = "linux")]
     #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     #[expect(unsafe_code, reason = "std has no safe pre_exec")]
     fn run_sh(script: &str, d: &FileDelivery, env: &str) -> (bool, Vec<u8>) {
@@ -589,6 +635,43 @@ mod tests {
         let mut c = Command::new("sh");
         c.arg("-c").arg(r#"cat "$P""#).env("P", &d.placeholders()[0].1).stderr(Stdio::null());
         assert!(!c.output().unwrap().status.success());
+    }
+
+    #[test]
+    fn memfd_falls_back_by_system() {
+        assert_eq!(FileMode::Memfd.on_system("linux"), (FileMode::Memfd, None));
+        assert_eq!(FileMode::Memfd.on_system("macos").0, FileMode::Fifo);
+        assert_eq!(FileMode::Memfd.on_system("windows").0, FileMode::Tmpfs);
+        assert!(FileMode::Memfd.on_system("macos").1.is_some());
+        assert_eq!(FileMode::Tmpfs.on_system("macos"), (FileMode::Tmpfs, None));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn memfd_is_a_fifo_on_macos() {
+        let rt = tempfile::tempdir().unwrap();
+        let d = FileDelivery::create(
+            &[FileItem { name: "CERT", content: BIN, file_name: None }],
+            &opts(FileMode::Memfd, rt.path()),
+        )
+        .unwrap();
+        assert_eq!(d.mode(), FileMode::Fifo);
+        assert_eq!(fs::read(&d.placeholders()[0].1).unwrap(), BIN);
+    }
+
+    #[test]
+    fn a_replaced_fifo_is_a_new_pipe() {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let rt = tempfile::tempdir().unwrap();
+        let path = rt.path().join("p");
+        replace_fifo(&path);
+        let first = fs::metadata(&path).unwrap();
+        // the old inode stays allocated while it is linked elsewhere
+        fs::hard_link(&path, rt.path().join("keep")).unwrap();
+        replace_fifo(&path);
+        let second = fs::metadata(&path).unwrap();
+        assert!(second.file_type().is_fifo());
+        assert_ne!(first.ino(), second.ino());
     }
 
     #[test]

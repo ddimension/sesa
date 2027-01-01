@@ -154,14 +154,30 @@ pub fn machine_id() -> Option<String> {
     v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
 }
 
-/// Host name: the kernel's on Linux, `%COMPUTERNAME%` on Windows.
+/// Host name: the kernel's on Linux and macOS, `%COMPUTERNAME%` on Windows.
 #[must_use]
 pub fn host_name() -> Option<String> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    let v = kernel_host_name();
+    #[cfg(all(unix, not(target_os = "macos")))]
     let v = std::fs::read_to_string("/proc/sys/kernel/hostname").ok();
     #[cfg(windows)]
     let v = std::env::var("COMPUTERNAME").ok();
     v.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
+}
+
+/// `gethostname` (macOS has no `/proc/sys/kernel/hostname`).
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "std has no gethostname")]
+fn kernel_host_name() -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: the buffer has the given size.
+    let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+    if rc != 0 {
+        return None;
+    }
+    let name = std::ffi::CStr::from_bytes_until_nul(&buf).ok()?;
+    name.to_str().ok().map(str::to_owned)
 }
 
 /// Login name from the environment (`USER` / `USERNAME`).

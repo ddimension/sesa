@@ -32,9 +32,9 @@ pub struct Block {
 /// `ControlPersist` of the managed blocks: the master (and the forward) outlives the last terminal.
 pub const CONTROL_PERSIST: &str = "10m";
 
-/// Longest `ControlPath` the Unix socket address allows (`sun_path` is 108; ssh appends a suffix
-/// while binding); `%C` expands to 40 hex characters.
-pub const MAX_CONTROL_DIR: usize = 50;
+/// Longest `ControlPath` directory the Unix socket address allows (`sun_path` is 108, on macOS
+/// 104; ssh appends a suffix while binding); `%C` expands to 40 hex characters.
+pub const MAX_CONTROL_DIR: usize = if cfg!(target_os = "macos") { 45 } else { 50 };
 
 /// Start marker of a remote's block.
 fn begin(host: &str) -> String {

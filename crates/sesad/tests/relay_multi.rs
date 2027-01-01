@@ -37,7 +37,7 @@ const MAP: &str = "DB_USER=username, DB_PASS=password";
 const HOST: &str = "build-1";
 
 fn own_uid() -> u32 {
-    std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap())
+    sesa_platform::user::current_uid()
 }
 
 /// Fake `/proc` and forward-socket credentials: this test process claims to descend from

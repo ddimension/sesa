@@ -96,12 +96,16 @@ async fn autostart_spawns_once_and_logs() {
     assert!(c.version_warning().is_none());
     let log = daemon::log_path(&r.state_dir);
     assert!(log.exists(), "sesad.log is written");
-    let sid = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .unwrap()
-        .rsplit_once(") ")
-        .map(|(_, rest)| rest.split(' ').nth(3).unwrap().to_owned())
-        .unwrap();
-    assert_eq!(sid, pid.to_string(), "daemon is a session leader");
+    // `/proc` only: macOS has none.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let sid = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+            .unwrap()
+            .rsplit_once(") ")
+            .map(|(_, rest)| rest.split(' ').nth(3).unwrap().to_owned())
+            .unwrap();
+        assert_eq!(sid, pid.to_string(), "daemon is a session leader");
+    }
 }
 
 #[tokio::test]

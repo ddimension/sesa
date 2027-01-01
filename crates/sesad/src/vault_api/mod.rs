@@ -362,8 +362,8 @@ async fn serve_unix(inner: Arc<Inner>, listener: LocalListener) {
     }
 }
 
-/// Caller of a TCP connection: the process is unknown (the kernel does not tell without
-/// scanning `/proc/net`), the approver is told.
+/// Caller of a TCP connection: the process is unknown (no system tells it without scanning all
+/// connections, e.g. `/proc/net` on Linux), the approver is told.
 pub(crate) fn tcp_conn(inner: &Inner, peer: SocketAddr) -> (CallerContext, Vec<String>) {
     let caller = CallerContext {
         pid: 0,

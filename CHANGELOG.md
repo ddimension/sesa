@@ -8,9 +8,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `ssh_copy` / `sesa scp`: `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an
   SFTP server (dropbear, OpenWrt).
+- Docs: evaluations of an [Android approver app](docs/design/android.md) and a
+  [macOS port](docs/design/macos.md).
+- macOS port, first part ([ADR 0048](docs/adr/0048-macos-support.md), not released for macOS yet,
+  not yet run on a Mac): peer identity through `LOCAL_PEERTOKEN` and libproc, terminal and stdio
+  checks, Directory Services group checks, Keychain, FIFO file delivery, launchd agents for the
+  daemon, a hub host and the relay, `sesa doctor`, lock and sleep events, hardening; GUI approvals stay off on macOS until the
+  code-signature check; CI job on macOS 15.
 
 ### Changed
 
+- Request review: `ps e`/`ps eww` (BSD-style, prints the environment of processes) and `ps -E`
+  are flagged on every platform and in ssh commands, not only for local commands.
 - `ssh_copy` / `sesa scp` show the errors of ssh (scp runs with `LogLevel=ERROR` instead of `-q`),
   and a transfer that failed for lack of an SFTP server suggests `-O`.
 

@@ -17,10 +17,16 @@
 //! stdout are console handles, in the daemon's or the active desktop session), and a session is
 //! bound to that console and to the outermost ancestor of the peer attached to it (the shell).
 //!
+//! macOS (`presence_macos.rs`): the same rules with `libproc` and `sysctl` instead of `/proc`.
+//! The GUI is recognised by the path of the peer executable (it must be the configured path
+//! itself) and the file behind it; loader variables are the `DYLD_*` ones.
+//!
 //! Nothing here handles secrets except the PIN / password in transit to the verifier.
 
+#[cfg(all(unix, not(target_os = "macos")))]
+use std::os::unix::fs::FileTypeExt;
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
+use std::os::unix::fs::MetadataExt;
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;
@@ -48,7 +54,24 @@ pub const FAILURE_WINDOW_SECS: i64 = 300;
 /// Open sessions at most (one per terminal).
 pub const MAX_SESSIONS: usize = 16;
 /// Variables that load code into a process before its own code runs.
+#[cfg(not(target_os = "macos"))]
 pub const LD_VARS: [&str; 3] = ["LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH"];
+/// Variables that load code into a process before its own code runs.
+#[cfg(target_os = "macos")]
+pub const LD_VARS: [&str; 9] = DYLD_VARS;
+/// The variables of `dyld` (macOS) that change which code a process loads.
+#[cfg(any(target_os = "macos", test))]
+const DYLD_VARS: [&str; 9] = [
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "DYLD_VERSIONED_LIBRARY_PATH",
+    "DYLD_VERSIONED_FRAMEWORK_PATH",
+    "DYLD_IMAGE_SUFFIX",
+    "DYLD_ROOT_PATH",
+];
 
 /// How an approver connection was classified.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,18 +113,20 @@ pub struct TermId {
     pub tty_nr: u64,
 }
 
-/// Terminal facts of a process from `/proc/<pid>/stat`.
+/// Terminal facts of a process (`/proc/<pid>/stat`; macOS: `getsid` and `proc_bsdinfo`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcTerm {
     /// Session id.
     pub sid: u32,
-    /// Controlling terminal number.
+    /// Controlling terminal number, `0` if there is none. Linux: the `tty_nr` encoding of
+    /// `/proc`; macOS: the device number (`dev_t`).
     pub tty_nr: u64,
-    /// Start time in clock ticks, guards against pid reuse.
+    /// Start time, guards against pid reuse. Linux: clock ticks since boot; macOS:
+    /// microseconds since the epoch; Windows: the creation `FILETIME`.
     pub start_ticks: u64,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 /// Parses `/proc/<pid>/stat` (session id, controlling tty, start time).
 #[must_use]
 pub fn parse_term(stat: &str) -> Option<ProcTerm> {
@@ -116,13 +141,13 @@ pub fn parse_term(stat: &str) -> Option<ProcTerm> {
 }
 
 /// Controlling terminal and session of a process from `/proc/<pid>/stat`; `None` if unreadable.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[must_use]
 pub fn read_term(pid: u32) -> Option<ProcTerm> {
     parse_term(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 /// Device major/minor of a kernel `tty_nr` (old 8+8 bit encoding with the high minor bits).
 const fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
     let major = ((tty_nr >> 8) & 0xfff) as u32;
@@ -131,7 +156,21 @@ const fn tty_major_minor(tty_nr: u64) -> (u32, u32) {
     (major, minor)
 }
 
+/// Major and minor number of a device id from `stat` (`st_rdev`).
 #[cfg(unix)]
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::missing_const_for_fn,
+    reason = "dev_t and the major/minor types differ between Linux and macOS"
+)]
+fn dev_major_minor(rdev: u64) -> (u32, u32) {
+    let dev = rdev as libc::dev_t;
+    (libc::major(dev) as u32, libc::minor(dev) as u32)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 /// `pts/3`, `tty1`, ... for the controlling terminal number.
 #[must_use]
 pub fn tty_name(tty_nr: u64) -> String {
@@ -148,9 +187,13 @@ pub fn tty_name(tty_nr: u64) -> String {
 #[cfg(windows)]
 pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (is it elevated? run the approver in a terminal without administrator rights)";
 
+/// Why a client cannot be inspected on macOS: it belongs to another user.
+#[cfg(target_os = "macos")]
+pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (not permitted: do sesad and the calling program run as the same user?)";
+
 /// Why `/proc/<pid>/...` of a client cannot be inspected: a sandbox (a systemd *user* unit with
 /// `PrivateTmp`/`ProtectSystem`/`ProtectHome` runs in a private user namespace) hides it.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub const PROC_INACCESSIBLE: &str = "sesad cannot inspect the calling process (/proc/<pid> not accessible: is sesad running in a sandbox / user namespace, e.g. a systemd unit with PrivateTmp/ProtectHome?)";
 
 /// True if `e` says that the kernel refused the access (not that the file is missing).
@@ -173,11 +216,11 @@ pub enum StdioState {
     Tty,
     /// They are not.
     NotTty,
-    /// `/proc/<pid>/fd/<n>` is refused (EACCES/EPERM): the daemon cannot see the client.
+    /// Looking at descriptor `n` is refused (EACCES/EPERM): the daemon cannot see the client.
     Inaccessible,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 /// Whether file descriptors 0 and 1 of `pid` are the character device `tty_nr` (the controlling
 /// terminal): a command that reads and writes on a real terminal.
 #[must_use]
@@ -187,8 +230,7 @@ pub fn stdio_state(pid: u32, tty_nr: u64) -> StdioState {
         match std::fs::metadata(format!("/proc/{pid}/fd/{fd}")) {
             Ok(m)
                 if m.file_type().is_char_device()
-                    && libc::major(m.rdev()) == major
-                    && libc::minor(m.rdev()) == minor => {}
+                    && dev_major_minor(m.rdev()) == (major, minor) => {}
             #[expect(clippy::match_same_arms, reason = "the arms name separate cases")]
             Ok(_) => return StdioState::NotTty,
             Err(e) if is_denied(&e) => return StdioState::Inaccessible,
@@ -204,7 +246,7 @@ pub fn stdio_is_tty(pid: u32, tty_nr: u64) -> bool {
     stdio_state(pid, tty_nr) == StdioState::Tty
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 /// True if `gid` is a private group of the user `own_uid`: `/etc/group` lists no member other
 /// than the owner (user private groups, the default on most distributions).
 #[must_use]
@@ -220,7 +262,7 @@ pub fn group_is_private(gid: u32, owner_name: Option<&str>, group_txt: &str) -> 
 }
 
 /// Login name of `uid` in the text of a passwd file.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn user_name(uid: u32, passwd_txt: &str) -> Option<String> {
     passwd_txt.lines().find_map(|l| {
         let mut f = l.split(':');
@@ -240,19 +282,48 @@ pub fn writable_by_others(m: &std::fs::Metadata, own_uid: u32) -> bool {
     if m.mode() & 0o020 == 0 {
         return false;
     }
-    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    !group_is_private(m.gid(), user_name(m.uid(), &passwd).as_deref(), &group)
+    !group_private_to(m.gid(), m.uid())
 }
 
-/// True if a `/proc/<pid>/environ` blob contains one of [`LD_VARS`].
+/// True if only the user `uid` is in the group `gid`, as `/etc/group` and `/etc/passwd` say.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn group_private_to(gid: u32, uid: u32) -> bool {
+    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    group_is_private(gid, user_name(uid, &passwd).as_deref(), &group)
+}
+
+/// macOS has no private group per user (everyone's primary group is `staff`, whose members are
+/// not listed in it). A group counts as private only if it bears the owner's name and lists
+/// nobody else; anything else is shared.
+#[cfg(any(target_os = "macos", test))]
+fn named_group_is_private(owner: &str, group: &str, members: &[String]) -> bool {
+    !owner.is_empty() && group == owner && members.iter().all(|m| m == owner)
+}
+
+/// True if a block of NUL separated `NAME=value` strings (`/proc/<pid>/environ`, on macOS
+/// [`procargs_strings`]) contains one of [`LD_VARS`].
 #[must_use]
 pub fn has_ld_env(environ: &[u8]) -> bool {
-    environ.split(|b| *b == 0).any(|kv| {
-        LD_VARS
-            .iter()
+    has_var(environ, &LD_VARS)
+}
+
+/// True if one of the NUL separated strings of `block` assigns one of `vars`.
+fn has_var(block: &[u8], vars: &[&str]) -> bool {
+    block.split(|b| *b == 0).any(|kv| {
+        vars.iter()
             .any(|v| kv.strip_prefix(v.as_bytes()).is_some_and(|rest| rest.first() == Some(&b'=')))
     })
+}
+
+/// The strings of a `KERN_PROCARGS2` block (macOS): everything after the leading `argc`, that is
+/// the executable path, the arguments and the environment. The arguments are deliberately not
+/// skipped by `argc`: an empty first argument cannot be told apart from the padding before it,
+/// and a miscount would hide the first variable. An argument that looks like a loader variable
+/// is therefore refused as well. `None` if the block is too short.
+#[cfg(any(target_os = "macos", test))]
+fn procargs_strings(block: &[u8]) -> Option<&[u8]> {
+    block.get(4..)
 }
 
 /// Why a peer was not classified as the GUI (for the log only).
@@ -268,8 +339,12 @@ pub enum NotGui {
     LdEnv,
     /// Environment unreadable.
     EnvUnreadable,
-    /// `/proc/<pid>/exe` is refused (see [`PROC_INACCESSIBLE`]).
+    /// Inspecting the executable is refused (see [`PROC_INACCESSIBLE`]).
     ProcInaccessible,
+    /// macOS: the executable is the installed GUI, but its code signature is not checked yet
+    /// (package M2 of docs/design/macos.md). Until then the GUI is never trusted as approver;
+    /// approvals go through the CLI approver with PIN.
+    SignatureUnchecked,
 }
 
 #[cfg(unix)]
@@ -284,9 +359,7 @@ pub fn classify_gui(
     candidates: &[PathBuf],
     allow_ld_env: bool,
 ) -> Result<(u64, u64), NotGui> {
-    // `metadata` follows the magic link: the file the process really runs (even if it was
-    // replaced on disk since).
-    let exe = std::fs::metadata(format!("/proc/{pid}/exe")).map_err(|e| {
+    let (exe, exe_path) = peer_exe(pid).map_err(|e| {
         if is_denied(&e) { NotGui::ProcInaccessible } else { NotGui::OtherExecutable }
     })?;
     let mut saw_candidate = false;
@@ -298,7 +371,12 @@ pub fn classify_gui(
             continue;
         };
         saw_candidate = true;
-        if m.dev() != exe.dev() || m.ino() != exe.ino() {
+        // macOS reports the executable as a path: it has to be the candidate itself, not just
+        // lead to the same file (a hard link put at the path of another program).
+        if m.dev() != exe.dev()
+            || m.ino() != exe.ino()
+            || exe_path.as_ref().is_some_and(|p| *p != real)
+        {
             continue;
         }
         if writable_by_others(&m, own_uid) {
@@ -313,29 +391,64 @@ pub fn classify_gui(
             // The only place where the daemon reads a peer's environment: an environment that
             // loads libraries into the GUI is not trusted as approver UI. Unreadable
             // (non-dumpable) counts as untrusted.
-            match std::fs::read(format!("/proc/{pid}/environ")) {
+            match peer_environ(pid) {
                 Ok(env) if has_ld_env(&env) => return Err(NotGui::LdEnv),
                 Ok(_) => {}
                 Err(_) => return Err(NotGui::EnvUnreadable),
             }
         }
+        // TODO(macos M2): verify the code signature of the audit token instead. A path plus
+        // device and inode can be swapped by a same-user process that can write the app
+        // directory, so macOS fails closed here.
+        #[cfg(target_os = "macos")]
+        return Err(NotGui::SignatureUnchecked);
+        #[cfg(not(target_os = "macos"))]
         return Ok((exe.dev(), exe.ino()));
     }
     Err(if saw_candidate { NotGui::OtherExecutable } else { NotGui::NoGuiBinary })
 }
 
+/// The file the process `pid` runs, and its path where the system only knows it by path.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn peer_exe(pid: u32) -> std::io::Result<(std::fs::Metadata, Option<PathBuf>)> {
+    // `metadata` follows the magic link: the file the process really runs (even if it was
+    // replaced on disk since).
+    std::fs::metadata(format!("/proc/{pid}/exe")).map(|m| (m, None))
+}
+
+/// The environment of `pid` as NUL separated strings.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn peer_environ(pid: u32) -> std::io::Result<Vec<u8>> {
+    std::fs::read(format!("/proc/{pid}/environ"))
+}
+
 /// Identity of the executable the process `pid` runs ([`crate::os::file_identity`]).
 pub(crate) fn peer_exe_identity(pid: u32) -> std::io::Result<(u64, u64)> {
     // `metadata` follows the magic link: the file the process really runs.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         crate::os::file_identity(Path::new(&format!("/proc/{pid}/exe")))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Looked up by path, see `classify_gui`.
+        crate::os::file_identity(&mac::exe_path(pid)?)
     }
     #[cfg(windows)]
     {
         windows::exe_identity(pid)
     }
 }
+
+#[cfg(target_os = "macos")]
+#[path = "presence_macos.rs"]
+pub(crate) mod mac;
+#[cfg(target_os = "macos")]
+pub(crate) use mac::same_session;
+#[cfg(target_os = "macos")]
+use mac::{group_private_to, peer_environ, peer_exe};
+#[cfg(target_os = "macos")]
+pub use mac::{read_term, stdio_state, tty_name};
 
 #[cfg(windows)]
 #[path = "presence_windows.rs"]
@@ -588,7 +701,7 @@ fn presence_required(msg: &str) -> Response {
 }
 
 impl Inner {
-    /// Classifies a new approver connection (blocking `/proc` reads).
+    /// Classifies a new approver connection (blocking process inspection).
     pub(crate) async fn classify_approver(&self, pid: u32) -> ApproverConn {
         let cfg = self.cfg();
         let own_uid = self.own_uid;
@@ -611,6 +724,7 @@ impl Inner {
                         | NotGui::LdEnv
                         | NotGui::EnvUnreadable
                         | NotGui::ProcInaccessible
+                        | NotGui::SignatureUnchecked
                 ) {
                     let mut ev = self.ev(AuditKind::ApproverSessionDenied);
                     ev.detail = Some(format!(
@@ -645,7 +759,8 @@ impl Inner {
             // Still the same executable (an exec after connecting changes it).
             let exe = peer_exe_identity(conn.caller.pid);
             // Windows has no `exec`, but pids are reused quickly: the start time counts too.
-            let same_process = !cfg!(windows)
+            // macOS looks the executable up by path, so the start time counts there as well.
+            let same_process = !cfg!(any(windows, target_os = "macos"))
                 || read_term(conn.caller.pid).is_some_and(|t| t.start_ticks == ac.start_ticks);
             if same_process && exe.as_ref().is_ok_and(|id| *id == (dev, ino)) {
                 return Ok(());
@@ -1084,8 +1199,8 @@ mod tests {
         }
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
-    #[cfg(unix)]
+    // Linux only: the format of `/proc/<pid>/stat`.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn parses_stat_with_odd_comm() {
         let stat = "123 (we) ird) S 1 123 456 34817 123 4194304 1 0 0 0 0 0 0 0 20 0 1 0 9999 1 1 18446744073709551615";
@@ -1095,8 +1210,8 @@ mod tests {
         assert_eq!(t.start_ticks, 9999);
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
-    #[cfg(unix)]
+    // Linux only: the `tty_nr` encoding of `/proc`.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     #[expect(
         clippy::decimal_bitwise_operands,
@@ -1110,6 +1225,38 @@ mod tests {
         assert_eq!(tty_name((137 << 8) | 44), "pts/300");
     }
 
+    #[test]
+    fn dyld_env_detection() {
+        let found = |block: &[u8]| procargs_strings(block).map(|s| has_var(s, &DYLD_VARS));
+        // argc, path, padding, arguments, environment
+        let block =
+            b"\x02\0\0\0/a/sesa-gui\0\0\0sesa-gui\0-x\0HOME=/x\0DYLD_INSERT_LIBRARIES=/e\0\0";
+        assert_eq!(found(block), Some(true));
+        // an empty first argument must not hide the first variable
+        assert_eq!(found(b"\x01\0\0\0/a\0\0\0DYLD_LIBRARY_PATH=/x\0"), Some(true));
+        assert_eq!(
+            found(b"\x01\0\0\0/a\0a\0MY_DYLD_LIBRARY_PATH=1\0DYLD_LIBRARY_PATH\0"),
+            Some(false)
+        );
+        // truncated or garbage blocks never panic
+        assert_eq!(found(b"\x01\0"), None);
+        assert_eq!(found(b"\xff\xff\xff\xff"), Some(false));
+        assert_eq!(found(b"\xff\xff\xff\x7fDYLD_ROOT_PATH="), Some(true));
+    }
+
+    #[test]
+    fn macos_groups_are_private_only_by_name_and_members() {
+        let m = |v: &[&str]| v.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert!(named_group_is_private("alice", "alice", &m(&[])));
+        assert!(named_group_is_private("alice", "alice", &m(&["alice"])));
+        assert!(!named_group_is_private("alice", "alice", &m(&["alice", "bob"])));
+        // `staff` lists no members although every user is in it
+        assert!(!named_group_is_private("alice", "staff", &m(&[])));
+        assert!(!named_group_is_private("root", "admin", &m(&["root"])));
+        assert!(!named_group_is_private("", "", &m(&[])));
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn ld_env_detection() {
         assert!(has_ld_env(b"HOME=/x\0LD_PRELOAD=/tmp/e.so\0A=b\0"));
@@ -1187,7 +1334,7 @@ mod tests {
         assert!(s.open(session(term(0, 1), 600, 120)));
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
+    // Unix only: ttys, modes and groups.
     #[cfg(unix)]
     /// A process in a container runs a binary from another file system: its `/proc/<pid>/exe`
     /// is a different (device, inode) than the installed GUI, or unreadable from the host. Both
@@ -1209,7 +1356,7 @@ mod tests {
         );
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
+    // Unix only: ttys, modes and groups.
     #[cfg(unix)]
     /// A refused `/proc/<pid>` (sandbox, other user) is told apart from "not a terminal".
     #[test]
@@ -1220,9 +1367,15 @@ mod tests {
         // a process that does not exist is "not a terminal", not "inaccessible"
         assert_eq!(stdio_state(u32::MAX - 1, 0), StdioState::NotTty);
         // pid 1 belongs to another user (unless this test runs as root): the kernel refuses
+        #[cfg(target_os = "macos")]
+        if unsafe_uid() != 0 {
+            assert_eq!(stdio_state(1, 0), StdioState::Inaccessible);
+        }
+        #[cfg(not(target_os = "macos"))]
         if std::fs::metadata("/proc/1/fd/0").is_err_and(|e| is_denied(&e)) {
             assert_eq!(stdio_state(1, 0), StdioState::Inaccessible);
         }
+        #[cfg(not(target_os = "macos"))]
         if std::fs::metadata("/proc/1/exe").is_err_and(|e| is_denied(&e)) {
             assert_eq!(
                 classify_gui(1, unsafe_uid(), &[PathBuf::from("/bin/sh")], true),
@@ -1231,10 +1384,11 @@ mod tests {
         }
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
+    // Unix only: ttys, modes and groups.
     #[cfg(unix)]
     #[test]
     fn gui_classification_by_inode_and_mode() {
+        #[cfg(not(target_os = "macos"))]
         use std::os::unix::fs::PermissionsExt;
         let me = std::process::id();
         let own = unsafe_uid();
@@ -1251,8 +1405,21 @@ mod tests {
             classify_gui(me, own, &[dir.path().join("missing")], true),
             Err(NotGui::NoGuiBinary)
         );
+        // macOS: a hard link is the same file at another path, not the GUI
+        #[cfg(target_os = "macos")]
+        {
+            let link = dir.path().join("link");
+            if std::fs::hard_link(&exe, &link).is_ok() {
+                assert_eq!(
+                    classify_gui(me, own, std::slice::from_ref(&link), true),
+                    Err(NotGui::OtherExecutable)
+                );
+            }
+        }
         // a hard link is the same inode: the GUI (ld env allowed: the test run may set it)
+        #[cfg(not(target_os = "macos"))]
         let link = dir.path().join("link");
+        #[cfg(not(target_os = "macos"))]
         if std::fs::hard_link(&exe, &link).is_ok() {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             let ok = classify_gui(me, own, std::slice::from_ref(&link), true);
@@ -1269,12 +1436,17 @@ mod tests {
             && !writable_by_others(&m, own)
             && is_trusted_binary(exe.parent().unwrap(), own)
         {
-            assert!(classify_gui(me, own, &[exe], true).is_ok());
+            let res = classify_gui(me, own, &[exe], true);
+            // macOS: never the GUI until the code signature is checked
+            #[cfg(target_os = "macos")]
+            assert_eq!(res, Err(NotGui::SignatureUnchecked));
+            #[cfg(not(target_os = "macos"))]
+            assert!(res.is_ok(), "{res:?}");
         }
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
-    #[cfg(unix)]
+    // Linux only: the group and passwd files.
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn private_groups() {
         let grp = "root:x:0:\nusers:x:100:alice,bob\nalice:x:1000:\nteam:x:1001:alice\nshared:x:1002:alice,carol\n";
@@ -1288,7 +1460,7 @@ mod tests {
         assert_eq!(user_name(7, pw), None);
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
+    // Unix only: ttys, modes and groups.
     #[cfg(unix)]
     #[test]
     fn writable_file_is_not_trusted() {
@@ -1302,19 +1474,15 @@ mod tests {
         // group-writable counts unless the group is private to the owner
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o775)).unwrap();
         let g = std::fs::metadata(&f).unwrap().gid();
-        let private = group_is_private(
-            g,
-            user_name(own, &std::fs::read_to_string("/etc/passwd").unwrap_or_default()).as_deref(),
-            &std::fs::read_to_string("/etc/group").unwrap_or_default(),
-        );
+        let private = group_private_to(g, own);
         assert_eq!(writable_by_others(&std::fs::metadata(&f).unwrap(), own), !private);
         std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o757)).unwrap();
         assert!(writable_by_others(&std::fs::metadata(&f).unwrap(), own));
     }
 
-    // Unix only: `/proc`, ttys, modes and groups.
+    // Unix only: ttys, modes and groups.
     #[cfg(unix)]
     fn unsafe_uid() -> u32 {
-        std::fs::metadata("/proc/self").unwrap().uid()
+        sesa_platform::user::current_uid()
     }
 }

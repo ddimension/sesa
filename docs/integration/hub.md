@@ -150,6 +150,7 @@ Consequence: a stolen hub key can still create sockets as the gateway user in pl
 - Audit (`sesa log`): `hub_tunnel_up`, `hub_tunnel_down` (up time, error), `hub_tunnel_failed`; pairings carry `hub_gateway=<name>`.
 - Reload: edit the config (or `sesa hub gateway ...`), SIGHUP (`systemctl reload sesad-hub`); added or changed gateways wait for `sesa config accept`, removed ones stop at once.
 - Environment: `SESA_HUB_SSH` names another ssh program (tests).
+- macOS hub host: `sesa daemon install` with `[hub]` in the config installs the launchd agent `org.sesa.sesad`; a headless hub (no `desktop = true`) also runs in a `Background` session and is loaded into `user/<uid>` when installed over ssh without a graphical login (it does not survive logout or a reboot until the user has a session again). Reload with `launchctl kill HUP gui/<uid>/org.sesa.sesad` (or `user/<uid>/...`); `sesa daemon restart` restarts it through `launchctl kickstart -k` ([ADR 0048](../adr/0048-macos-support.md)).
 - Files in `<state dir>/hub/`: `ssh_config` (managed), `known_hosts`, `id_ed25519(.pub)`, `gateways.json` (gateway -> relay id).
 
 Note: after a tunnel ends (removal, kill) sshd on the gateway may leave the stale socket file `upstream-*.sock`; the relay ignores forwards that do not answer, and the next tunnel replaces it (`StreamLocalBindUnlink=yes`).

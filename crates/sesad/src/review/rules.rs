@@ -132,6 +132,11 @@ fn command_findings(command: &str, input: &ReviewInput<'_>) -> Vec<ReviewFinding
     if command.contains("/proc/") && command.contains("/environ") {
         dump.push("reads /proc/*/environ");
     }
+    // Besides `/proc`, `ps` prints environments (BSD style `e`, also of Linux procps; `-E` on
+    // macOS). On every platform: commands are reviewed for remote hosts too.
+    if cmds.iter().any(|(_, c)| c.as_ref().is_some_and(ps_shows_env)) {
+        dump.push("shows the environment of processes (ps e / ps -E)");
+    }
     if !dump.is_empty() {
         out.push(finding(
             ReviewSeverity::High,
@@ -640,10 +645,10 @@ fn remote_findings(remote: &Remote, input: &ReviewInput<'_>) -> Vec<ReviewFindin
             }
 
             // remote_secret_echo (warn): prints a requested variable on the remote side
-            if cmds
-                .iter()
-                .any(|(_, c)| c.as_ref().is_some_and(|c| dumps_env(c, input.env_names).is_some()))
-            {
+            if cmds.iter().any(|(_, c)| {
+                c.as_ref()
+                    .is_some_and(|c| dumps_env(c, input.env_names).is_some() || ps_shows_env(c))
+            }) {
                 out.push(finding(
                     ReviewSeverity::Warn,
                     "remote_secret_echo",
@@ -853,6 +858,36 @@ fn listens_or_scans(args: &[String]) -> bool {
     args.iter().any(|a| short_flags(a).is_some_and(|f| f.contains('z') || f.contains('l')))
 }
 
+/// `ps` asked for environments: `e` in a BSD style (dash-less) option group (`ps eww`,
+/// `ps axe`) or `-E` (macOS). Values of options (`-u alice`, `axo etime`) are not option groups.
+fn ps_shows_env(c: &Cmd<'_>) -> bool {
+    const LONG: [&str; 12] = [
+        "--pid", "--ppid", "--sid", "--tty", "--user", "--User", "--group", "--Group", "--format",
+        "--sort", "--cols", "--width",
+    ];
+    if c.bin != "ps" {
+        return false;
+    }
+    let mut value = false;
+    c.args.iter().any(|a| {
+        if std::mem::take(&mut value) && !a.starts_with('-') {
+            return false;
+        }
+        if let Some(f) = short_flags(a) {
+            value = f.ends_with(['o', 'O', 'p', 'u', 'U', 'g', 'G', 't', 'C', 's', 'q']);
+            return f.contains('E');
+        }
+        if a.starts_with('-') {
+            value = LONG.contains(&a.as_str());
+            return false;
+        }
+        let group = !a.is_empty() && a.bytes().all(|b| b.is_ascii_alphabetic());
+        // BSD `u` is a format and takes no value, unlike `-u`
+        value = group && a.ends_with(['o', 'O', 'p', 'U', 't', 'q', 'k']);
+        group && a.contains('e')
+    })
+}
+
 /// The reason why `c` prints environment content, if it does.
 fn dumps_env(c: &Cmd<'_>, env_names: &[String]) -> Option<&'static str> {
     let flag = |l: char| c.args.iter().any(|a| short_flags(a).is_some_and(|f| f.contains(l)));
@@ -1043,6 +1078,37 @@ fn quote_list(items: &[String], max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ps_with_environment() {
+        let shows = |line: &str| {
+            let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            command_of(&words).is_some_and(|c| ps_shows_env(&c))
+        };
+        for yes in
+            ["ps eww", "ps axe", "ps auxe", "ps -E", "ps -Aww -E", "/bin/ps -ewwE", "ps -ww e"]
+        {
+            assert!(shows(yes), "{yes}");
+        }
+        for no in [
+            "ps",
+            "ps aux",
+            "ps -ef",
+            "ps -e -o pid",
+            "ps -p 1",
+            "ps -u steve",
+            "ps axo etime",
+            "ps --sort rss",
+            "echo ps eww",
+        ] {
+            assert!(!shows(no), "{no}");
+        }
+        // on every platform, locally and on a remote host
+        assert!(has("ps eww", "env_dump"));
+        assert!(!has("ps aux", "env_dump"));
+        assert!(rcodes("ssh h ps eww").contains(&"remote_secret_echo".to_owned()));
+        assert!(!rcodes("ssh h ps -ef").contains(&"remote_secret_echo".to_owned()));
+    }
 
     fn run(command: &str, hosts: &[&str], env: &[&str]) -> Vec<(ReviewSeverity, String)> {
         let hosts: Vec<String> = hosts.iter().map(|s| (*s).to_owned()).collect();

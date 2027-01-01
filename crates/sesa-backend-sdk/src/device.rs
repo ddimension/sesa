@@ -43,7 +43,8 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> std::result::Result<(), StoreUnavailable>;
 }
 
-/// The system keyring: Secret Service over D-Bus, on Windows the Credential Manager.
+/// The system keyring: Secret Service over D-Bus, on macOS the login Keychain, on Windows the
+/// Credential Manager.
 ///
 /// The store crates are used directly: the `keyring` wrapper connects once per process, so a
 /// keyring that was missing at the first access would stay unavailable until a restart.
@@ -58,10 +59,12 @@ fn with_entry<T: Send>(
     key: &str,
     f: impl FnOnce(&keyring_core::Entry) -> keyring_core::Result<T> + Send,
 ) -> std::result::Result<T, StoreUnavailable> {
+    #[cfg(target_os = "macos")]
+    use apple_native_keyring_store::keychain::Store;
     use keyring_core::api::CredentialStoreApi as _;
     #[cfg(windows)]
     use windows_native_keyring_store::Store;
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     use zbus_secret_service_keyring_store::Store;
     let access = || f(&Store::new()?.build(KEYRING_SERVICE, key, None)?);
     // A thread of its own: in the daemon zbus would use the current Tokio runtime, which is
@@ -426,10 +429,25 @@ mod tests {
     }
 
     /// Inside a runtime, as in the daemon. Dummy value, removed again.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[tokio::test]
     #[ignore = "needs a Secret Service (dbus-run-session with an unlocked gnome-keyring-daemon)"]
     async fn secret_service_round_trip() {
+        let key = format!("remember-token:test:{}", Uuid::new_v4());
+        assert_eq!(KeyringStore.get(&key).unwrap(), None);
+        KeyringStore.set(&key, "dummy").unwrap();
+        KeyringStore.set(&key, "dummy2").unwrap();
+        assert_eq!(KeyringStore.get(&key).unwrap().as_deref(), Some("dummy2"));
+        KeyringStore.delete(&key).unwrap();
+        KeyringStore.delete(&key).unwrap();
+        assert_eq!(KeyringStore.get(&key).unwrap(), None);
+    }
+
+    /// Dummy value, removed again.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "needs an unlocked login keychain"]
+    fn keychain_round_trip() {
         let key = format!("remember-token:test:{}", Uuid::new_v4());
         assert_eq!(KeyringStore.get(&key).unwrap(), None);
         KeyringStore.set(&key, "dummy").unwrap();

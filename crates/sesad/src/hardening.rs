@@ -35,9 +35,34 @@ pub fn apply() {
     }
 }
 
-#[cfg(all(unix, not(target_os = "linux")))]
+/// macOS: no core dumps, and in release builds `PT_DENY_ATTACH`, so that no debugger can attach
+/// with `ptrace`; logs a warning when not possible. Debug builds stay debuggable.
+///
+/// `PT_DENY_ATTACH` does not protect the task port: another program can still read the memory
+/// through `task_for_pid` unless the binary is signed with the hardened runtime and without the
+/// `get-task-allow` entitlement (release signing, M2). root can always read it.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "std has no ptrace or setrlimit")]
 pub fn apply() {
-    tracing::warn!("process hardening is only implemented on Linux");
+    if !cfg!(debug_assertions) {
+        // SAFETY: PT_DENY_ATTACH takes no process, address or data and has no memory effects.
+        let rc = unsafe { libc::ptrace(libc::PT_DENY_ATTACH, 0, std::ptr::null_mut(), 0) };
+        if rc != 0 {
+            tracing::warn!("could not set PT_DENY_ATTACH: {}", std::io::Error::last_os_error());
+        }
+    }
+    let lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: `lim` is a valid rlimit struct that outlives the call.
+    let rc = unsafe { libc::setrlimit(libc::RLIMIT_CORE, &raw const lim) };
+    if rc != 0 {
+        tracing::warn!("could not set RLIMIT_CORE=0: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// Other Unix systems: nothing is hardened.
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
+pub fn apply() {
+    tracing::warn!("process hardening is only implemented on Linux and macOS");
 }
 
 /// Effective uid of this process (Windows: a number derived from the user's SID).

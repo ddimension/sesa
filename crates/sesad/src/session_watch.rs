@@ -7,6 +7,9 @@
 //! buses are unavailable the daemon warns once and keeps running without auto-lock.
 //! Grants stay valid; only the accounts are locked (backends zeroize their keys).
 //!
+//! macOS: `MacSource` (`session_watch_macos.rs`) polls the lock flag of the login session and
+//! gets sleep and wake from `IOKit`.
+//!
 //! Windows: [`WtsSource`] (`session_watch_windows.rs`) gives the same events from the session
 //! and power notifications of a hidden window.
 
@@ -105,8 +108,10 @@ impl EventSource for ChannelSource {
 /// The event source of this system.
 #[must_use]
 pub fn system_source() -> Arc<dyn EventSource> {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     return Arc::new(DbusSource);
+    #[cfg(target_os = "macos")]
+    return Arc::new(macos::MacSource);
     #[cfg(windows)]
     return Arc::new(windows::WtsSource);
 }
@@ -117,12 +122,18 @@ mod windows;
 #[cfg(windows)]
 pub use windows::WtsSource;
 
+#[cfg(any(target_os = "macos", test))]
+#[path = "session_watch_macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::MacSource;
+
 /// D-Bus based source (Linux).
 #[derive(Debug)]
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub struct DbusSource;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 #[async_trait]
 impl EventSource for DbusSource {
     async fn run(&self, tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
@@ -139,7 +150,7 @@ fn warn_once(what: &str, e: &str) {
 }
 
 /// Forwards logind events until the source ends or fails.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     match logind_inner(tx).await {
         Ok(()) => Ok(()),
@@ -151,7 +162,7 @@ async fn logind(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
 }
 
 /// Subscribes to the sleep and session lock signals of logind.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<()> {
     use futures_util::StreamExt;
     let conn = zbus::Connection::system().await?;
@@ -192,7 +203,7 @@ async fn logind_inner(tx: mpsc::UnboundedSender<SessionEvent>) -> zbus::Result<(
 }
 
 /// Forwards screen saver lock signals from the session bus.
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 async fn screensavers(tx: mpsc::UnboundedSender<SessionEvent>) -> Result<(), String> {
     let conn = match zbus::Connection::session().await {
         Ok(c) => c,

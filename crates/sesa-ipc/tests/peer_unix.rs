@@ -6,7 +6,7 @@
     unsafe_code,
     reason = "test code: a panic is the failure report"
 )]
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use sesa_ipc::peer::{PeerCred, ProcessInfo, process_chain, verify_same_process};
 use std::os::unix::net::UnixListener;
@@ -61,5 +61,8 @@ fn child_connection() {
     assert!(chain.iter().any(|p| p.pid == std::process::id()));
     child.kill().unwrap();
     child.wait().unwrap();
+    #[cfg(target_os = "linux")]
     assert!(!cred.is_alive() || cred.pidfd.is_none());
+    #[cfg(target_os = "macos")]
+    assert!(!cred.is_alive());
 }

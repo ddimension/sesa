@@ -1,6 +1,6 @@
 # Continuous integration: formatting, lint, tests and the Tauri GUI (frontend checks plus Rust checks),
 # plus the Debian package (static build, lintian, install/remove check), and on Windows clippy, tests and the MSI
-# (build, silent install, end-to-end tests of the installed programs, uninstall).
+# (build, silent install, end-to-end tests of the installed programs, uninstall), and on macOS clippy and tests.
 # The scripts under scripts/ keep their build output below $SESA_RELEASE_ROOT; in CI that is a folder in the runner's
 # temp directory, so scripts/env.sh works unchanged. The Vaultwarden test environment and the e2e script are not
 # used here: tests that need them are #[ignore]d and stay skipped (cargo test / nextest do not run ignored tests).
@@ -274,6 +274,60 @@ jobs:
         run: |
           $env:CARGO_TARGET_DIR = "$env:SESA_RELEASE_ROOT\cache\target-gui"
           cargo clippy --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
+  # macOS port (docs/design/macos.md): clippy and tests on Apple silicon. Not yet a release gate
+  # (auto-tag does not need it) while the port is in progress.
+  macos:
+    name: macos (clippy, tests, GUI clippy)
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select the sesa build root
+        run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: macos
+          workspaces: |
+            .
+            crates/sesa-gui
+          cache-directories: |
+            ${{ runner.temp }}/sesa/cache/target
+            ${{ runner.temp }}/sesa/cache/target-gui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: nextest
+      - name: cargo clippy
+        run: |
+          export CARGO_TARGET_DIR="$SESA_RELEASE_ROOT/cache/target"
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: |
+          export CARGO_TARGET_DIR="$SESA_RELEASE_ROOT/cache/target"
+          cargo nextest run --workspace --locked --no-fail-fast
+          cargo test --doc --workspace --locked
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: crates/sesa-gui/ui/package-lock.json
+      - name: Frontend (tauri-build embeds ui/dist)
+        if: ${{ !cancelled() }}
+        working-directory: crates/sesa-gui/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: GUI clippy
+        if: ${{ !cancelled() }}
+        working-directory: crates/sesa-gui
+        run: |
+          export CARGO_TARGET_DIR="$SESA_RELEASE_ROOT/cache/target-gui"
+          cargo clippy --all-targets --locked -- -D warnings
 
   windows-msi:
     name: windows MSI (build, install, e2e, uninstall)

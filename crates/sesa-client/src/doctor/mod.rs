@@ -8,6 +8,8 @@
 
 mod hubs;
 mod local;
+#[cfg(unix)]
+mod macos;
 #[cfg(any(windows, test))]
 mod win;
 
@@ -185,6 +187,15 @@ pub async fn run(opts: Opts) -> Vec<Check> {
 
     let config_hub = cfg.as_ref().is_some_and(sesa_core::config::Config::is_hub);
     let hub_mode = info.map_or(config_hub, |i| i.hub || config_hub);
+    // macOS has a launchd agent where Linux has a systemd unit and lingering
+    #[cfg(unix)]
+    if cfg!(target_os = "macos") {
+        let pid = daemon.as_ref().and_then(|d| d.client.daemon_pid());
+        v.extend(macos::checks(&opts.paths.socket, daemon.is_some(), pid));
+    } else {
+        v.extend(local::systemd(info, hub_mode, daemon.is_some()).await);
+    }
+    #[cfg(windows)]
     v.extend(local::systemd(info, hub_mode, daemon.is_some()).await);
     let methods: Vec<PresenceMethod> = cfg.as_ref().map_or_else(
         || sesa_core::config::ApproverConfig::default().methods,
@@ -226,7 +237,7 @@ fn update_check(p: &Resolved) -> Option<Check> {
     )
 }
 
-/// The systemd user unit `sesad.service` (for `sesa hub setup`).
+/// The systemd user unit `sesad.service`, on macOS the launchd agent (for `sesa hub setup`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnitSnapshot {
     /// The unit starts automatically.
@@ -239,6 +250,10 @@ pub struct UnitSnapshot {
 
 /// `None`: no systemd user instance reachable, or no such unit.
 pub async fn unit_snapshot() -> Option<UnitSnapshot> {
+    #[cfg(unix)]
+    if cfg!(target_os = "macos") {
+        return macos::snapshot();
+    }
     let u = local::query_unit().await?;
     (u.load == "loaded").then(|| UnitSnapshot {
         enabled: local::unit_enabled(&u),
@@ -341,6 +356,8 @@ async fn connect(p: &Resolved) -> Result<Daemon, Check> {
         .detail("checks that need the daemon are skipped")
         .fix(if cfg!(windows) {
             "`sesa daemon start`"
+        } else if cfg!(target_os = "macos") {
+            "`sesa daemon start` (or `sesa daemon install`, which also starts it at login)"
         } else {
             "`sesa daemon start` (or `systemctl --user start sesad.service`)"
         }));
@@ -423,6 +440,8 @@ pub(crate) fn version_check(
     let id = "daemon.version";
     let restart = if cfg!(windows) {
         "`sesa daemon restart` (locks all accounts)"
+    } else if cfg!(target_os = "macos") {
+        "`sesa daemon restart` (locks all accounts) or `launchctl kickstart -k gui/$(id -u)/org.sesa.sesad`"
     } else {
         "`sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"
     };
@@ -450,6 +469,8 @@ pub(crate) fn exe_check(exe: Option<(String, bool)>) -> Check {
         .detail(format!("it still runs the old {p}"))
         .fix(if cfg!(windows) {
             "restart sesad: `sesa daemon restart` (locks all accounts)"
+        } else if cfg!(target_os = "macos") {
+            "restart sesad: `sesa daemon restart` (locks all accounts) or `launchctl kickstart -k gui/$(id -u)/org.sesa.sesad`"
         } else {
             "restart sesad: `sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"
         }),
@@ -477,10 +498,12 @@ pub(crate) fn proc_check(i: &SelfCheckInfo) -> Check {
             .as_deref()
             .map_or_default(|u| format!(" (runs in {u})"))
     ))
-    .fix(
+    .fix(if cfg!(target_os = "macos") {
+        "restart sesad (`sesa daemon restart`); if it persists, sesad may not run as your user or in a sandbox"
+    } else {
         "the unit is sandboxed (PrivateTmp/ProtectHome/ProtectSystem): use the unit of sesa 0.2.7+ \
-         (`systemctl --user cat sesad.service`) and `systemctl --user daemon-reload && systemctl --user restart sesad`",
-    )
+         (`systemctl --user cat sesad.service`) and `systemctl --user daemon-reload && systemctl --user restart sesad`"
+    })
 }
 
 #[cfg(test)]

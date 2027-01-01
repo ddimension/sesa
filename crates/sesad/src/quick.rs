@@ -191,8 +191,8 @@ pub trait QuickAuth: Send + Sync {
 
 /// Start time (stat field 22) of a process from the text of its `/proc/<pid>/stat`.
 #[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "only the polkit path reads it, which Windows does not have")
+    all(any(windows, target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the polkit path reads it, which Windows and macOS lack")
 )]
 pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
     sesa_ipc::peer::parse_stat(stat).ok().map(|f| f.start_time_ticks)
@@ -202,8 +202,8 @@ pub(crate) fn start_ticks_from_stat(stat: &str) -> Option<u64> {
 /// `read_stat` returns the content of `/proc/<pid>/stat`. `None` if the start time cannot be
 /// read: the caller refuses then instead of falling back to the bare pid.
 #[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+    all(any(windows, target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows and macOS lack")
 )]
 pub(crate) fn polkit_subject(
     peer: PeerRef,
@@ -218,8 +218,8 @@ pub(crate) fn polkit_subject(
 
 /// Maps the outcome of `pkcheck` (exit code and its output) to a result.
 #[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+    all(any(windows, target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows and macOS lack")
 )]
 pub(crate) fn map_pkcheck(code: Option<i32>, output: &str) -> Result<(), AuthFail> {
     const NO_AGENT: &str = "polkit could not ask for your password (no authentication agent for \
@@ -283,8 +283,8 @@ pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
 
 /// First output line without control characters, at most 200 characters (for messages).
 #[cfg_attr(
-    all(windows, not(test)),
-    expect(dead_code, reason = "only the polkit path calls it, which Windows does not have")
+    all(any(windows, target_os = "macos"), not(test)),
+    expect(dead_code, reason = "only the polkit path calls it, which Windows and macOS lack")
 )]
 fn first_line(s: &str) -> String {
     s.lines()
@@ -301,13 +301,14 @@ fn first_line(s: &str) -> String {
 ///
 /// Windows has Windows Hello instead, asked by the daemon itself (`quick_hello`); polkit and
 /// fprintd are refused there, so that no program of that name in `PATH` can stand in for them.
+/// macOS has neither and refuses both for the same reason: only the PIN works there.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemAuth;
 
 /// Helper program name, overridable by the environment variable `env`.
 #[cfg_attr(
-    windows,
-    expect(dead_code, reason = "only polkit and fprintd run programs, which Windows refuses")
+    any(windows, target_os = "macos"),
+    expect(dead_code, reason = "only polkit and fprintd run programs, refused here")
 )]
 fn program(env: &str, default: &str) -> String {
     std::env::var(env).unwrap_or_else(|_| default.to_owned())
@@ -315,8 +316,8 @@ fn program(env: &str, default: &str) -> String {
 
 /// Whether the program is a file in `PATH`, or exists if given as a path.
 #[cfg_attr(
-    windows,
-    expect(dead_code, reason = "only polkit and fprintd run programs, which Windows refuses")
+    any(windows, target_os = "macos"),
+    expect(dead_code, reason = "only polkit and fprintd run programs, refused here")
 )]
 fn in_path(prog: &str) -> bool {
     if prog.contains('/') {
@@ -335,7 +336,13 @@ impl QuickAuth for SystemAuth {
             QuickMethod::Hello => crate::quick_hello::check_available(),
             m => Err(not_on_windows(m)),
         };
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        return match method {
+            QuickMethod::Pin => Ok(()),
+            QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
+            m => Err(not_on_macos(m)),
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
         match method {
             QuickMethod::Pin => Ok(()),
             QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
@@ -369,7 +376,12 @@ impl QuickAuth for SystemAuth {
                 m => Err(AuthFail::Unavailable(not_on_windows(m))),
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (account, peer);
+            Err(AuthFail::Unavailable(not_on_macos(method)))
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
         {
             let _ = account;
             unix_authenticate(method, peer).await
@@ -387,8 +399,14 @@ fn not_on_windows(method: QuickMethod) -> String {
 #[cfg(not(windows))]
 const HELLO_ELSEWHERE: &str = "Windows Hello is only available on Windows";
 
+/// Error text for the quick unlock methods macOS lacks.
+#[cfg(target_os = "macos")]
+fn not_on_macos(method: QuickMethod) -> String {
+    format!("`{}` is not available on macOS; use `pin`", method.as_str())
+}
+
 /// polkit / fprintd verification through their command line helpers.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 async fn unix_authenticate(method: QuickMethod, peer: Option<PeerRef>) -> Result<(), AuthFail> {
     let mut cmd = match method {
         QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
@@ -976,6 +994,15 @@ mod hello_tests {
         }
     }
 
+    /// No program in `PATH` stands in for polkit or fprintd on macOS.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unix_mechanisms_are_refused_on_macos() {
+        for m in [QuickMethod::Polkit, QuickMethod::Fprint] {
+            assert!(SystemAuth.check_available(m).is_err(), "{m:?}");
+        }
+    }
+
     #[cfg(not(windows))]
     #[test]
     fn hello_is_windows_only() {
@@ -1038,8 +1065,8 @@ mod polkit_tests {
         ));
     }
 
-    // Unix only: a shell script stands in for pkcheck.
-    #[cfg(unix)]
+    // Linux only: a shell script stands in for pkcheck.
+    #[cfg(all(unix, not(target_os = "macos")))]
     /// End to end with `SESA_PKCHECK` pointing at a script that records its arguments.
     #[expect(unsafe_code, reason = "changing the environment is unsafe")]
     #[tokio::test]

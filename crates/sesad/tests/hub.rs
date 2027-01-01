@@ -155,6 +155,16 @@ fn kinds(h: &H) -> Vec<AuditKind> {
     h.daemon.audit_tail(500).iter().map(|e| e.kind).collect()
 }
 
+/// Running and not a zombie (macOS has no `/proc`: ask `ps`).
+#[cfg(target_os = "macos")]
+fn alive(pid: u32) -> bool {
+    std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .is_ok_and(|o| o.status.success() && !o.stdout.starts_with(b"Z"))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn alive(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
         && !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| s.contains(") Z"))

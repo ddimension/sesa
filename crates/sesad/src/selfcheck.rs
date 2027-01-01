@@ -45,7 +45,16 @@ pub fn inspect_peer(pid: u32) -> Result<(), String> {
             .map(|_| ())
             .ok_or_else(|| format!("process {pid} cannot be inspected (elevated?)"))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::presence::peer_exe_identity(pid)
+            .map_err(|e| format!("process {pid}: executable: {e}"))?;
+        if crate::presence::stdio_state(pid, 0) == crate::presence::StdioState::Inaccessible {
+            return Err(format!("process {pid}: open files: not permitted"));
+        }
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     for what in ["exe", "fd/0"] {
         match std::fs::metadata(format!("/proc/{pid}/{what}")) {
             Ok(_) => {}
@@ -54,8 +63,31 @@ pub fn inspect_peer(pid: u32) -> Result<(), String> {
             Err(e) => return Err(format!("/proc/{pid}/{what}: {e}")),
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     Ok(())
+}
+
+/// Path of the daemon's binary and whether it is gone. Only Linux marks a replaced file; macOS
+/// notices a removed one only.
+fn own_exe() -> (Option<String>, bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    let link = std::env::current_exe();
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let link = std::fs::read_link("/proc/self/exe");
+    let Ok(path) = link else {
+        return (None, false);
+    };
+    let (exe, deleted) = split_deleted(&path.to_string_lossy());
+    let deleted = deleted || (cfg!(target_os = "macos") && !path.exists());
+    (Some(exe), deleted)
+}
+
+/// The systemd unit of the daemon; there is no systemd outside Linux.
+fn own_systemd_unit() -> Option<String> {
+    if cfg!(target_os = "macos") {
+        return None;
+    }
+    std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|t| unit_from_cgroup(&t))
 }
 
 impl Inner {
@@ -63,14 +95,7 @@ impl Inner {
     pub(crate) async fn self_check(self: &Arc<Self>, conn: &Arc<Conn>) -> Response {
         let cfg = self.cfg();
         let pid = std::process::id();
-        #[cfg(windows)]
-        let link = std::env::current_exe();
-        #[cfg(not(windows))]
-        let link = std::fs::read_link("/proc/self/exe");
-        let (exe, exe_deleted) = link
-            .ok()
-            .map(|p| split_deleted(&p.to_string_lossy()))
-            .map_or((None, false), |(p, d)| (Some(p), d));
+        let (exe, exe_deleted) = own_exe();
         let peer = conn.caller.pid;
         let inspect = tokio::task::spawn_blocking(move || inspect_peer(peer))
             .await
@@ -87,9 +112,7 @@ impl Inner {
                 peer_pid: peer,
                 proc_inspect_ok: inspect.is_ok(),
                 proc_error: inspect.err(),
-                systemd_unit: std::fs::read_to_string("/proc/self/cgroup")
-                    .ok()
-                    .and_then(|t| unit_from_cgroup(&t)),
+                systemd_unit: own_systemd_unit(),
                 gui_candidates: crate::presence::default_gui_paths(&cfg.approver)
                     .iter()
                     .map(|p| p.display().to_string())

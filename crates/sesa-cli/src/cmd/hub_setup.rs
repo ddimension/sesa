@@ -92,6 +92,11 @@ impl Action {
 
     /// Step description for the user.
     pub(crate) fn text(&self) -> String {
+        if cfg!(target_os = "macos")
+            && let Some(t) = launchd_text(self)
+        {
+            return t;
+        }
         match self {
             Self::SetConfig => "set `[hub] desktop = true` in config.toml".into(),
             Self::EnableUnit => format!("systemctl --user enable {UNIT}"),
@@ -120,6 +125,61 @@ impl Action {
     const fn is_hint(&self) -> bool {
         matches!(self, Self::InstallUnitHint | Self::LingerHint(_))
     }
+}
+
+/// The steps that read differently on macOS, where a launchd agent takes the place of the unit.
+fn launchd_text(x: &Action) -> Option<String> {
+    let label = sesa_platform::launchd::LABEL;
+    Some(match x {
+        Action::EnableUnit => format!("load the launchd agent {label} (launchctl bootstrap)"),
+        Action::RestartUnit => format!("restart the launchd agent {label} (locks all accounts)"),
+        Action::StartUnit => format!("start the launchd agent {label} (launchctl kickstart)"),
+        Action::StopDaemon => {
+            "stop the daemon that runs outside the launchd agent (locks all accounts)".into()
+        }
+        Action::InstallUnitHint => {
+            "no launchd agent found: run `sesa daemon install`, then run this command again".into()
+        }
+        _ => return None,
+    })
+}
+
+/// The domain of a service target (`gui/501/org.sesa.sesad` to `gui/501`).
+fn domain_of<'a>(target: &'a str, label: &str) -> Option<&'a str> {
+    target.strip_suffix(label)?.strip_suffix('/')
+}
+
+/// Performs a unit step with `launchctl`, on the daemon's agent (never the relay's).
+fn launchd_step(x: &Action) -> Res<()> {
+    use sesa_platform::launchd::{self, LABEL};
+    let err = |e: std::io::Error| CliError::err(e.to_string());
+    let uid = sesa_platform::user::current_uid();
+    let agent = launchd::loaded(&[LABEL]);
+    // where it is loaded; else the graphical session if there is one
+    let loaded_in = agent.as_ref().and_then(|a| domain_of(&a.target, LABEL));
+    let domain = if let Some(d) = loaded_in {
+        d.to_owned()
+    } else {
+        let gui = launchd::domain(uid);
+        if launchd::launchctl(&["print", &gui]).map_err(err)?.status.success() {
+            gui
+        } else {
+            launchd::user_domain(uid)
+        }
+    };
+    let target = format!("{domain}/{LABEL}");
+    let result = match x {
+        Action::EnableUnit => {
+            let home = std::env::var_os("HOME").ok_or_else(|| CliError::err("HOME is not set"))?;
+            let plist = launchd::plist_path(std::path::Path::new(&home));
+            launchd::bootstrap(&domain, LABEL, &plist.to_string_lossy())
+        }
+        Action::RestartUnit => launchd::launchctl_ok(&["kickstart", "-k", &target]),
+        // loading an agent with RunAtLoad has started it already
+        _ if agent.is_some_and(|a| a.state.running) => Ok(()),
+        _ => launchd::launchctl_ok(&["kickstart", &target]),
+    };
+    result.map_err(err)
 }
 
 /// What has to happen, in order.
@@ -165,7 +225,11 @@ async fn gather(ctx: &Ctx) -> Res<SetupInputs> {
     let config_desktop = cf.config()?.hub_desktop();
     let daemon = match daemon_info(ctx).await {
         Some(i) => DaemonState::Up {
-            in_unit: i.systemd_unit.as_deref() == Some(UNIT),
+            in_unit: if cfg!(target_os = "macos") {
+                in_launchd_agent(ctx).await
+            } else {
+                i.systemd_unit.as_deref() == Some(UNIT)
+            },
             desktop_hub: i.hub_desktop,
         },
         None => DaemonState::Down,
@@ -177,6 +241,17 @@ async fn gather(ctx: &Ctx) -> Res<SetupInputs> {
         linger: doctor::linger().await,
         user: doctor::user_name(),
     })
+}
+
+/// macOS: whether the running daemon is the process of the launchd agent.
+async fn in_launchd_agent(ctx: &Ctx) -> bool {
+    let label = sesa_platform::launchd::LABEL;
+    let Some(agent) = sesa_platform::launchd::loaded(&[label]).and_then(|a| a.state.pid) else {
+        return false;
+    };
+    Client::connect_approver(&ctx.paths.socket, &ctx.paths.state_dir, ClientKind::Cli)
+        .await
+        .is_ok_and(|c| c.daemon_pid() == Some(agent))
 }
 
 /// The self check of the running daemon; `None` if it is down (or too old to answer).
@@ -232,9 +307,15 @@ async fn wait_reachable(ctx: &Ctx) -> bool {
 
 /// Host name, or a placeholder.
 fn host_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .map(|s| s.trim().to_owned())
-        .ok()
+    let name = if cfg!(target_os = "macos") {
+        std::process::Command::new("/bin/hostname")
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    } else {
+        std::fs::read_to_string("/proc/sys/kernel/hostname").ok()
+    };
+    name.map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "<this host>".into())
 }
@@ -403,6 +484,11 @@ async fn apply(ctx: &Ctx, x: &Action, held: &mut Option<Vec<String>>) -> Res<()>
             *held = h.map(|h| h.into_iter().map(|w| w.key).collect());
             Ok(())
         }
+        Action::EnableUnit | Action::RestartUnit | Action::StartUnit
+            if cfg!(target_os = "macos") =>
+        {
+            launchd_step(x)
+        }
         Action::EnableUnit => systemctl(&["enable", UNIT]),
         Action::RestartUnit => systemctl(&["restart", UNIT]),
         Action::StartUnit => systemctl(&["start", UNIT]),
@@ -435,6 +521,22 @@ mod tests {
     }
 
     const UP_DESKTOP_IN_UNIT: DaemonState = DaemonState::Up { in_unit: true, desktop_hub: true };
+
+    #[test]
+    fn launchd_wording() {
+        let t = launchd_text(&Action::RestartUnit).unwrap();
+        assert!(t.contains("org.sesa.sesad") && t.contains("locks all accounts"), "{t}");
+        assert!(launchd_text(&Action::InstallUnitHint).unwrap().contains("sesa daemon install"));
+        assert_eq!(launchd_text(&Action::SetConfig), None);
+    }
+
+    #[test]
+    fn domain_of_a_service_target() {
+        let label = sesa_platform::launchd::LABEL;
+        assert_eq!(domain_of("user/501/org.sesa.sesad", label), Some("user/501"));
+        assert_eq!(domain_of("gui/501/org.sesa.sesad", label), Some("gui/501"));
+        assert_eq!(domain_of("gui/501/org.sesa.sesad-relay", label), None);
+    }
 
     #[test]
     fn already_set_up_does_nothing() {

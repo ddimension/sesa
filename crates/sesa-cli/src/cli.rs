@@ -1673,8 +1673,13 @@ pub enum DaemonCmd {
     Reload,
     /// Windows: start sesad at every logon (a scheduled task of this user). On Linux use the
     /// systemd user unit
+    #[cfg_attr(
+        target_os = "macos",
+        command(about = "Start sesad at every login (a launchd agent of this user)")
+    )]
     Install,
     /// Windows: remove the task of `sesa daemon install`
+    #[cfg_attr(target_os = "macos", command(about = "Remove the agent of `sesa daemon install`"))]
     Uninstall,
 }
 
@@ -2386,6 +2391,12 @@ pub struct RunArgs {
         windows,
         arg(
             help = r"How --file content is handed over: a private file (readable by you only) below %LOCALAPPDATA%\sesa\tmp, removed after the run. This is tmpfs, the default; memfd falls back to it, fifo is not available"
+        )
+    )]
+    #[cfg_attr(
+        target_os = "macos",
+        arg(
+            help = "How --file content is handed over: fifo (default: named pipe in a private directory, single read per reader, no seek; memfd falls back to it) or tmpfs (0600 file in a private directory below ~/.local/state/sesa/run, on disk, removed after the run)"
         )
     )]
     #[arg(long, value_name = "MODE", value_parser = ["memfd", "fifo", "tmpfs"])]

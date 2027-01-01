@@ -4,6 +4,8 @@
 //! escapes for a literal `{{` and `}}`. `NAME` must be one of the environment targets of the
 //! request. Rendered files live in a private directory below `$XDG_RUNTIME_DIR/sesa/render/`
 //! (dir 0700, file 0600) and are removed on cleanup/drop. Values never appear in errors.
+//! macOS has no `$XDG_RUNTIME_DIR` and no tmpfs: the directory is below
+//! `~/.local/state/sesa/run`, on disk.
 //!
 //! # Windows
 //!
@@ -345,7 +347,7 @@ pub(crate) fn render_base(runtime: &Path) -> PathBuf {
 
 /// Whether `p` is on tmpfs or ramfs; `None` if unknown.
 #[expect(unsafe_code, reason = "std has no statfs")]
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
     use std::os::unix::ffi::OsStrExt;
     let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
@@ -358,6 +360,24 @@ pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
     Some(is_memfs_magic(s.f_type as i64))
 }
 
+/// Whether `p` is on a tmpfs mount (macOS names the file system, it has no magic numbers and
+/// normally no tmpfs); `None` if unknown.
+#[expect(unsafe_code, reason = "std has no statfs")]
+#[cfg(target_os = "macos")]
+pub(crate) fn statfs_is_memfs(p: &Path) -> Option<bool> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `statfs` is plain data, so all zeroes is valid.
+    let mut s: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid NUL-terminated path and a zeroed out-struct.
+    if unsafe { libc::statfs(c.as_ptr(), &raw mut s) } != 0 {
+        return None;
+    }
+    // SAFETY: the kernel NUL-terminates the type name inside its array.
+    let name = unsafe { std::ffi::CStr::from_ptr(s.f_fstypename.as_ptr()) };
+    Some(name == c"tmpfs")
+}
+
 /// Windows has no memory file system.
 #[cfg(windows)]
 #[expect(clippy::unnecessary_wraps, reason = "same signature as the Unix version, which can fail")]
@@ -365,10 +385,16 @@ pub(crate) const fn statfs_is_memfs(_p: &Path) -> Option<bool> {
     Some(false)
 }
 
-/// The base directory when the caller gives none: `$XDG_RUNTIME_DIR` (`None` if unset).
+/// The base directory when the caller gives none: `$XDG_RUNTIME_DIR` (`None` if unset; macOS,
+/// which has no such variable: the private `~/.local/state/sesa/run`).
 #[cfg(not(windows))]
 pub(crate) fn env_runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
+    std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
+        cfg!(target_os = "macos")
+            .then(sesa_platform::dirs::standard_dirs)
+            .flatten()
+            .map(|d| d.runtime_dir)
+    })
 }
 
 /// The base directory when the caller gives none: `%LOCALAPPDATA%\sesa\tmp`.

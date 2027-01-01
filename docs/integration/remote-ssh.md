@@ -230,6 +230,10 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad-relay
 
 `RuntimeDirectory=sesa` creates `%t/sesa` (`/run/user/<uid>/sesa`) for the sockets. Use `loginctl enable-linger <user>` if the relay must outlive your login sessions. The relay needs no network and no credentials besides `relay.key`. Logs: `<state dir>/sesad.log` for the autostarted relay, the journal for the unit.
 
+### macOS: launchd agent for the relay
+
+On a Mac `sesad --relay --install-autostart` (or `sesa daemon install` with `[relay]` in the config) writes `~/Library/LaunchAgents/org.sesa.sesad-relay.plist` (`sesad --relay --foreground`, session types `Aqua` and `Background`) and loads it: into `gui/<uid>` if you are logged in graphically, else into `user/<uid>` (for example over ssh). `sesad --remove-autostart` removes it. A job in `user/<uid>` does not survive logout or a reboot until you have a session again; sesa installs no LaunchDaemon (that would need root). Installing the relay agent removes the desktop agent `org.sesa.sesad` and the other way round ([ADR 0048](../adr/0048-macos-support.md)).
+
 ## Keeping the forward up (laptop)
 
 Linux desktops only. On Windows `sesad` keeps the link up.

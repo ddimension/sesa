@@ -60,7 +60,14 @@ zeroize.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# logind and screen saver signals (`session_watch`).
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Screen lock and sleep events (`session_watch_macos`).
+core-foundation-sys = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello quick unlock (`quick_hello`): WinRT `UserConsentVerifier`.

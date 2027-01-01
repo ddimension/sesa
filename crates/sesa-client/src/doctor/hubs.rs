@@ -44,7 +44,11 @@ pub fn hub_side_checks(i: &SelfCheckInfo, cfg_hub: bool, cfg_desktop: bool) -> V
                 "config.toml has a [hub] section but the running daemon started without it",
             )
             .detail("the hub mode is read at start")
-            .fix("`sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"),
+            .fix(if cfg!(target_os = "macos") {
+                "`sesa daemon restart` (locks all accounts)"
+            } else {
+                "`sesa daemon restart` (locks all accounts) or `systemctl --user restart sesad`"
+            }),
         );
         return v;
     }

@@ -130,8 +130,7 @@ fn key(ctx: &Ctx, force: bool) -> Res<u8> {
     }
     let pub_path = format!("{}.pub", id.display());
     if !id.exists() {
-        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map_or_default(|s| s.trim().to_owned());
+        let host = sesa_platform::user::host_name().unwrap_or_default();
         let out = std::process::Command::new("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C"])
             .arg(format!("sesa-hub@{host}"))

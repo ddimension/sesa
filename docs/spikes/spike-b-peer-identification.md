@@ -1,6 +1,6 @@
 # Spike B: peer identification over Unix domain sockets (Linux)
 
-Status: completed (P0.3). Code: `crates/sesa-ipc/src/peer.rs`, tests `crates/sesa-ipc/tests/peer_linux.rs`, demo `crates/sesa-ipc/examples/peer_demo.rs`.
+Status: completed (P0.3). Code: `crates/sesa-ipc/src/peer.rs`, tests `crates/sesa-ipc/tests/peer_unix.rs`, demo `crates/sesa-ipc/examples/peer_demo.rs`.
 
 ## Approach
 

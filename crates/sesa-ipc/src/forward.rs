@@ -199,11 +199,30 @@ pub fn probe_listener(path: &Path) -> Listener {
         for (d, b) in addr.sun_path.iter_mut().zip(bytes) {
             *d = *b as libc::c_char;
         }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         let fd = libc::socket(
             libc::AF_UNIX,
             libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
             0,
         );
+        // macOS has no SOCK_NONBLOCK/SOCK_CLOEXEC: set both flags right after socket().
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let fd = {
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            if fd >= 0
+                && (libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0
+                    || libc::fcntl(
+                        fd,
+                        libc::F_SETFL,
+                        libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
+                    ) < 0)
+            {
+                libc::close(fd);
+                -1
+            } else {
+                fd
+            }
+        };
         if fd < 0 {
             return Listener::Unknown;
         }
@@ -303,7 +322,7 @@ pub trait ProcEnv {
 pub struct RealProcEnv;
 
 impl ProcEnv for RealProcEnv {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let p = crate::peer::ProcessInfo::read(pid).ok()?;
         Some(ProcNode {
@@ -322,7 +341,7 @@ impl ProcEnv for RealProcEnv {
             .filter(|p| *p != std::process::id())
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[expect(clippy::similar_names, reason = "`pid` and `ppid` are the usual names")]
     fn node(&self, pid: u32) -> Option<ProcNode> {
         let dir = format!("/proc/{pid}");
@@ -336,7 +355,7 @@ impl ProcEnv for RealProcEnv {
         Some(ProcNode { ppid, uid, title })
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn listener_pid(&self, path: &Path) -> Option<u32> {
         let s = std::os::unix::net::UnixStream::connect(path).ok()?;
         crate::peer::PeerCred::from_socket(&s)
@@ -345,7 +364,7 @@ impl ProcEnv for RealProcEnv {
             .filter(|p| *p != std::process::id())
     }
 
-    #[cfg(all(unix, not(target_os = "linux")))]
+    #[cfg(all(unix, not(any(target_os = "linux", target_os = "macos"))))]
     fn listener_pid(&self, _path: &Path) -> Option<u32> {
         None
     }
@@ -700,9 +719,8 @@ mod tests {
         assert!(ambiguous_message(&[]).contains("no live forward"));
     }
 
-    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
     fn own_uid() -> u32 {
-        std::fs::metadata("/proc/self").unwrap().uid()
+        sesa_platform::user::current_uid()
     }
 
     #[test]
