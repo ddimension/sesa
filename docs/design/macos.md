@@ -1,6 +1,6 @@
 # macOS port: plan
 
-Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented, tests green on the macOS CI runner, not yet tried on the test machine ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signing decided after M1.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). Decisions become an ADR when it is approved.
+Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented, tests green on the macOS CI runner, not yet tried on the test machine ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signing with an own certificate (M2), a Developer ID optional for distribution.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). Decisions become an ADR when it is approved.
 
 ## Scope
 
@@ -45,7 +45,9 @@ Compiling is not working: the non-Linux peer identification is a stub that retur
 - **Developer ID (paid Apple Developer Program):** stable identity. The daemon can require the team id for the GUI, Keychain items stay accessible across updates, notarized downloads open normally.
 - **Ad-hoc signature:** enough for development and internal tests. The identity changes with every build: GUI trust would have to pin a hash per version, and Keychain prompts are likely after each update. Since macOS 15, Control-click no longer opens unsigned downloads ([Apple](https://developer.apple.com/news/?id=saqachfa)). Homebrew announced to disable casks in its official repository that fail Gatekeeper from September 2026 ([Homebrew 5.0](https://brew.sh/2025/11/12/homebrew-5.0.0)); an own tap remains possible.
 
-**Proposal:** develop ad-hoc signed, publish only with a Developer ID.
+- **Own code-signing certificate (self-signed, decided 2027-01-01):** a sesa signing certificate created once; its private key lives in the vault and as a GitHub Actions secret, and CI signs `sesa-gui`, `sesad` and `sesa` with it, with the hardened runtime (`codesign -o runtime`, no `get-task-allow`). Stable identity without Apple: the daemon checks the running GUI through its audit token against the designated requirement "signed by this certificate" (leaf certificate hash), Keychain items stay accessible across updates, and the hardened runtime protects the task port (`task_for_pid`). Gatekeeper does not know the certificate: an app downloaded in a browser has to be allowed once under System Settings, Privacy & Security, "Open Anyway"; installs by script, `curl` or an own Homebrew tap usually carry no quarantine flag.
+
+**Decision (2027-01-01):** M2 uses the own certificate; the GUI trust check does not depend on Apple. A Developer ID stays optional for distribution only (no Gatekeeper warning, notarization, the official Homebrew repository); with it the daemon would require the team id instead of the certificate hash, the rest stays the same. Development builds stay ad-hoc signed.
 
 ## Risks and open points
 
@@ -61,7 +63,7 @@ Compiling is not working: the non-Linux peer identification is a stub that retur
 | --- | --- | --- |
 | **M0 build** | fix the 10 errors, macOS CI job (build, unit tests), spike on a Mac: audit token, Touch ID from a launchd agent | CI is green, both questions answered |
 | **M1 daemon, CLI, MCP, hub, relay** | peer identity, process chain, presence, hardening, Keychain, launchd, lock events, file delivery, `doctor`, hub host and relay, ADR, threat model | Claude Code on a Mac uses sesa with PIN approval; a Mac serves as hub and relay |
-| **M2 GUI and release** | GUI, Touch ID, menu bar, DMG, signing and notarization, update check, install guide | signed release for Apple silicon and Intel |
+| **M2 GUI and release** | GUI trust by code signature (own certificate), Touch ID, menu bar, DMG, signing with the own certificate (notarization only with an optional Developer ID), update check, install guide | signed release for Apple silicon and Intel |
 
 ## Path
 
@@ -86,15 +88,16 @@ Each package starts only after approval; Linux and Windows behaviour must not ch
 6. ssh tools and hub links against the test environment, with the points to verify listed under [SSH](#ssh-no-new-code-path-needed).
 7. ADR, threat model, [operations](../operations.md) and [architecture](../architecture.md).
 
-*Decision after M1:* Developer ID yes or no, before anything is published.
+*Decision after M1:* an optional Developer ID for distribution, before anything is published (the security check uses the own certificate either way).
 
 ### M2, GUI and release
 
-1. GUI: trust by code signature, menu bar icon, Dock behaviour, approval window in front without taking the keyboard focus.
-2. Touch ID for quick unlock and per approval, if M0 allows it.
-3. `.app` with `sesad`, `sesa` and the static Linux binaries for `sesa remote add`, in a DMG.
-4. Release workflow: signing, notarization, checksums, update notification ([ADR 0041](../adr/0041-update-notifications-and-signed-updates.md)).
-5. Install guide `docs/install-macos.md` and a manual test plan like [windows-testing.md](../windows-testing.md).
+1. Signing certificate: created 2027-01-01 (`contrib/macos/sesa-codesign.pem`, RSA 3072, code signing only, valid until 2036-12-29, SHA-256 `AE:DA:9A:54:6F:B1:10:EF:D3:00:01:A3:EB:CD:E7:94:F2:A9:8C:7C:50:C0:F2:AA:81:2E:58:C0:D1:5B:DC:B1`; key in the vault and as GitHub secrets `MACOS_SIGNING_P12`/`MACOS_SIGNING_P12_PASSWORD`). Still to do: sign in CI with the hardened runtime, and put its leaf hash into `sesad` as the designated requirement of the GUI.
+2. GUI: trust by code signature (`SecCodeCopyGuestWithAttributes` with the peer's audit token, `SecCodeCheckValidity` against the requirement), replacing `NotGui::SignatureUnchecked`, menu bar icon, Dock behaviour, approval window in front without taking the keyboard focus.
+3. Touch ID for quick unlock and per approval, if M0 allows it.
+4. `.app` with `sesad`, `sesa` and the static Linux binaries for `sesa remote add`, in a DMG.
+5. Release workflow: signing with the own certificate, notarization only with a Developer ID, checksums, update notification ([ADR 0041](../adr/0041-update-notifications-and-signed-updates.md)).
+6. Install guide (including "Open Anyway" for a browser download) `docs/install-macos.md` and a manual test plan like [windows-testing.md](../windows-testing.md).
 
 ## Compared with Android
 

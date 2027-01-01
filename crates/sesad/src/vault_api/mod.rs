@@ -352,7 +352,7 @@ async fn serve_unix(inner: Arc<Inner>, listener: LocalListener) {
                     });
                 }
                 Ok(peer) => inner.reject_other_uid(&peer, "Vault API"),
-                Err(e) => tracing::warn!("Vault API: peer identification failed: {e}"),
+                Err(e) => sesa_ipc::peer::log_failure("Vault API: ", &e),
             },
             Err(e) => {
                 tracing::warn!("Vault API: accept failed: {e}");

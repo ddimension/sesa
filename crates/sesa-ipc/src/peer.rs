@@ -24,6 +24,32 @@ pub enum PeerError {
     Parse(String),
 }
 
+impl PeerError {
+    /// The peer already closed its end (`ENOTCONN`): macOS answers the socket options with that
+    /// when a client connects and closes at once (a liveness probe); Linux still reports the
+    /// credentials. Not worth a warning.
+    #[must_use]
+    #[cfg_attr(not(unix), expect(clippy::missing_const_for_fn, reason = "const only off Unix"))]
+    pub fn is_peer_gone(&self) -> bool {
+        #[cfg(unix)]
+        return matches!(self, Self::Io(e) if e.raw_os_error() == Some(libc::ENOTCONN));
+        #[cfg(not(unix))]
+        false
+    }
+}
+
+/// Logs a failed peer identification of an accepted connection: at debug level if the peer is
+/// already gone ([`PeerError::is_peer_gone`]), else as a warning. `what` names the socket.
+pub fn log_failure(what: &str, e: &PeerError) {
+    if e.is_peer_gone() {
+        tracing::debug!(
+            "{what}peer identification skipped: the client already closed the connection"
+        );
+    } else {
+        tracing::warn!("{what}peer identification failed: {e}");
+    }
+}
+
 /// Credentials of the peer of a Unix socket or named pipe.
 #[derive(Debug)]
 pub struct PeerCred {

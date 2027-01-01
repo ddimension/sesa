@@ -2973,7 +2973,7 @@ async fn serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
                 Ok(peer) => {
                     tokio::spawn(connection(inner.clone(), stream, peer, id));
                 }
-                Err(e) => tracing::warn!("ssh_exec agent: peer identification failed: {e}"),
+                Err(e) => sesa_ipc::peer::log_failure("ssh_exec agent: ", &e),
             },
             Err(e) => {
                 tracing::warn!("ssh_exec agent: accept failed: {e}");
@@ -3001,7 +3001,7 @@ async fn forward_serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
                 Ok(peer) => {
                     tokio::spawn(forward_connection(inner.clone(), stream, peer, id));
                 }
-                Err(e) => tracing::warn!("forward socket: peer identification failed: {e}"),
+                Err(e) => sesa_ipc::peer::log_failure("forward socket: ", &e),
             },
             Err(e) => {
                 tracing::warn!("forward socket: accept failed: {e}");
@@ -3578,7 +3578,7 @@ async fn askpass_serve(inner: Arc<Inner>, listener: LocalListener, id: Uuid) {
                 Ok(peer) => {
                     tokio::spawn(askpass_connection(inner.clone(), stream, peer, id));
                 }
-                Err(e) => tracing::warn!("ssh_exec askpass: peer identification failed: {e}"),
+                Err(e) => sesa_ipc::peer::log_failure("ssh_exec askpass: ", &e),
             },
             Err(e) => {
                 tracing::warn!("ssh_exec askpass: accept failed: {e}");

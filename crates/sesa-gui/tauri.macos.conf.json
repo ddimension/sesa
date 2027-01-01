@@ -1,0 +1,16 @@
+{
+  "productName": "sesa",
+  "mainBinaryName": "sesa-gui",
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "category": "Utility",
+    "shortDescription": "Approval-based access for AI agents to Vaultwarden items",
+    "license": "GPL-3.0-or-later",
+    "icon": ["icons/icon.png"],
+    "macOS": {
+      "signingIdentity": "-",
+      "minimumSystemVersion": "13.0"
+    }
+  }
+}

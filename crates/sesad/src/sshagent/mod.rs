@@ -859,7 +859,7 @@ async fn serve(inner: Arc<Inner>, listener: LocalListener) {
                 Ok(peer) => {
                     tokio::spawn(connection(inner.clone(), stream, peer));
                 }
-                Err(e) => tracing::warn!("ssh-agent: peer identification failed: {e}"),
+                Err(e) => sesa_ipc::peer::log_failure("ssh-agent: ", &e),
             },
             Err(e) => {
                 tracing::warn!("ssh-agent: accept failed: {e}");

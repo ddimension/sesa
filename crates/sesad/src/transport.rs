@@ -173,7 +173,7 @@ pub async fn serve_kind(
                             #[cfg(not(windows))]
                             tokio::spawn(c);
                         }
-                        Err(e) => tracing::warn!("peer identification failed: {e}"),
+                        Err(e) => sesa_ipc::peer::log_failure("", &e),
                     }
                 }
                 Err(e) => {

@@ -430,7 +430,7 @@ async fn serve(shared: Arc<Shared>, listener: UnixListener, mut shutdown: watch:
                         tokio::spawn(forward(shared.clone(), stream, peer));
                     }
                     Ok(peer) => tracing::warn!(uid = peer.uid, "relay: rejecting a different uid"),
-                    Err(e) => tracing::warn!("relay: peer identification failed: {e}"),
+                    Err(e) => sesa_ipc::peer::log_failure("relay: ", &e),
                 },
                 Err(e) => {
                     tracing::warn!("relay: accept failed: {e}");
@@ -966,7 +966,7 @@ async fn serve_ssh_agent(
                         tokio::spawn(forward_ssh_agent(shared.clone(), stream, peer));
                     }
                     Ok(peer) => tracing::warn!(uid = peer.uid, "relay ssh-agent: rejecting a different uid"),
-                    Err(e) => tracing::warn!("relay ssh-agent: peer identification failed: {e}"),
+                    Err(e) => sesa_ipc::peer::log_failure("relay ssh-agent: ", &e),
                 },
                 Err(e) => {
                     tracing::warn!("relay ssh-agent: accept failed: {e}");
@@ -1066,7 +1066,7 @@ async fn serve_vault_unix(
                         });
                     }
                     Ok(peer) => tracing::warn!(uid = peer.uid, "relay Vault API: rejecting a different uid"),
-                    Err(e) => tracing::warn!("relay Vault API: peer identification failed: {e}"),
+                    Err(e) => sesa_ipc::peer::log_failure("relay Vault API: ", &e),
                 },
                 Err(e) => {
                     tracing::warn!("relay Vault API: accept failed: {e}");
@@ -1301,7 +1301,7 @@ async fn serve_jobs(
                             tokio::spawn(forward_conn(shared, stream, peer, true));
                         }
                     }
-                    Err(e) => tracing::warn!("relay jobs socket: peer identification failed: {e}"),
+                    Err(e) => sesa_ipc::peer::log_failure("relay jobs socket: ", &e),
                 },
                 Err(e) => {
                     tracing::warn!("relay jobs socket: accept failed: {e}");
