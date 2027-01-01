@@ -435,15 +435,17 @@ mod tests {
     #[test]
     fn agent_paths_are_absolute() {
         let cwd = std::env::current_dir().unwrap();
+        // joined per component: the separator differs on Windows
+        let socket = Path::new("run").join("sesa.sock");
         let args = AgentPaths {
             config: Some(Path::new("Cargo.toml")),
-            socket: Some(Path::new("run/sesa.sock")),
+            socket: Some(&socket),
             ..AgentPaths::default()
         }
         .args()
         .unwrap();
-        let full = |p: &str| cwd.join(p).to_str().unwrap().to_owned();
-        assert_eq!(args, ["--config", &full("Cargo.toml"), "--socket", &full("run/sesa.sock")]);
+        let full = |p: &Path| cwd.join(p).to_str().unwrap().to_owned();
+        assert_eq!(args, ["--config", &full(Path::new("Cargo.toml")), "--socket", &full(&socket)]);
         let missing = AgentPaths { config: Some(Path::new("nope.toml")), ..AgentPaths::default() };
         assert!(missing.args().unwrap_err().contains("no such file"));
         assert_eq!(AgentPaths::default().args(), Ok(Vec::new()));
