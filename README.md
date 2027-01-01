@@ -155,6 +155,10 @@ Items and grants can ask for a fresh confirmation on every use (`sesa items poli
 - [ADRs](docs/adr/) (approver presence: [ADR 0023](docs/adr/0023-approver-presence.md))
 - [Changelog](CHANGELOG.md), project rules: [CLAUDE.md](CLAUDE.md)
 
+## Privacy
+
+sesa has no telemetry and the project collects no data; what sesa stores locally and which connections it makes: [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 Copyright (C) 2026 the sesa authors.

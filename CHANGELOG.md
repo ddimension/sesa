@@ -22,6 +22,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Privacy policy (`PRIVACY.md`): what sesa stores locally, the connections it makes (vault server,
+  ssh hosts, hubs, the optional review model, the GUI update check) and that it has no telemetry.
 - `ssh_copy` / `sesa scp`: `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an
   SFTP server (dropbear, OpenWrt).
 - Docs: evaluations of an [Android approver app](docs/design/android.md) and a

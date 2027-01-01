@@ -134,7 +134,7 @@ CI passes each of them except the test certificate on to the called release work
 
 ## winget
 
-Package identifier `ddimension.sesa`. The `winget` job downloads `wingetcreate.exe` (it checks Microsoft's signature) and runs `wingetcreate update ddimension.sesa --version X.Y.Z --urls <MSI URLs> --submit`. `update` needs one URL per installer of the published manifest, so the arm64 MSI is passed only if the newest manifest already lists an arm64 installer; otherwise the job warns and submits x64 only. It skips without `WINGET_TOKEN` or while `manifests/d/ddimension/sesa` does not exist in winget-pkgs. No winget manifests are attached to the release: `wingetcreate` can only derive them from an accepted package or interactively.
+Package identifier `ddimension.sesa`. The `winget` job downloads `wingetcreate.exe` (it checks Microsoft's signature) and runs `wingetcreate update ddimension.sesa --version X.Y.Z --urls <MSI URLs> --submit`. `update` needs one URL per installer of the published manifest, so the arm64 MSI is passed only if the newest manifest already lists an arm64 installer; otherwise the job warns and submits x64 only. It skips without `WINGET_TOKEN` or while `manifests/d/ddimension/sesa` does not exist in winget-pkgs. The manifests use schema 1.28.0 (winget-pkgs accepts 1.12 or newer) and carry `PrivacyUrl` ([PRIVACY.md](../PRIVACY.md), required by winget policy 1.5.1); `update` keeps both from the published manifest. No winget manifests are attached to the release: `wingetcreate` can only derive them from an accepted package or interactively.
 
 **First submission (by hand, once, on Windows):**
 
