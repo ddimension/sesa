@@ -1,6 +1,6 @@
 # macOS port: plan
 
-Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0, M1 and M2 implemented, tests of M0 and M1 green on the macOS CI runners (M2 not yet run there), manual tests ([macos-testing.md](../macos-testing.md)) on the test machine pending ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signed with an own certificate, a Developer ID optional for distribution.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). The sections up to [Packages](#packages) are the plan as written before the implementation.
+Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0, M1 and M2 implemented, CI green for M0 to M2 on both architectures; a first manual spot test on the test machine passed on 2027-01-01, the full [test plan](../macos-testing.md) is still open ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signed with an own certificate, a Developer ID optional for distribution.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). The sections up to [Packages](#packages) are the plan as written before the implementation.
 
 ## Scope
 
