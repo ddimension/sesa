@@ -1,11 +1,18 @@
-//! Learning host keys with `ssh-keyscan` (fallback: `ssh` itself) and building the
-//! sesa-managed `known_hosts` file.
+//! Learning host keys with `ssh-keyscan` (or `ssh` itself) and building the sesa-managed
+//! `known_hosts` file.
 //!
-//! The fallback exists because the `ssh-keyscan` that ships with Windows (9.5) cannot finish the
-//! key exchange with servers that prefer `sntrup761x25519-sha512`, while `ssh.exe` of the same
-//! release can. It runs `ssh` once per host key algorithm, with an empty configuration, no
-//! authentication method and a private `known_hosts` file; `ssh` stores the key it saw there and
-//! fails to log in.
+//! A scan opens as few connections as possible, normally one, and never retries by itself: hosts
+//! commonly limit new connections on the ssh port (an nftables/iptables `limit rate` rule that
+//! silently drops the rest), and without `-t` `ssh-keyscan` opens one connection per key type.
+//! So it asks for one type: the stored one of a known host, else `ed25519`. A known host keeps
+//! one key type that way, which is enough: ssh prefers the key types it finds in `known_hosts`.
+//!
+//! `ssh` is asked instead (one connection, all algorithms of interest; the host picks one) when
+//! the host answered but `ssh-keyscan` got no key for a new host, when `ssh-keyscan` fails after
+//! the host answered, and always on Windows: the `ssh-keyscan` that ships with Windows (9.5)
+//! cannot finish the key exchange with servers that prefer `sntrup761x25519-sha512`, while
+//! `ssh.exe` of the same release can. `ssh` runs with an empty configuration, no authentication
+//! method and a private `known_hosts` file; it stores the key it saw there and fails to log in.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -17,17 +24,70 @@ use crate::sshagent::known_hosts;
 /// Seconds `ssh-keyscan -T` waits per connection.
 const SCAN_TIMEOUT_SECS: u64 = 5;
 
-/// Host key algorithms the `ssh` fallback asks for, one connection each.
-const SCAN_ALGORITHMS: [&str; 5] = [
-    "ssh-ed25519",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "rsa-sha2-512",
+/// Longest the `ssh-keyscan` call may take.
+const KEYSCAN_TIMEOUT: Duration = Duration::from_secs(SCAN_TIMEOUT_SECS * 2 + 2);
+
+/// Longest the `ssh` of a scan may take.
+const SSH_SCAN_TIMEOUT: Duration = Duration::from_secs(SCAN_TIMEOUT_SECS * 3);
+
+/// One kind of host key: how `ssh-keyscan -t` and `ssh`'s `HostKeyAlgorithms` name it.
+#[derive(Debug)]
+struct Family {
+    /// `-t` of `ssh-keyscan`.
+    keyscan: &'static str,
+    /// `HostKeyAlgorithms` of `ssh` (comma list).
+    algorithms: &'static str,
+}
+
+/// The kinds of host keys, in the order in which ssh prefers them.
+const FAMILIES: [Family; 5] = [
+    Family { keyscan: "ed25519", algorithms: "ssh-ed25519" },
+    Family {
+        keyscan: "ecdsa",
+        algorithms: "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521",
+    },
+    Family { keyscan: "ecdsa-sk", algorithms: "sk-ecdsa-sha2-nistp256@openssh.com" },
+    Family { keyscan: "ed25519-sk", algorithms: "sk-ssh-ed25519@openssh.com" },
+    // `ssh-rsa`: legacy servers offer nothing else (the key itself is `ssh-rsa` either way)
+    Family { keyscan: "rsa", algorithms: "rsa-sha2-512,rsa-sha2-256,ssh-rsa" },
 ];
 
-/// Longest one `ssh` of the fallback may take.
-const SSH_SCAN_TIMEOUT: Duration = Duration::from_secs(SCAN_TIMEOUT_SECS * 3);
+/// The family of a key type as `known_hosts` names it.
+fn family_of(key_type: &str) -> Option<&'static Family> {
+    let name = match key_type {
+        "ssh-ed25519" => "ed25519",
+        "ssh-rsa" => "rsa",
+        "sk-ssh-ed25519@openssh.com" => "ed25519-sk",
+        "sk-ecdsa-sha2-nistp256@openssh.com" => "ecdsa-sk",
+        t if t.starts_with("ecdsa-sha2-") => "ecdsa",
+        _ => return None,
+    };
+    FAMILIES.iter().find(|f| f.keyscan == name)
+}
+
+/// The key type ssh would prefer of `types`.
+#[must_use]
+pub fn preferred_type<'a>(types: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let rank =
+        |t: &str| family_of(t).and_then(|f| FAMILIES.iter().position(|x| x.keyscan == f.keyscan));
+    types
+        .into_iter()
+        .filter_map(|t| rank(t).map(|r| (r, t)))
+        .min_by_key(|(r, _)| *r)
+        .map(|(_, t)| t)
+}
+
+/// The `HostKeyAlgorithms` of a host whose key type is not known: the one of `first`, then the
+/// usual ones.
+fn all_algorithms(first: Option<&Family>) -> String {
+    let mut list: Vec<&str> = first.map(|f| f.algorithms).into_iter().collect();
+    for f in &FAMILIES {
+        if !f.keyscan.ends_with("-sk") && !list.contains(&f.algorithms) {
+            list.push(f.algorithms);
+        }
+    }
+    list.join(",")
+}
 
 /// A host name safe to pass as an `ssh-keyscan` argument and to write into `known_hosts`.
 #[must_use]
@@ -61,34 +121,135 @@ pub fn parse_keyscan(out: &str) -> Vec<HostKey> {
     keys
 }
 
-/// `ssh-keyscan` from `PATH`; Windows: the one of the OpenSSH that ships with Windows (ADR 0040).
-fn keyscan_program() -> std::path::PathBuf {
-    #[cfg(windows)]
-    if let Ok(dir) = sesa_platform::windows::system_directory() {
-        return dir.join("OpenSSH").join("ssh-keyscan.exe");
-    }
-    std::path::PathBuf::from("ssh-keyscan")
+/// The programs a scan runs (tests put fakes here).
+#[derive(Debug, Clone)]
+struct Programs {
+    /// `ssh-keyscan`; `None`: `ssh` does the scan (Windows).
+    keyscan: Option<PathBuf>,
+    /// `ssh`.
+    ssh: PathBuf,
 }
 
-/// Scans the host keys of `hostname:port`: `ssh-keyscan`, and `ssh` itself when that fails or
-/// returns no key. `user` (the remote user of the call, when known) is only used by the
-/// fallback, so that the server's log does not name an unknown account.
+impl Programs {
+    /// The programs of the system.
+    fn system() -> Self {
+        Self { keyscan: (!cfg!(windows)).then(|| PathBuf::from("ssh-keyscan")), ssh: ssh_program() }
+    }
+}
+
+/// Why a scan of a known host returned no key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanError {
+    /// The host answered, but not with a key of the stored type.
+    NotOffered,
+    /// No answer (or no way to ask): nothing is known about the host's keys.
+    Failed(String),
+}
+
+/// What to add to a failure to reach a host.
+pub(crate) fn limit_hint(port: u16) -> String {
+    format!("a firewall or a rate limit for new connections to port {port} can cause this")
+}
+
+/// Scans the key of a host in the inventory: only the type ssh prefers of the `stored` ones,
+/// with one connection. `user` (the remote user of the call, when known) is only used by `ssh`,
+/// so that the server's log does not name an unknown account.
 ///
 /// # Errors
 ///
-/// If the host name is invalid or neither way returns a key.
-pub async fn scan(hostname: &str, port: u16, user: Option<&str>) -> Result<Vec<HostKey>, String> {
+/// If the host did not offer that type, or could not be asked.
+pub async fn scan_known(
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    stored: &[HostKey],
+) -> Result<Vec<HostKey>, ScanError> {
+    scan_known_with(&Programs::system(), hostname, port, user, stored).await
+}
+
+/// [`scan_known`] with the given programs.
+async fn scan_known_with(
+    programs: &Programs,
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    stored: &[HostKey],
+) -> Result<Vec<HostKey>, ScanError> {
+    if !valid_hostname(hostname) {
+        return Err(ScanError::Failed("invalid host name".into()));
+    }
+    let family = preferred_type(stored.iter().map(|k| k.key_type.as_str()))
+        .and_then(family_of)
+        .ok_or_else(|| ScanError::Failed("the stored key type cannot be scanned".into()))?;
+    if let Some(program) = &programs.keyscan {
+        match keyscan(program, hostname, port, family.keyscan).await {
+            Keyscan::Keys(k) => return Ok(k),
+            Keyscan::NoKey => return Err(ScanError::NotOffered),
+            Keyscan::NoAnswer(e) => {
+                return Err(ScanError::Failed(format!("ssh-keyscan: {e} ({})", limit_hint(port))));
+            }
+            Keyscan::Failed(e) => {
+                tracing::warn!("ssh-keyscan of {hostname}:{port} failed, trying ssh: {e}");
+            }
+        }
+    }
+    ssh_scan(&programs.ssh, hostname, port, user, family.algorithms).await.map_err(|e| {
+        if e.contains("no matching host key type") {
+            ScanError::NotOffered
+        } else {
+            ScanError::Failed(format!("ssh: {e} ({})", limit_hint(port)))
+        }
+    })
+}
+
+/// Scans the key of a host that is new (or is being re-keyed): one connection with
+/// `ssh-keyscan` for `known_type` (what the user's `known_hosts` has) or `ed25519`, and one with
+/// `ssh` only when the host answered without such a key.
+///
+/// # Errors
+///
+/// If the host name is invalid or no key was returned.
+pub async fn scan(
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    known_type: Option<&str>,
+) -> Result<Vec<HostKey>, String> {
+    scan_with(&Programs::system(), hostname, port, user, known_type).await
+}
+
+/// [`scan`] with the given programs.
+async fn scan_with(
+    programs: &Programs,
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    known_type: Option<&str>,
+) -> Result<Vec<HostKey>, String> {
     if !valid_hostname(hostname) {
         return Err("invalid host name".into());
     }
-    let keyscan = match keyscan(hostname, port).await {
-        Ok(k) => return Ok(k),
-        Err(e) => e,
-    };
-    tracing::warn!("ssh-keyscan of {hostname}:{port} failed, trying ssh: {keyscan}");
-    ssh_scan(hostname, port, user)
-        .await
-        .map_err(|ssh| format!("ssh-keyscan: {keyscan}; ssh: {ssh}"))
+    let first = known_type.and_then(family_of);
+    let mut before = String::new();
+    if let Some(program) = &programs.keyscan {
+        match keyscan(program, hostname, port, first.map_or("ed25519", |f| f.keyscan)).await {
+            Keyscan::Keys(k) => return Ok(k),
+            Keyscan::NoKey => {}
+            Keyscan::NoAnswer(e) => {
+                return Err(format!(
+                    "no host key from {hostname}:{port}: ssh-keyscan: {e} ({})",
+                    limit_hint(port)
+                ));
+            }
+            Keyscan::Failed(e) => {
+                tracing::warn!("ssh-keyscan of {hostname}:{port} failed, trying ssh: {e}");
+                before = format!("ssh-keyscan: {e}; ");
+            }
+        }
+    }
+    ssh_scan(&programs.ssh, hostname, port, user, &all_algorithms(first)).await.map_err(|e| {
+        format!("no host key from {hostname}:{port}: {before}ssh: {e} ({})", limit_hint(port))
+    })
 }
 
 /// `ssh` from `PATH`; Windows: the one of the OpenSSH that ships with Windows, like the tools.
@@ -100,7 +261,7 @@ fn ssh_program() -> PathBuf {
     PathBuf::from("ssh")
 }
 
-/// The argv (without the program) of one `ssh` of the fallback. `config` is an empty file,
+/// The argv (without the program) of the `ssh` of a scan. `config` is an empty file,
 /// `known_hosts` receives the key.
 fn ssh_scan_args(
     hostname: &str,
@@ -150,9 +311,9 @@ fn ssh_scan_args(
     a
 }
 
-/// One `ssh` of the fallback: the key lines it stored, or its error.
-async fn ssh_scan_one(args: Vec<String>, known_hosts: PathBuf) -> Result<String, String> {
-    let mut c = tokio::process::Command::new(ssh_program());
+/// Runs one `ssh`: the key lines it stored, or its error.
+async fn ssh_run(program: &Path, args: Vec<String>, known_hosts: &Path) -> Result<String, String> {
+    let mut c = tokio::process::Command::new(program);
     crate::os::no_window(&mut c);
     c.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     // (Windows: overlapped pipes, as ssh needs them)
@@ -161,7 +322,7 @@ async fn ssh_scan_one(args: Vec<String>, known_hosts: PathBuf) -> Result<String,
         .await
         .map_err(|_| "timed out".to_owned())?
         .map_err(|e| format!("cannot run `ssh`: {e}"))?;
-    match std::fs::read_to_string(&known_hosts) {
+    match std::fs::read_to_string(known_hosts) {
         Ok(t) if !t.trim().is_empty() => Ok(t),
         _ => Err(String::from_utf8_lossy(&out.stderr)
             .lines()
@@ -182,35 +343,25 @@ impl Drop for ScratchDir {
     }
 }
 
-/// The host keys as `ssh` sees them, one connection per algorithm.
-async fn ssh_scan(hostname: &str, port: u16, user: Option<&str>) -> Result<Vec<HostKey>, String> {
+/// The host key as `ssh` sees it: one connection, the host picks one of `algorithms`.
+async fn ssh_scan(
+    program: &Path,
+    hostname: &str,
+    port: u16,
+    user: Option<&str>,
+    algorithms: &str,
+) -> Result<Vec<HostKey>, String> {
     let dir = std::env::temp_dir().join(format!("sesa-scan-{}", uuid::Uuid::new_v4().simple()));
     let io = |e: std::io::Error| format!("cannot prepare the scan: {e}");
     create_private_dir(&dir).map_err(io)?;
     let dir = ScratchDir(dir);
     let config = dir.0.join("config");
     write_private(&config, "").map_err(io)?;
-    let mut set = tokio::task::JoinSet::new();
-    for (i, alg) in SCAN_ALGORITHMS.iter().enumerate() {
-        let known = dir.0.join(format!("kh{i}"));
-        let args = ssh_scan_args(hostname, port, user, alg, &config, &known, cfg!(windows));
-        set.spawn(async move { (i, ssh_scan_one(args, known).await) });
-    }
-    let mut results = set.join_all().await;
-    results.sort_by_key(|(i, _)| *i);
-    let mut text = String::new();
-    let mut error = None;
-    for (_, r) in results {
-        match r {
-            Ok(t) => text.push_str(&t),
-            Err(e) => {
-                error.get_or_insert(e);
-            }
-        }
-    }
-    let keys = parse_keyscan(&text);
+    let known = dir.0.join("kh");
+    let args = ssh_scan_args(hostname, port, user, algorithms, &config, &known, cfg!(windows));
+    let keys = parse_keyscan(&ssh_run(program, args, &known).await?);
     if keys.is_empty() {
-        return Err(error.unwrap_or_else(|| "no host key returned".to_owned()));
+        return Err("no host key returned".to_owned());
     }
     Ok(keys)
 }
@@ -224,12 +375,27 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     b.create(path)
 }
 
-/// `ssh-keyscan -T 5 -p PORT HOST` (argv, no shell). Errors when no key was returned.
-async fn keyscan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
-    let mut c = tokio::process::Command::new(keyscan_program());
+/// What one `ssh-keyscan` call found.
+enum Keyscan {
+    /// Keys of the asked type.
+    Keys(Vec<HostKey>),
+    /// The host answered (banner) and has no key of the type.
+    NoKey,
+    /// `ssh-keyscan` failed although the host answered, or failed locally (could not be run,
+    /// unknown key type or option): `ssh` may succeed.
+    Failed(String),
+    /// No answer from the host: do not connect again.
+    NoAnswer(String),
+}
+
+/// `ssh-keyscan -T 5 -t TYPE -p PORT HOST` (argv, no shell): one connection.
+async fn keyscan(program: &Path, hostname: &str, port: u16, key_type: &str) -> Keyscan {
+    let mut c = tokio::process::Command::new(program);
     crate::os::no_window(&mut c);
     c.arg("-T")
         .arg(SCAN_TIMEOUT_SECS.to_string())
+        .arg("-t")
+        .arg(key_type)
         .arg("-p")
         .arg(port.to_string())
         .arg("--")
@@ -239,21 +405,43 @@ async fn keyscan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     let run = async { sesa_platform::process::spawning(|| c.spawn())?.wait_with_output().await };
-    let out = tokio::time::timeout(Duration::from_secs(SCAN_TIMEOUT_SECS * 3 + 5), run)
-        .await
-        .map_err(|_| "ssh-keyscan timed out".to_owned())?
-        .map_err(|e| format!("cannot run `ssh-keyscan` (is OpenSSH installed?): {e}"))?;
-    let keys = parse_keyscan(&String::from_utf8_lossy(&out.stdout));
-    if keys.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = err
-            .lines()
-            .rev()
-            .find(|l| !l.starts_with('#') && !l.trim().is_empty())
-            .unwrap_or("no host key returned");
-        return Err(format!("no host key from {hostname}:{port}: {err}"));
+    match tokio::time::timeout(KEYSCAN_TIMEOUT, run).await {
+        Err(_) => Keyscan::NoAnswer("timed out".to_owned()),
+        Ok(Err(e)) => Keyscan::Failed(format!("cannot run `ssh-keyscan`: {e}")),
+        Ok(Ok(out)) => classify_keyscan(
+            &String::from_utf8_lossy(&out.stdout),
+            &String::from_utf8_lossy(&out.stderr),
+        ),
     }
-    Ok(keys)
+}
+
+/// What `ssh-keyscan` prints when it fails before it connects (lower case): an older release
+/// that does not know a key type or an option.
+const LOCAL_ERRORS: [&str; 5] =
+    ["unknown key type", "unknown option", "illegal option", "invalid option", "usage:"];
+
+/// Reads the output of `ssh-keyscan`. The comment `# host:port SSH-2.0-...` (stdout, older
+/// releases: stderr) says that the host answered.
+fn classify_keyscan(stdout: &str, stderr: &str) -> Keyscan {
+    let keys = parse_keyscan(stdout);
+    if !keys.is_empty() {
+        return Keyscan::Keys(keys);
+    }
+    let answered =
+        stdout.lines().chain(stderr.lines()).any(|l| l.starts_with("# ") && l.contains(" SSH-"));
+    let local = stderr.lines().find(|l| {
+        let l = l.to_ascii_lowercase();
+        LOCAL_ERRORS.iter().any(|m| l.contains(m))
+    });
+    if let (false, Some(e)) = (answered, local) {
+        return Keyscan::Failed(e.trim().to_owned());
+    }
+    let error = stderr.lines().rev().find(|l| !l.starts_with('#') && !l.trim().is_empty());
+    match (answered, error) {
+        (true, None) => Keyscan::NoKey,
+        (true, Some(e)) => Keyscan::Failed(e.trim().to_owned()),
+        (false, e) => Keyscan::NoAnswer(e.unwrap_or("no answer").trim().to_owned()),
+    }
 }
 
 /// Result of comparing scanned keys with the stored ones.
@@ -261,11 +449,15 @@ async fn keyscan(hostname: &str, port: u16) -> Result<Vec<HostKey>, String> {
 pub enum KeyCheck {
     /// Every scanned key of a stored type is the stored key, and at least one type overlaps.
     Same,
-    /// A stored type came back with another key, or no stored type is offered any more.
+    /// A stored type came back with another key.
     Changed,
+    /// None of the scanned keys has a stored type: a partial scan, or a host that does not offer
+    /// the stored types any more. The caller asks for the stored types before it decides, and
+    /// treats a host that does not offer them like a changed one.
+    NotOffered,
 }
 
-/// Compares the scanned keys with the stored ones by key type. No common type counts as changed.
+/// Compares the scanned keys with the stored ones by key type.
 #[must_use]
 pub fn compare(stored: &[HostKey], scanned: &[HostKey]) -> KeyCheck {
     let mut overlap = false;
@@ -277,7 +469,7 @@ pub fn compare(stored: &[HostKey], scanned: &[HostKey]) -> KeyCheck {
             overlap = true;
         }
     }
-    if overlap { KeyCheck::Same } else { KeyCheck::Changed }
+    if overlap { KeyCheck::Same } else { KeyCheck::NotOffered }
 }
 
 /// What the user's own `known_hosts` says about the scanned keys.
@@ -461,9 +653,9 @@ mod tests {
         // extra key types alongside the stored one are fine
         let rsa = HostKey { key_type: "ssh-rsa".into(), b64: "AAAA".into() };
         assert_eq!(compare(&stored, &[rsa.clone(), key(1)]), KeyCheck::Same);
-        // no overlapping type any more: changed
-        assert_eq!(compare(&stored, &[rsa]), KeyCheck::Changed);
-        assert_eq!(compare(&stored, &[]), KeyCheck::Changed);
+        // no overlapping type: the stored type has to be asked for
+        assert_eq!(compare(&stored, &[rsa]), KeyCheck::NotOffered);
+        assert_eq!(compare(&stored, &[]), KeyCheck::NotOffered);
     }
 
     #[test]
@@ -546,14 +738,196 @@ mod tests {
         assert!(!w.iter().any(|x| x == "-l"), "{w:?}");
     }
 
+    /// Fake `ssh-keyscan` and `ssh`, both logging their call. `ssh-keyscan -t T` prints a banner
+    /// and the file `key-T`; with the file `down` nothing answers, with `kex` it fails after the
+    /// banner. `ssh` stores the file `ssh-key` in the `known_hosts` file.
+    #[cfg(unix)]
+    fn fakes(dir: &Path) -> Programs {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = |name: &str, body: &str| {
+            let f = dir.join(name);
+            std::fs::write(&f, format!("#!/bin/sh\nd=\"$(dirname \"$0\")\"\n{body}")).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            f
+        };
+        Programs {
+            keyscan: Some(script(
+                "ssh-keyscan",
+                r##"echo "keyscan $*" >> "$d/log"
+[ -f "$d/down" ] && exit 1
+[ -f "$d/old" ] && { echo "Unknown key type \"$4\"" >&2; exit 255; }
+echo "# web1:22 SSH-2.0-fake"
+[ -f "$d/kex" ] && { echo "choose_kex: unsupported KEX method x" >&2; exit 1; }
+[ -f "$d/key-$4" ] && echo "web1 $(cat "$d/key-$4")"
+exit 0
+"##,
+            )),
+            ssh: script(
+                "ssh",
+                r#"for a; do case "$a" in
+  UserKnownHostsFile=*) f=${a#*=};;
+  HostKeyAlgorithms=*) alg=${a#*=};;
+esac; done
+echo "ssh $alg" >> "$d/log"
+[ -f "$d/ssh-key" ] && echo "web1 $(cat "$d/ssh-key")" > "$f"
+echo "Unable to negotiate with web1 port 22: no matching host key type found." >&2
+exit 255
+"#,
+            ),
+        }
+    }
+
+    #[cfg(unix)]
+    fn line(k: &HostKey) -> String {
+        format!("{} {}\n", k.key_type, k.b64)
+    }
+
+    /// The calls since the last look.
+    #[cfg(unix)]
+    fn log(dir: &Path) -> Vec<String> {
+        let t = std::fs::read_to_string(dir.join("log")).unwrap_or_default();
+        let _ = std::fs::remove_file(dir.join("log"));
+        t.lines().map(str::to_owned).collect()
+    }
+
+    #[cfg(unix)]
+    fn rsa_key() -> HostKey {
+        HostKey {
+            key_type: "ssh-rsa".into(),
+            b64: base64::engine::general_purpose::STANDARD.encode([9u8; 40]),
+        }
+    }
+
+    #[cfg(unix)]
+    const ALL: &str = "ssh-ed25519,ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521,rsa-sha2-512,rsa-sha2-256,ssh-rsa";
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_new_host_is_scanned_with_one_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        let call = "keyscan -T 5 -t ed25519 -p 22 -- web1";
+        std::fs::write(dir.path().join("key-ed25519"), line(&key(1))).unwrap();
+        assert_eq!(scan_with(&p, "web1", 22, None, None).await.unwrap(), [key(1)]);
+        assert_eq!(log(dir.path()), [call]);
+        // the type the user's known_hosts has
+        std::fs::write(dir.path().join("key-rsa"), line(&rsa_key())).unwrap();
+        let got = scan_with(&p, "web1", 22, None, Some("ssh-rsa")).await.unwrap();
+        assert_eq!(got, [rsa_key()]);
+        assert_eq!(log(dir.path()), ["keyscan -T 5 -t rsa -p 22 -- web1"]);
+        // no answer: one call, no retry, no ssh
+        std::fs::write(dir.path().join("down"), "").unwrap();
+        let e = scan_with(&p, "web1", 22, None, None).await.unwrap_err();
+        assert!(e.contains("rate limit"), "{e}");
+        assert_eq!(log(dir.path()), [call]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ssh_is_asked_once_when_the_host_answered_without_a_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        std::fs::write(dir.path().join("ssh-key"), line(&key(3))).unwrap();
+        for broken in [false, true] {
+            if broken {
+                std::fs::write(dir.path().join("kex"), "").unwrap();
+            }
+            assert_eq!(scan_with(&p, "web1", 22, None, None).await.unwrap(), [key(3)]);
+            let l = log(dir.path());
+            assert_eq!(l.len(), 2, "{l:?}");
+            assert_eq!(l[1], format!("ssh {ALL}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_known_host_is_asked_for_its_stored_type_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        let stored = [rsa_key(), key(1)];
+        let call = "keyscan -T 5 -t ed25519 -p 22 -- web1";
+        std::fs::write(dir.path().join("key-ed25519"), line(&key(1))).unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, &stored).await;
+        assert_eq!(got, Ok(vec![key(1)]));
+        assert_eq!(log(dir.path()), [call]);
+        // answered without the type: no second connection
+        std::fs::remove_file(dir.path().join("key-ed25519")).unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, &stored).await;
+        assert_eq!(got, Err(ScanError::NotOffered));
+        assert_eq!(log(dir.path()), [call]);
+        // no answer
+        std::fs::write(dir.path().join("down"), "").unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, &stored).await;
+        assert!(matches!(got, Err(ScanError::Failed(_))), "{got:?}");
+        assert_eq!(log(dir.path()), [call]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_legacy_rsa_server_can_be_asked_through_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Programs { keyscan: None, ..fakes(dir.path()) };
+        std::fs::write(dir.path().join("ssh-key"), line(&rsa_key())).unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, &[rsa_key()]).await;
+        assert_eq!(got, Ok(vec![rsa_key()]));
+        assert_eq!(log(dir.path()), ["ssh rsa-sha2-512,rsa-sha2-256,ssh-rsa"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_ssh_keyscan_that_does_not_know_the_type_leaves_it_to_ssh() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        let sk = HostKey { key_type: "sk-ssh-ed25519@openssh.com".into(), ..key(1) };
+        std::fs::write(dir.path().join("old"), "").unwrap();
+        std::fs::write(dir.path().join("ssh-key"), line(&sk)).unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, std::slice::from_ref(&sk)).await;
+        assert_eq!(got, Ok(vec![sk]));
+        assert_eq!(
+            log(dir.path()),
+            ["keyscan -T 5 -t ed25519-sk -p 22 -- web1", "ssh sk-ssh-ed25519@openssh.com"]
+        );
+    }
+
+    #[test]
+    fn a_local_error_of_ssh_keyscan_is_not_a_silent_host() {
+        for e in [
+            "Unknown key type \"ed25519-sk\"\n",
+            "unknown option -- O\nusage: ssh-keyscan [-46cDHv] [-f file]\n\t[host ...]\n",
+        ] {
+            assert!(matches!(classify_keyscan("", e), Keyscan::Failed(_)), "{e}");
+        }
+        for e in ["", "connect (`web1'): Connection refused\n"] {
+            assert!(matches!(classify_keyscan("", e), Keyscan::NoAnswer(_)), "{e}");
+        }
+    }
+
+    /// Windows: `ssh` is the scan, with one connection.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn without_ssh_keyscan_ssh_connects_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Programs { keyscan: None, ..fakes(dir.path()) };
+        let got = scan_known_with(&p, "web1", 22, None, &[key(1)]).await;
+        assert_eq!(got, Err(ScanError::NotOffered));
+        assert_eq!(log(dir.path()), ["ssh ssh-ed25519"]);
+        std::fs::write(dir.path().join("ssh-key"), line(&key(1))).unwrap();
+        assert_eq!(scan_with(&p, "web1", 22, None, None).await.unwrap(), [key(1)]);
+        assert_eq!(log(dir.path()), [format!("ssh {ALL}")]);
+    }
+
     /// The `ssh` fallback against a real sshd (the test environment):
     /// `SESA_SCAN_TEST_PORT=18022 ... --ignored`.
     #[tokio::test]
     #[ignore = "needs a real sshd on 127.0.0.1"]
     async fn the_ssh_fallback_learns_the_keys_of_a_real_sshd() {
         let port = std::env::var("SESA_SCAN_TEST_PORT").unwrap().parse().unwrap();
-        let by_ssh = ssh_scan("127.0.0.1", port, Some("sesa")).await.unwrap();
-        let by_keyscan = keyscan("127.0.0.1", port).await.unwrap();
+        let p = Programs::system();
+        let by_ssh =
+            scan_with(&Programs { keyscan: None, ..p.clone() }, "127.0.0.1", port, None, None)
+                .await
+                .unwrap();
+        let by_keyscan = scan_with(&p, "127.0.0.1", port, Some("sesa"), None).await.unwrap();
         eprintln!("ssh: {:?}", by_ssh.iter().map(|k| &k.key_type).collect::<Vec<_>>());
         assert_eq!(by_ssh.len(), by_keyscan.len(), "{by_keyscan:?}");
         assert_eq!(compare(&by_keyscan, &by_ssh), KeyCheck::Same);

@@ -73,11 +73,16 @@ fn stub() -> &'static PathBuf {
 dir="$(dirname "$0")"
 if [ "$(basename "$0")" = ssh-keyscan ]; then
   [ -e "$dir/scan-fail" ] && { echo "ssh-keyscan: connection refused" >&2; exit 1; }
-  echo x >> "$dir/scan-count"
+  # `-T 5 -t TYPE ...`: one line per call
+  echo "$4" >> "$dir/scan-count"
   for last; do :; done
   echo "# $last:22 SSH-2.0-stub" >&2
+  # `scan-broken`: the host answers, the key exchange of ssh-keyscan fails
+  [ -e "$dir/scan-broken" ] && { echo "choose_kex: unsupported KEX method stub" >&2; exit 1; }
   if [ -f "$dir/scan-keys" ]; then
-    while read -r t k; do echo "$last $t $k"; done < "$dir/scan-keys"
+    while read -r t k; do
+      case "$4:$t" in ed25519:ssh-ed25519|rsa:ssh-rsa) echo "$last $t $k";; esac
+    done < "$dir/scan-keys"
   else
     echo "$last ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
   fi
@@ -111,7 +116,8 @@ case " $* " in
       last="$a"
     done
     printf '%s\n' "$alg" >> "$dir/ssh-scan-log"
-    [ -e "$dir/ssh-scan-works" ] && [ "$alg" = ssh-ed25519 ] && echo "$last ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$khf"
+    [ -e "$dir/ssh-scan-rsa" ] && echo "$last ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB" > "$khf"
+    [ -e "$dir/ssh-scan-works" ] && [ "${alg%%,*}" = ssh-ed25519 ] && echo "$last ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$khf"
     echo "Permission denied (publickey)." >&2
     exit 255;;
 esac
@@ -370,6 +376,8 @@ async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
         "scan-keys",
         "scan-fail",
         "scan-count",
+        "scan-broken",
+        "ssh-scan-rsa",
         "ask-otp",
         "ask-passphrase",
         "sshpass-argv",
@@ -918,6 +926,88 @@ async fn a_changed_host_key_fails_hard_until_an_approver_rekeys() {
             .iter()
             .any(|e| e.kind == sesa_core::model::AuditKind::SshHostRekeyed)
     );
+}
+
+const KEY_B: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGJnQZ4uVfjVZMV8Mm3NWgyvbqbJ6U3uuuZ0d3xzjkpg\n";
+const KEY_RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB\n";
+
+#[tokio::test]
+async fn a_rekey_confirmation_stores_the_previewed_keys_without_a_scan() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-rekey-preview").await;
+    run_once(&h, &approver, &mut events, &agent, "echo hi").await;
+    let old = approver.hosts_list(None).await.unwrap()[0].host_keys.clone();
+    let keys = stub().join("scan-keys");
+    std::fs::write(&keys, KEY_B).unwrap();
+    let scans = scan_count();
+    let pv = approver.host_rekey_preview("web1".into()).await.unwrap();
+    assert_eq!(scan_count(), scans + 1);
+    let confirmed: Vec<String> = pv.new.iter().map(|k| k.fingerprint.clone()).collect();
+    // other fingerprints than the preview showed: refused
+    let e = approver.host_rekey("web1".into(), vec!["SHA256:other".into()]).await.unwrap_err();
+    assert!(e.to_string().contains("run the rekey again"), "{e}");
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].host_keys, old);
+    // the confirmation does not ask the host again (which would not answer now)
+    std::fs::write(stub().join("scan-fail"), "").unwrap();
+    approver.host_rekey("web1".into(), confirmed.clone()).await.unwrap();
+    assert_eq!(scan_count(), scans + 1);
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].host_keys, pv.new);
+    // the preview is used up
+    let e = approver.host_rekey("web1".into(), confirmed).await.unwrap_err();
+    assert!(e.to_string().contains("run the rekey again"), "{e}");
+}
+
+#[tokio::test]
+async fn a_host_without_the_stored_key_type_falls_back_to_the_inventory() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-partial").await;
+    run_once(&h, &approver, &mut events, &agent, "echo hi").await;
+    let old = approver.hosts_list(None).await.unwrap()[0].host_keys.clone();
+    let scans = scan_count();
+    std::fs::write(stub().join("scan-keys"), KEY_RSA).unwrap();
+    // ssh runs with the stored key (its strict check decides)
+    run_once(&h, &approver, &mut events, &agent, "echo hi").await;
+    assert_eq!(scan_count(), scans + 1);
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].host_keys, old);
+    assert!(
+        !h.daemon
+            .audit_tail(1000)
+            .iter()
+            .any(|e| e.kind == sesa_core::model::AuditKind::SshHostkeyChanged)
+    );
+}
+
+#[tokio::test]
+async fn a_rekey_preview_asks_for_the_stored_key_type() {
+    stub();
+    let _serial = serial().await;
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "ssh-rekey-type").await;
+    run_once(&h, &approver, &mut events, &agent, "echo hi").await;
+    // pin an rsa key only
+    std::fs::write(stub().join("scan-keys"), KEY_RSA).unwrap();
+    std::fs::write(stub().join("ssh-scan-rsa"), "").unwrap();
+    let pv = approver.host_rekey_preview("web1".into()).await.unwrap();
+    let confirmed = pv.new.iter().map(|k| k.fingerprint.clone()).collect();
+    approver.host_rekey("web1".into(), confirmed).await.unwrap();
+    std::fs::remove_file(stub().join("ssh-scan-rsa")).unwrap();
+    // the host offers ed25519 as well: that is no change
+    std::fs::write(stub().join("scan-keys"), format!("{KEY_B}{KEY_RSA}")).unwrap();
+    let pv = approver.host_rekey_preview("web1".into()).await.unwrap();
+    assert_eq!(pv.new, pv.old);
+    let log = std::fs::read_to_string(stub().join("scan-count")).unwrap();
+    assert_eq!(log.lines().last(), Some("rsa"));
 }
 
 #[tokio::test]
@@ -4981,15 +5071,15 @@ async fn ssh_scans_the_host_key_when_ssh_keyscan_fails() {
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-scan-1").await;
     let _ = std::fs::remove_file(stub().join("ssh-scan-log"));
-    std::fs::write(stub().join("scan-fail"), "").unwrap();
+    std::fs::write(stub().join("scan-broken"), "").unwrap();
     std::fs::write(stub().join("ssh-scan-works"), "").unwrap();
     let (ps, r) =
         run_routed(&agent, &approver, &mut events, target("web1", None), "echo hi", 1).await;
-    std::fs::remove_file(stub().join("scan-fail")).unwrap();
+    std::fs::remove_file(stub().join("scan-broken")).unwrap();
     std::fs::remove_file(stub().join("ssh-scan-works")).unwrap();
     let c = context_of(&ps[0]);
     assert!(c.contains("new host web1") && c.contains("ssh-ed25519 SHA256:"), "{c}");
     assert!(matches!(r, ExecResult::Ran(_)));
     let log = std::fs::read_to_string(stub().join("ssh-scan-log")).unwrap();
-    assert_eq!(log.lines().count(), 5, "{log}");
+    assert_eq!(log.lines().count(), 1, "one connection: {log}");
 }

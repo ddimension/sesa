@@ -25,6 +25,7 @@ use sesa_ipc::proto::{ErrorCode, Event, HostSeen, RekeyPreview, Response};
 use uuid::Uuid;
 
 use self::model::{HostKey, HostRecord, KeyLink, PwLink};
+use self::scan::ScanError;
 use crate::access::backend_err;
 use crate::sshagent::known_hosts;
 use crate::{Inner, bad, err};
@@ -39,6 +40,18 @@ const NOTE_TEXT: &str = "Managed by sesa (ssh_exec host inventory, ADR 0038). Th
 /// Who learned which host (agent, hostname, port) through a route (J1).
 type LearnedKey = (AgentId, String, u16);
 
+/// A rekey preview: hostname (lower case), port and the sorted fingerprints it showed.
+type PreviewKey = (String, u16, Vec<String>);
+
+/// How long a rekey preview can be confirmed.
+const PREVIEW_TTL: Duration = Duration::from_secs(600);
+
+/// The map key of a preview.
+fn preview_key(hostname: &str, port: u16, mut fingerprints: Vec<String>) -> PreviewKey {
+    fingerprints.sort();
+    (hostname.to_ascii_lowercase(), port, fingerprints)
+}
+
 /// Inventory state of the daemon.
 #[derive(Default)]
 pub struct HostsState {
@@ -52,6 +65,8 @@ pub struct HostsState {
     notices: Mutex<HashMap<String, Instant>>,
     /// Host keys a discovery through a route saw (J1), per agent and destination.
     learned: Mutex<HashMap<LearnedKey, (Vec<HostKey>, Instant)>>,
+    /// The keys the last rekey previews showed, for their confirmation.
+    previews: Mutex<HashMap<PreviewKey, (Vec<HostKey>, Instant)>>,
 }
 
 impl std::fmt::Debug for HostsState {
@@ -81,6 +96,36 @@ impl HostsState {
             .as_ref()
             .filter(|(a, _)| a == account)
             .map(|(_, v)| v.clone())
+    }
+
+    /// Remembers the keys a rekey preview showed.
+    fn remember_preview(&self, hostname: &str, port: u16, keys: &[HostKey], now: Instant) {
+        let key = preview_key(hostname, port, keys.iter().map(HostKey::fingerprint).collect());
+        let mut p = self.previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        p.retain(|_, (_, t)| now.saturating_duration_since(*t) < PREVIEW_TTL);
+        p.insert(key, (keys.to_vec(), now));
+    }
+
+    /// The keys of the unexpired preview that showed exactly `fingerprints`.
+    fn preview(
+        &self,
+        hostname: &str,
+        port: u16,
+        fingerprints: Vec<String>,
+        now: Instant,
+    ) -> Option<Vec<HostKey>> {
+        let p = self.previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        p.get(&preview_key(hostname, port, fingerprints))
+            .filter(|(_, t)| now.saturating_duration_since(*t) < PREVIEW_TTL)
+            .map(|(k, _)| k.clone())
+    }
+
+    /// Drops the previews of a destination (its keys were replaced).
+    fn forget_previews(&self, hostname: &str, port: u16) {
+        self.previews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|(h, p, _), _| *p != port || !h.eq_ignore_ascii_case(hostname));
     }
 
     /// Remembers the keys a discovery saw (J1). An existing entry of the same destination is
@@ -376,34 +421,39 @@ impl Inner {
         // A host behind a route is never scanned from here: the address may name another
         // machine on the daemon's network than the one behind the jump host. Its keys come from
         // the inventory or from a discovery through the route (J1).
-        let scanned = match behind {
-            None => scan::scan(hostname, port, user.as_deref()).await,
-            Some(b) => self
-                .hosts
-                .learned(b.agent, hostname, port)
-                .ok_or_else(|| "behind a route: not scanned from the daemon".to_owned()),
+        let configured = self.cfg().ssh_agent.known_hosts.clone();
+        let files = if configured.is_empty() { known_hosts::default_files() } else { configured };
+        let scanned = match (behind, &existing) {
+            (Some(b), _) => self.hosts.learned(b.agent, hostname, port).ok_or_else(|| {
+                ScanError::Failed("behind a route: not scanned from the daemon".to_owned())
+            }),
+            // a known host: only the stored key type, with one connection
+            (None, Some(rec)) => scan::scan_known(hostname, port, user.as_deref(), &rec.keys).await,
+            // a new host: the type the user already trusts, if any
+            (None, None) => {
+                let entries = known_hosts::entries_for(&files, hostname, port);
+                let known = scan::preferred_type(entries.iter().map(|(t, _)| t.as_str()));
+                scan::scan(hostname, port, user.as_deref(), known).await.map_err(ScanError::Failed)
+            }
         };
         let (keys, first_contact, line, facts_wanted) = match (&existing, scanned) {
             (Some(rec), Ok(new)) => {
-                if scan::compare(&rec.keys, &new) == scan::KeyCheck::Changed {
-                    self.hosts_key_changed(rec, &new);
-                    return Err(err(
-                        ErrorCode::Conflict,
-                        format!(
-                            "HOST KEY CHANGED for {} ({hostname}:{port}): the inventory has {}, the host now offers {}. Nothing was run. If the host was reinstalled on purpose, an approver runs `sesa hosts rekey {}`; otherwise treat this as a possible attack.",
-                            rec.name,
-                            fp_list(&rec.keys),
-                            fp_list(&new),
-                            rec.name
-                        ),
-                    ));
-                }
+                self.hosts_check_keys(rec, &new)?;
                 (rec.keys.clone(), false, None, rec.facts.is_none() && rec.facts_error.is_none())
             }
             // The host cannot be scanned from here (ProxyJump, firewall): ssh itself still
             // verifies the stored keys (StrictHostKeyChecking=yes).
-            (Some(rec), Err(why)) => {
+            // No key of the stored type is no verdict either: a connection dropped during the
+            // key exchange (rate limit, `MaxStartups`) looks the same.
+            (Some(rec), Err(e)) => {
                 if behind.is_none() {
+                    let why = match e {
+                        ScanError::Failed(why) => why,
+                        ScanError::NotOffered => format!(
+                            "the host answered without a key of the stored type ({})",
+                            scan::limit_hint(port)
+                        ),
+                    };
                     tracing::warn!(
                         "host key scan of {hostname}:{port} failed, using the inventory: {why}"
                     );
@@ -411,12 +461,6 @@ impl Inner {
                 (rec.keys.clone(), false, None, false)
             }
             (None, Ok(new)) => {
-                let cfg = self.cfg();
-                let files = if cfg.ssh_agent.known_hosts.is_empty() {
-                    known_hosts::default_files()
-                } else {
-                    cfg.ssh_agent.known_hosts.clone()
-                };
                 let state = scan::user_known_hosts(&files, hostname, port, &new);
                 let shown = new
                     .iter()
@@ -454,7 +498,11 @@ impl Inner {
                     discover: true,
                 });
             }
-            (None, Err(why)) => {
+            (None, Err(e)) => {
+                let why = match e {
+                    ScanError::Failed(why) => why,
+                    ScanError::NotOffered => "no host key returned".to_owned(),
+                };
                 return Err(err(
                     ErrorCode::Unavailable,
                     format!(
@@ -520,6 +568,26 @@ impl Inner {
         })
     }
 
+    /// Compares the scanned keys of a known host with the inventory: another key fails.
+    fn hosts_check_keys(&self, rec: &HostRecord, new: &[HostKey]) -> Result<(), Response> {
+        if scan::compare(&rec.keys, new) == scan::KeyCheck::Same {
+            return Ok(());
+        }
+        self.hosts_key_changed(rec, new);
+        Err(err(
+            ErrorCode::Conflict,
+            format!(
+                "HOST KEY CHANGED for {} ({}:{}): the inventory has {}, the host now offers {}. Nothing was run. If the host was reinstalled on purpose, an approver runs `sesa hosts rekey {}`; otherwise treat this as a possible attack.",
+                rec.name,
+                rec.hostname,
+                rec.port,
+                fp_list(&rec.keys),
+                fp_list(new),
+                rec.name
+            ),
+        ))
+    }
+
     /// Audits and notifies a changed host key.
     fn hosts_key_changed(&self, rec: &HostRecord, new: &[HostKey]) {
         let detail = format!(
@@ -546,7 +614,7 @@ impl Inner {
         let _ = self.events.send(Event::SecurityNotice {
             title: "sesa: ssh host key changed".into(),
             message: format!(
-                "The host key of {} ({}:{}) differs from the inventory; ssh_exec refused to connect.",
+                "{} ({}:{}) has another key than the inventory; ssh_exec refused to connect.",
                 one_line(&rec.name),
                 rec.hostname,
                 rec.port
@@ -774,36 +842,42 @@ impl Inner {
         Response::Ok
     }
 
-    /// `host_rekey`: without `confirm` a preview; with `confirm` the keys are replaced when a
-    /// fresh scan returns exactly the confirmed fingerprints.
+    /// `host_rekey`: without `confirm` a preview (a scan); with `confirm` (the fingerprints of
+    /// a preview of the last [`PREVIEW_TTL`]) the keys of that preview replace the stored ones.
+    /// The confirmation does not scan again: exactly what the approver saw is stored, and a
+    /// host that limits connections is not asked twice.
     pub(crate) async fn hosts_rekey(&self, host: &str, confirm: Option<Vec<String>>) -> Response {
         let _w = self.hosts.write.lock().await;
         let mut rec = match self.hosts_resolve(host).await {
             Ok(r) => r,
             Err(r) => return r,
         };
-        let new = match scan::scan(&rec.hostname, rec.port, rec.user.as_deref()).await {
-            Ok(k) => k,
-            Err(why) => return err(ErrorCode::Unavailable, why),
-        };
         let Some(confirmed) = confirm else {
+            let user = rec.user.as_deref();
+            // the stored type: a host with only an rsa key pinned may offer ed25519 as well
+            let known = scan::preferred_type(rec.keys.iter().map(|k| k.key_type.as_str()));
+            let scanned = match scan::scan(&rec.hostname, rec.port, user, known).await {
+                Ok(k) => k,
+                Err(why) => return err(ErrorCode::Unavailable, why),
+            };
+            // A scan returns one key type: when that key is already stored, nothing changed and
+            // the preview keeps all stored keys (a confirmation then stores them unchanged).
+            let scanned = if unchanged(&rec.keys, &scanned) { rec.keys.clone() } else { scanned };
+            self.hosts.remember_preview(&rec.hostname, rec.port, &scanned, Instant::now());
             return Response::HostRekey {
                 preview: RekeyPreview {
                     old: rec.keys.iter().map(HostKey::info).collect(),
-                    new: new.iter().map(HostKey::info).collect(),
+                    new: scanned.iter().map(HostKey::info).collect(),
                 },
             };
         };
-        let mut have: Vec<String> = new.iter().map(HostKey::fingerprint).collect();
-        let mut want = confirmed;
-        have.sort();
-        want.sort();
-        if have != want {
+        let previewed = self.hosts.preview(&rec.hostname, rec.port, confirmed, Instant::now());
+        let Some(new) = previewed else {
             return err(
                 ErrorCode::Conflict,
-                "the host keys changed again since you looked at them; run the rekey again",
+                "the preview expired (or showed other keys); run the rekey again",
             );
-        }
+        };
         let old = rec.keys.clone();
         rec.keys = new;
         rec.facts_error = None;
@@ -820,6 +894,7 @@ impl Inner {
             fp_list(&rec.keys)
         ));
         self.audit.record(ev);
+        self.hosts.forget_previews(&rec.hostname, rec.port);
         Response::Ok
     }
 }
@@ -863,6 +938,12 @@ fn new_record_name(all: &[HostRecord], label: &str, hostname: &str, port: u16) -
     }
 }
 
+/// True when every scanned key is one of the stored keys (same blob): a scan returns one key
+/// type, so a host with several stored keys is unchanged when that one matches.
+fn unchanged(stored: &[HostKey], scanned: &[HostKey]) -> bool {
+    !scanned.is_empty() && scanned.iter().all(|k| stored.iter().any(|o| o.blob() == k.blob()))
+}
+
 /// `type:fingerprint` list for the audit.
 fn fp_list(keys: &[HostKey]) -> String {
     keys.iter().map(|k| format!("{}:{}", k.key_type, k.fingerprint())).collect::<Vec<_>>().join(",")
@@ -887,6 +968,33 @@ mod label_tests {
         r.hostname = hostname.into();
         r.port = port;
         r
+    }
+
+    #[test]
+    fn one_matching_stored_key_is_unchanged() {
+        let (a, b, c) =
+            (super::model::tests::key(1), super::model::tests::key(2), super::model::tests::key(3));
+        assert!(unchanged(&[a.clone(), b.clone()], std::slice::from_ref(&b)));
+        assert!(!unchanged(&[a.clone(), b], std::slice::from_ref(&c)));
+        assert!(!unchanged(std::slice::from_ref(&a), &[a.clone(), c]));
+        assert!(!unchanged(&[super::model::tests::key(1)], &[]));
+    }
+
+    #[test]
+    fn rekey_previews_expire_and_match_the_exact_fingerprints() {
+        let st = HostsState::default();
+        let keys = vec![super::model::tests::key(1), super::model::tests::key(2)];
+        let mut fps: Vec<String> = keys.iter().map(HostKey::fingerprint).collect();
+        let now = Instant::now();
+        assert!(st.preview("web1", 22, fps.clone(), now).is_none());
+        st.remember_preview("Web1", 22, &keys, now);
+        fps.reverse();
+        assert_eq!(st.preview("web1", 22, fps.clone(), now), Some(keys));
+        assert!(st.preview("web1", 22, fps[..1].to_vec(), now).is_none());
+        assert!(st.preview("web1", 23, fps.clone(), now).is_none());
+        assert!(st.preview("web1", 22, fps.clone(), now + PREVIEW_TTL).is_none());
+        st.forget_previews("web1", 22);
+        assert!(st.preview("web1", 22, fps, now).is_none());
     }
 
     #[test]

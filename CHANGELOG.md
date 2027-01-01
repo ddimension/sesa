@@ -4,6 +4,22 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Host key scans opened up to five connections at once (plus five more when they failed), which
+  trips rate limits on the ssh port (an nftables or iptables `limit rate` rule, for example 15 new
+  connections per minute with a burst of 5): `sesa hosts rekey` then failed almost always with "the
+  host keys changed again" and calls could report "HOST KEY CHANGED". A scan is now one connection
+  and is never repeated by itself. A known host is asked for its stored key type only, a new host
+  for the type the user's `known_hosts` has, else `ed25519` (one more connection through `ssh` only
+  when the host answered without such a key). One key type per host is stored now; ssh then
+  negotiates that type. The confirmation of a rekey no longer scans: it stores exactly the keys of
+  the preview (valid for 10 minutes). When a scan of a known host returns no key of the stored type
+  (also what a connection dropped by a rate limit looks like), the stored keys are used, ssh checks
+  them strictly and the daemon logs a warning. Legacy servers that offer only `ssh-rsa` can be
+  scanned through `ssh`, and an `ssh-keyscan` that rejects a key type or option leaves the scan to
+  `ssh`.
+
 ### Added
 
 - `ssh_copy` / `sesa scp`: `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an
