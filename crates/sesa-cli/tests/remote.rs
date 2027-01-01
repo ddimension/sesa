@@ -32,6 +32,9 @@ unset XDG_CONFIG_HOME
 exec bash -c "$*"
 "#;
 
+/// macOS runner: the "remote" is a Linux host, so `uname` answers like one.
+const STUB_UNAME: &str = "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; *) exec /usr/bin/uname \"$@\" ;; esac\n";
+
 const STUB_PKILL: &str = "#!/bin/sh\necho \"$*\" >> \"$HOME/pkill.log\"\nexit 0\n";
 
 fn fake_sesad(version: &str) -> String {
@@ -68,12 +71,21 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // macOS: `$TMPDIR` is too long for the `ControlPath` and the forward sockets
+        let dir = if cfg!(target_os = "macos") {
+            tempfile::tempdir_in("/private/tmp").unwrap()
+        } else {
+            tempfile::tempdir().unwrap()
+        };
         let f = Self { dir };
         for d in ["home", "remote/stubs", "state", "run"] {
             std::fs::create_dir_all(f.p(d)).unwrap();
         }
-        for (name, body) in [("fakessh", FAKE_SSH), ("remote/stubs/pkill", STUB_PKILL)] {
+        let mut stubs = vec![("fakessh", FAKE_SSH), ("remote/stubs/pkill", STUB_PKILL)];
+        if cfg!(target_os = "macos") {
+            stubs.push(("remote/stubs/uname", STUB_UNAME));
+        }
+        for (name, body) in stubs {
             std::fs::write(f.p(name), body).unwrap();
             std::fs::set_permissions(f.p(name), std::fs::Permissions::from_mode(0o755)).unwrap();
         }

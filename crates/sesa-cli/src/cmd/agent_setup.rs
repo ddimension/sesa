@@ -758,14 +758,16 @@ mod tests {
 
     #[test]
     fn files_are_written_with_backup_and_removed_again() {
-        let dir = tempfile::tempdir().unwrap();
-        let sp = dir.path().join(".claude/settings.json");
+        let tmp = tempfile::tempdir().unwrap();
+        // no roots are given, so the path must have no link (macOS: `/var` is one)
+        let dir = sesa_platform::fs::canonicalize(tmp.path()).unwrap();
+        let sp = dir.join(".claude/settings.json");
         let bin = Path::new("/usr/bin/sesa");
         // new file: no backup
         let p = plan_hook(sp.clone(), vec![], bin, false).unwrap();
         assert!(p.changed());
         apply(&p, true).unwrap();
-        assert!(!dir.path().join(".claude/settings.json.bak").exists());
+        assert!(!dir.join(".claude/settings.json.bak").exists());
         // existing file with other content: backup of the old one
         let mut v: Value = serde_json::from_str(&std::fs::read_to_string(&sp).unwrap()).unwrap();
         v["model"] = json!("x");
@@ -773,7 +775,7 @@ mod tests {
         let bin2 = Path::new("/opt/sesa");
         let p = plan_hook(sp.clone(), vec![], bin2, false).unwrap();
         apply(&p, true).unwrap();
-        let bak = std::fs::read_to_string(dir.path().join(".claude/settings.json.bak")).unwrap();
+        let bak = std::fs::read_to_string(dir.join(".claude/settings.json.bak")).unwrap();
         assert!(bak.contains("/usr/bin/sesa"));
         assert!(!plan_hook(sp.clone(), vec![], bin2, false).unwrap().changed());
         // invalid JSON is refused and untouched
@@ -781,7 +783,7 @@ mod tests {
         assert!(plan_hook(sp.clone(), vec![], bin, false).is_err());
         assert_eq!(std::fs::read_to_string(&sp).unwrap(), "{oops");
         // removing from a missing file creates nothing
-        let missing = dir.path().join("none/settings.json");
+        let missing = dir.join("none/settings.json");
         assert!(!plan_hook(missing.clone(), vec![], bin, true).unwrap().changed());
         assert!(!missing.exists());
     }

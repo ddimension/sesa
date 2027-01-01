@@ -574,7 +574,13 @@ mod tests {
 
     #[test]
     fn plan_apply_and_detach_in_a_scratch_home() {
-        let home = tempfile::tempdir().unwrap();
+        // macOS: `$TMPDIR` is too long for a `ControlPath`
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from("/private/tmp")
+        } else {
+            std::env::temp_dir()
+        };
+        let home = tempfile::tempdir_in(&base).unwrap();
         std::fs::create_dir_all(home.path().join(".ssh")).unwrap();
         std::fs::write(home.path().join(".ssh/config"), "Host *\n    ForwardAgent no\n").unwrap();
         let files = SshFiles::resolve(None, Some(home.path())).unwrap();
@@ -608,7 +614,7 @@ mod tests {
         assert!(!files.managed.exists());
         assert!(!detach(&files, "hub1").unwrap());
         // the real home was never touched
-        assert!(home.path().starts_with(std::env::temp_dir()));
+        assert!(home.path().starts_with(&base));
     }
 
     #[test]

@@ -30,6 +30,8 @@ use sesad::{Daemon, DaemonOptions};
 
 const PIN: &str = "2468";
 const MASTER: &str = "mock-master-password";
+/// Prefix of pseudo terminal names.
+const TTY: &str = if cfg!(target_os = "macos") { "ttys" } else { "pts/" };
 
 fn config(extra: &str) -> String {
     let me = std::env::current_exe().unwrap();
@@ -93,6 +95,39 @@ impl Env {
         .unwrap()
     }
 
+    /// macOS never trusts the GUI before its signature is checked (ADR 0048): a CLI approver
+    /// session on a terminal sets the PIN.
+    #[cfg(target_os = "macos")]
+    async fn set_pin(&self) {
+        let mut t = self.terminal(&format!(
+            "$SESA approver unlock; echo unlock=$?; \
+             printf '{PIN}\\n' | $SESA quick-unlock enable alice --pin-stdin; echo set=$?; \
+             $SESA approver lock"
+        ));
+        t.secret("Master password", MASTER).await;
+        t.expect("unlock=0").await;
+        t.expect("set=0").await;
+        let _ = t.finish().await;
+    }
+
+    /// Locks the vault as an approver.
+    #[cfg(not(target_os = "macos"))]
+    async fn lock_vault(&self) {
+        self.gui().await.lock(None).await.unwrap();
+    }
+
+    /// Locks the vault as an approver (macOS: a CLI approver session).
+    #[cfg(target_os = "macos")]
+    async fn lock_vault(&self) {
+        let mut t =
+            self.terminal("$SESA approver unlock; echo unlock=$?; $SESA lock; echo vlock=$?");
+        t.secret("Quick-unlock PIN", PIN).await;
+        t.expect("unlock=0").await;
+        t.expect("vlock=0").await;
+        let _ = t.finish().await;
+    }
+
+    #[cfg(not(target_os = "macos"))]
     async fn set_pin(&self) {
         let gui = self.gui().await;
         gui.set_quick_unlock(
@@ -124,6 +159,10 @@ impl Env {
     async fn out(&self, args: &[&str]) -> Output {
         let mut c = self.cmd(args);
         tokio::task::spawn_blocking(move || c.output().unwrap()).await.unwrap()
+    }
+
+    fn audit_count(&self, kind: AuditKind) -> usize {
+        self.audit_kinds().into_iter().filter(|k| *k == kind).count()
     }
 
     fn audit_kinds(&self) -> Vec<AuditKind> {
@@ -159,7 +198,7 @@ impl Env {
         }
         let child = sh.spawn().unwrap();
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        Terminal { master, _slave: slave, child, out: String::new() }
+        Terminal { master, slave, child, out: String::new() }
     }
 }
 
@@ -184,7 +223,7 @@ fn open_pty() -> (OwnedFd, OwnedFd) {
 
 struct Terminal {
     master: OwnedFd,
-    _slave: OwnedFd,
+    slave: OwnedFd,
     child: std::process::Child,
     out: String,
 }
@@ -225,6 +264,28 @@ impl Terminal {
         assert_eq!(usize::try_from(n).unwrap(), s.len());
     }
 
+    /// Answers a hidden prompt: waits for `prompt`, then until echo is off. Input sent before
+    /// that would be echoed and then discarded (`TCSAFLUSH`).
+    async fn secret(&mut self, prompt: &str, value: &str) {
+        self.expect(prompt).await;
+        let start = Instant::now();
+        loop {
+            // SAFETY: zero is a valid termios, and the pointer is valid.
+            let echo = unsafe {
+                let mut t: libc::termios = std::mem::zeroed();
+                assert_eq!(libc::tcgetattr(self.slave.as_raw_fd(), &raw mut t), 0);
+                t.c_lflag & libc::ECHO != 0
+            };
+            if !echo {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "echo stays on after {prompt:?}");
+            self.drain();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        self.send(&format!("{value}\r"));
+    }
+
     /// Waits for the shell to end; returns the remaining output.
     async fn finish(mut self) -> String {
         let start = Instant::now();
@@ -256,6 +317,8 @@ fn text(b: &[u8]) -> String {
 async fn without_a_terminal_every_approver_command_needs_presence() {
     let env = Env::start("", MockFactory::new().unlocked()).await;
     env.set_pin().await;
+    // (the setup may have opened a session on a terminal of its own)
+    let opened = env.audit_count(AuditKind::ApproverSessionOpened);
     for args in [
         &["pending"][..],
         &["decide", "00000000-0000-0000-0000-000000000000", "--deny"][..],
@@ -275,8 +338,7 @@ async fn without_a_terminal_every_approver_command_needs_presence() {
     assert_eq!(v["class"], "cli");
     assert!(v["session"].is_null());
     assert_eq!(v["methods"][0], "pin");
-    let kinds = env.audit_kinds();
-    assert!(!kinds.contains(&AuditKind::ApproverSessionOpened));
+    assert_eq!(env.audit_count(AuditKind::ApproverSessionOpened), opened);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -290,14 +352,12 @@ async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
         "$SESA approver unlock; echo unlock=$?; $SESA pending; echo pending=$?; \
          $SESA approver status; $SESA approver lock; echo locked=$?; sleep 30",
     );
-    a.expect("Quick-unlock PIN").await;
-    a.send("0000\r");
+    a.secret("Quick-unlock PIN", "0000").await;
     a.expect("try again").await;
-    a.expect("Quick-unlock PIN").await;
-    a.send(&format!("{PIN}\r"));
+    a.secret("Quick-unlock PIN", PIN).await;
     a.expect("unlock=0").await;
     a.expect("pending=0").await;
-    a.expect("session          open on pts/").await;
+    a.expect(&format!("session          open on {TTY}")).await;
     a.expect("via pin").await;
     a.expect("locked=0").await;
     a.kill();
@@ -306,8 +366,7 @@ async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
 
     // Terminal B opens a session; terminal C (other session id and tty) does not share it.
     let mut b = env.terminal("$SESA approver unlock; echo unlock=$?; sleep 30");
-    b.expect("Quick-unlock PIN").await;
-    b.send(&format!("{PIN}\r"));
+    b.secret("Quick-unlock PIN", PIN).await;
     b.expect("unlock=0").await;
     let mut c = env.terminal("$SESA pending; echo pending=$?; sleep 30");
     c.expect("presence check").await;
@@ -317,15 +376,23 @@ async fn pin_session_is_bound_to_the_terminal_and_lock_ends_it() {
     let o = env.out(&["pending"]).await;
     assert_eq!(o.status.code(), Some(5), "{}", text(&o.stderr));
     // the vault lock ends every session
-    env.gui().await.lock(None).await.unwrap();
+    env.lock_vault().await;
     let mut b2 = env.terminal("$SESA approver status; sleep 30");
     b2.expect("session          none").await;
     b.kill();
     b2.kill();
     // status report lists no session; presence is not off
-    let r = env.gui().await.status_report(None).await.unwrap();
-    assert_eq!(r.approver.sessions, [] as [sesa_client::proto::ApproverSessionInfo; 0]);
-    assert!(r.approver.cli_enabled && !r.approver.presence_off);
+    if cfg!(target_os = "macos") {
+        // no GUI for a status report: every session that was opened has ended
+        assert_eq!(
+            env.audit_count(AuditKind::ApproverSessionOpened),
+            env.audit_count(AuditKind::ApproverSessionClosed)
+        );
+    } else {
+        let r = env.gui().await.status_report(None).await.unwrap();
+        assert_eq!(r.approver.sessions, [] as [sesa_client::proto::ApproverSessionInfo; 0]);
+        assert!(r.approver.cli_enabled && !r.approver.presence_off);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -334,8 +401,7 @@ async fn master_password_session_and_rate_limit() {
     // no PIN set: the master password of the unlocked account is the method
     let mut t = env
         .terminal("$SESA approver unlock; echo unlock=$?; $SESA agents; echo agents=$?; sleep 30");
-    t.expect("Master password").await;
-    t.send(&format!("{MASTER}\r"));
+    t.secret("Master password", MASTER).await;
     t.expect("unlock=0").await;
     t.expect("agents=0").await;
     t.kill();
@@ -343,14 +409,11 @@ async fn master_password_session_and_rate_limit() {
     // five wrong attempts lock further attempts out for a while
     for _ in 0..5 {
         let mut w = env.terminal("$SESA approver unlock --method password; echo rc=$?");
-        w.expect("Master password").await;
-        w.send("wrong-password-1\r");
+        w.secret("Master password", "wrong-password-1").await;
         w.expect("try again").await;
-        w.expect("Master password").await;
-        w.send("wrong-password-2\r");
+        w.secret("Master password", "wrong-password-2").await;
         w.expect("try again").await;
-        w.expect("Master password").await;
-        w.send("wrong-password-3\r");
+        w.secret("Master password", "wrong-password-3").await;
         w.expect("rc=").await;
         let _ = w.finish().await;
         // the lock-out starts after five failures in total
@@ -366,8 +429,7 @@ async fn master_password_session_and_rate_limit() {
         }
     }
     let mut l = env.terminal("$SESA approver unlock --method password; echo rc=$?");
-    l.expect("Master password").await;
-    l.send(&format!("{MASTER}\r"));
+    l.secret("Master password", MASTER).await;
     l.expect("too many failed attempts").await;
     let _ = l.finish().await;
 }
@@ -382,8 +444,7 @@ async fn login_on_a_terminal_opens_the_first_session() {
     );
     t.expect("no presence method is available").await;
     t.expect("unlock=").await;
-    t.expect("Master password for alice").await;
-    t.send(&format!("{MASTER}\r"));
+    t.secret("Master password for alice", MASTER).await;
     t.expect("login=0").await;
     t.expect("pending=0").await;
     t.kill();
@@ -394,14 +455,21 @@ async fn login_on_a_terminal_opens_the_first_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cli_disabled_and_presence_off() {
     let env = Env::start("cli = false", MockFactory::new().unlocked()).await;
-    env.set_pin().await; // the GUI still works
+    // the GUI still works (macOS: none is trusted and the CLI is off, so nobody sets a PIN)
+    if cfg!(not(target_os = "macos")) {
+        env.set_pin().await;
+    }
     let mut t = env.terminal("$SESA pending; echo pending=$?; $SESA approver unlock; echo u=$?");
     t.expect("the CLI approver is disabled; use the sesa GUI").await;
     t.expect("pending=5").await;
     t.expect("u=1").await;
     let _ = t.finish().await;
-    let r = env.gui().await.status_report(None).await.unwrap();
-    assert!(!r.approver.cli_enabled);
+    let r = env.gui().await.status_report(None).await;
+    if cfg!(target_os = "macos") {
+        assert!(r.is_err(), "the GUI is a CLI approver, which is off");
+    } else {
+        assert!(!r.unwrap().approver.cli_enabled);
+    }
 
     let env = Env::start("cli_presence = \"off\"", MockFactory::new().unlocked()).await;
     let o = env.out(&["pending"]).await;

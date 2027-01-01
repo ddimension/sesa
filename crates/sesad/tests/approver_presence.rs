@@ -44,6 +44,10 @@ default_renew_secs = 3600
 approval_timeout_secs = 120
 "#;
 
+/// macOS never trusts the GUI until its code signature is checked (ADR 0048): the installed
+/// GUI is a CLI approver there.
+const GUI_TRUSTED: bool = !cfg!(target_os = "macos");
+
 async fn raw_approver(h: &H) -> Client {
     let (c, reply) = Client::connect(
         h.daemon.socket_path(),
@@ -236,7 +240,7 @@ async fn gui_classification_by_executable() {
             .await;
     let mut ap = raw_approver(&h).await;
     let r = ap.call(Request::Status).await;
-    if ld_env {
+    if ld_env || !GUI_TRUSTED {
         assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
     } else {
         assert!(matches!(r, Response::Status { .. }), "{r:?}");
@@ -249,11 +253,23 @@ async fn gui_classification_by_executable() {
     .await;
     let mut ap = raw_approver(&h).await;
     let r = ap.call(Request::Status).await;
-    assert!(matches!(r, Response::Status { .. }), "{r:?}");
     let Response::ApproverPresence { info } = ap.call(Request::ApproverPresence).await else {
         panic!()
     };
-    assert_eq!(info.class, ApproverClassInfo::Gui);
+    if GUI_TRUSTED {
+        assert!(matches!(r, Response::Status { .. }), "{r:?}");
+        assert_eq!(info.class, ApproverClassInfo::Gui);
+    } else {
+        assert_eq!(code(&r), Some(ErrorCode::PresenceRequired), "{r:?}");
+        assert_eq!(info.class, ApproverClassInfo::Cli);
+        let audit = h.daemon.audit_tail(100);
+        assert!(
+            audit
+                .iter()
+                .any(|e| { e.detail.as_deref().is_some_and(|d| d.contains("SignatureUnchecked")) }),
+            "{audit:?}"
+        );
+    }
 
     // A copy of the binary is another file (inode): not the GUI.
     let copy = h.dir.path().join("sesa-gui");
@@ -292,6 +308,13 @@ async fn the_gui_confirms_switching_the_cli_approver_on() {
     assert!(!h.daemon.config().approver.cli);
 
     let mut ap = raw_approver(&h).await;
+    if !GUI_TRUSTED {
+        // a CLI approver, which is off: nothing confirms the change
+        let r = ap.call(Request::ConfigPending).await;
+        assert_eq!(code(&r), Some(ErrorCode::Forbidden), "{r:?}");
+        assert!(!h.daemon.config().approver.cli);
+        return;
+    }
     let Response::ConfigPending { pending } = ap.call(Request::ConfigPending).await else {
         panic!("config_pending")
     };
@@ -338,7 +361,7 @@ async fn a_remote_link_needs_the_gui_or_a_session() {
         bin_dir: "/home/u/.local/bin".into(),
         forward_dir: "/tmp/sesa-u".into(),
     };
-    for (gui, ok) in [(me.display().to_string(), true), ("/nonexistent".into(), false)] {
+    for (gui, ok) in [(me.display().to_string(), GUI_TRUSTED), ("/nonexistent".into(), false)] {
         let config = format!(
             "{}\n[ssh_forward]\nlink = \"stdio\"\n",
             cfg(&format!("gui_path = '{gui}'\ngui_allow_ld_env = true"))

@@ -21,8 +21,11 @@ sesa runs on Linux and Windows 11. macOS is the third desktop platform: the same
 - **Hub and relay** use the same sockets and ssh forwards as on Linux; relay peers have no container detection (no cgroups), terminal anchors know Terminal.app, iTerm2 and Ghostty.
 - **CI:** a `macos` job on `macos-15` runs clippy and the tests; it is not a release gate until the port is released.
 
+- **Sessions:** `launchd`'s own session (and any session id up to 1) never counts as "the same session" (launchd jobs share it); a stop request without the approver secret is therefore never accepted on its strength. Nested `sesa run` is detected through the process chain by executable name or argv[0].
+- **Remote helpers from a Mac:** `sshpass` is accepted only from root-owned `/usr/bin`, `/bin` or `/usr/local/bin` (a Homebrew install in `/opt/homebrew` is refused for `ssh_su_exec` password logins). A macOS *remote* host with a non-root `su` user is refused for secret delivery (no `setfacl`), failing closed. Without `XDG_RUNTIME_DIR` the ssh `ControlPath` directory is limited to 45 bytes; very long user names lose connection multiplexing.
+
 ## Consequences
 
 - One code base for the three desktops; Linux and Windows behaviour is unchanged.
-- Until M2, macOS has no GUI approvals and no Touch ID. Hub hosts and relays installed without a graphical login run in `user/<uid>` and do not survive logout or a reboot until the user has a session again; an always-on Mac hub without any login would need a root LaunchDaemon (not provided).
+- Until M2, macOS has no GUI approvals and no Touch ID; with `[approver] cli = false` a Mac has no approver at all (a held config change then needs `sesad --accept-config`). Hub hosts and relays installed without a graphical login run in `user/<uid>` and do not survive logout or a reboot until the user has a session again; an always-on Mac hub without any login would need a root LaunchDaemon (not provided).
 - Tests under `#[cfg(target_os = "macos")]` run only on the macOS runner and the test VM (macOS 15); Touch ID can only be tested on real hardware.

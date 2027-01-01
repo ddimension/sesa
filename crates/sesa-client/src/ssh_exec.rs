@@ -4659,8 +4659,12 @@ mod tests {
     fn files_bootstrap_writes_private_files_and_cleans_up() {
         let content = b"user=\"a'b\"\npass=$(id) `x`\n\x00binary\xff\n";
         // the placeholder becomes the remote path; mode 0600 in a 0700 directory
+        // BSD `stat` (macOS) has another format option
+        let stat = if cfg!(target_os = "macos") { "stat -f '%Lp'" } else { "stat -c '%a'" };
         let (out, code) = simulate_files(
-            "cat {{file:app.conf}} | od -An -c | head -c 0; stat -c '%a' {{file:app.conf}} \"$SESA_FILES\"; echo \"$SESA_FILES\"; echo \"$K\"",
+            &format!(
+                "cat {{{{file:app.conf}}}} | od -An -c | head -c 0; {stat} {{{{file:app.conf}}}} \"$SESA_FILES\"; echo \"$SESA_FILES\"; echo \"$K\""
+            ),
             &[("K", "v")],
             &[("app.conf", content)],
         );
@@ -4672,7 +4676,7 @@ mod tests {
         // removed afterwards
         assert!(!std::path::Path::new(lines[2]).exists(), "{}", lines[2]);
         // exact bytes
-        let (out, _) = simulate_files("base64 {{file:app.conf}}", &[], &[("app.conf", content)]);
+        let (out, _) = simulate_files("base64 <{{file:app.conf}}", &[], &[("app.conf", content)]);
         let got = base64::engine::general_purpose::STANDARD.decode(out.replace('\n', "")).unwrap();
         assert_eq!(got, content);
         // the exit code survives, the directory is removed on failure too

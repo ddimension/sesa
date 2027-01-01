@@ -663,6 +663,11 @@ mod tests {
     fn tool_dir(with_setfacl: Option<&str>) -> tempfile::TempDir {
         let d = tempfile::tempdir().unwrap();
         for t in ["base64", "mktemp", "rm", "find"] {
+            // macOS `mktemp -d` ignores `TMPDIR`: a wrapper stands in for the Linux one
+            if t == "mktemp" && cfg!(target_os = "macos") {
+                write_tool(d.path(), t, "exec /usr/bin/mktemp -d \"$TMPDIR/tmp.XXXXXXXXXX\"");
+                continue;
+            }
             let p = ["/usr/bin", "/bin"]
                 .iter()
                 .map(|x| std::path::Path::new(x).join(t))
@@ -671,12 +676,27 @@ mod tests {
             std::os::unix::fs::symlink(p, d.path().join(t)).unwrap();
         }
         if let Some(body) = with_setfacl {
-            use std::os::unix::fs::PermissionsExt;
-            let p = d.path().join("setfacl");
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_tool(d.path(), "setfacl", body);
         }
         d
+    }
+
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
+    fn write_tool(dir: &std::path::Path, name: &str, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// A temporary directory whose parents others can traverse (macOS: `$TMPDIR` is private).
+    #[expect(clippy::unwrap_used, reason = "test code: a panic is the failure report")]
+    fn traversable_tempdir() -> tempfile::TempDir {
+        if cfg!(target_os = "macos") {
+            tempfile::tempdir_in("/private/tmp").unwrap()
+        } else {
+            tempfile::tempdir().unwrap()
+        }
     }
 
     /// The su user must be able to traverse the temporary directory's parents.
@@ -695,7 +715,7 @@ mod tests {
     fn the_stage_script_refuses_without_setfacl_and_leaves_nothing_behind() {
         use std::os::unix::fs::PermissionsExt;
         let tools = tool_dir(None);
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = traversable_tempdir();
         open_dir(tmp.path());
         let path = tools.path().display().to_string();
         let payload = stage_payload(&[("K".into(), "v".into())], &[rf("f", "x")]).unwrap();
@@ -822,7 +842,7 @@ mod tests {
         let log = tmp.path().join("acl.log");
         let payload = stage_payload(&[], &[rf("f", "x")]).unwrap();
         let bad = tool_dir(Some("exit 1"));
-        let tdir = tempfile::tempdir().unwrap();
+        let tdir = traversable_tempdir();
         open_dir(tdir.path());
         let (code, _, err) =
             run_stage_failing("dbu", &payload, &bad.path().display().to_string(), tdir.path());

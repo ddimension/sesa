@@ -326,6 +326,15 @@ exit 0
         let ap = dir.join("setfacl");
         std::fs::write(&ap, acl).unwrap();
         std::fs::set_permissions(&ap, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // macOS: `mktemp -d` ignores `TMPDIR` and its own directory is private, so the su user
+        // could not traverse it; the "remote host" gets one below /private/tmp, like Linux
+        #[cfg(target_os = "macos")]
+        {
+            let mktemp = "#!/bin/sh\n[ \"$*\" = -d ] && exec /usr/bin/mktemp -d /private/tmp/sesa-remote.XXXXXXXX\nexec /usr/bin/mktemp \"$@\"\n";
+            let mp = dir.join("mktemp");
+            std::fs::write(&mp, mktemp).unwrap();
+            std::fs::set_permissions(&mp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let sp = dir.join("su");
         std::fs::write(&sp, su).unwrap();
         std::fs::set_permissions(&sp, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -430,6 +439,9 @@ fn clear_runs() {
         }
     }
 }
+
+/// Prints the mode of files in octal (BSD `stat` on macOS).
+const STAT_MODE: &str = if cfg!(target_os = "macos") { "stat -f %Lp" } else { "stat -c %a" };
 
 struct H {
     daemon: Daemon,
@@ -649,7 +661,7 @@ async fn secrets_reach_the_remote_command_over_stdin_only() {
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ssh-3").await;
     let a = agent.clone();
-    let cmd = r#"printf 'len=%s\n' "$(printf %s "$DB_PASS" | wc -c)"; echo "$DB_PASS"; echo "$DB_PASS" >&2"#;
+    let cmd = r#"printf 'len=%s\n' "$(printf %s "$DB_PASS" | wc -c | tr -d ' ')"; echo "$DB_PASS"; echo "$DB_PASS" >&2"#;
     let t =
         tokio::spawn(
             async move { ssh_exec(&a, spec_secret(), target("web1", None), cmd.into()).await },
@@ -2443,7 +2455,7 @@ async fn files_of_ssh_exec_travel_in_the_same_connection_and_are_removed() {
     spec.render = vec![sesa_render::RenderSpec { template: tpl, target: None }];
     let rec = stub().join("recorded");
     let cmd = format!(
-        "echo \"$SESA_FILES\" > {rec}; cp {{{{file:app.conf}}}} {rec}.copy; stat -c %a {{{{file:app.conf}}}} \"$SESA_FILES\"; grep -c mode=prod {{{{file:app.conf}}}}",
+        "echo \"$SESA_FILES\" > {rec}; cp {{{{file:app.conf}}}} {rec}.copy; {STAT_MODE} {{{{file:app.conf}}}} \"$SESA_FILES\"; grep -c mode=prod {{{{file:app.conf}}}}",
         rec = rec.display()
     );
     let a = agent.clone();
@@ -2972,7 +2984,7 @@ async fn ssh_su_secrets_and_files_travel_in_a_private_directory_and_never_throug
     std::fs::write(&tpl, "db_password={{ DB_PASS }}\nmode=prod\n").unwrap();
     let rec = stub().join("su-recorded");
     let cmd = format!(
-        "echo \"$SESA_FILES\" > {rec}; cp {{{{file:app.conf}}}} {rec}.copy; stat -c %a {{{{file:app.conf}}}}; echo \"pw=$DB_PASS\"; env | grep -c '^DB_PASS='",
+        "echo \"$SESA_FILES\" > {rec}; cp {{{{file:app.conf}}}} {rec}.copy; {STAT_MODE} {{{{file:app.conf}}}}; echo \"pw=$DB_PASS\"; env | grep -c '^DB_PASS='",
         rec = rec.display()
     );
     let a = agent.clone();

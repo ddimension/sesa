@@ -16,6 +16,22 @@ use sesa_ipc::proto::*;
 #[cfg(target_os = "linux")]
 use sesad::accounts::MockFactory;
 
+/// macOS knows the processes beside the daemon by the session; the session of `launchd` (a test
+/// runner started by it without a session of its own) does not count.
+#[cfg(target_os = "macos")]
+#[expect(unsafe_code, reason = "std has no getsid")]
+fn beside_the_daemon() -> bool {
+    // SAFETY: getsid takes no pointers.
+    let (own, launchd) = unsafe { (libc::getsid(0), libc::getsid(1)) };
+    own > 1 && own != launchd
+}
+
+/// Elsewhere the test process is beside the in-process daemon.
+#[cfg(not(target_os = "macos"))]
+const fn beside_the_daemon() -> bool {
+    true
+}
+
 #[tokio::test]
 async fn reload_and_shutdown_work_without_the_approver_secret() {
     let h = H::unlocked().await;
@@ -34,7 +50,14 @@ async fn reload_and_shutdown_work_without_the_approver_secret() {
     std::fs::write(&h.config_path, BASE_CONFIG).unwrap();
 
     let stop = h.daemon.shutdown_requested();
-    assert_eq!(c.call(Request::Shutdown).await, Response::Ok);
+    if beside_the_daemon() {
+        assert_eq!(c.call(Request::Shutdown).await, Response::Ok);
+    } else {
+        let r = c.call(Request::Shutdown).await;
+        assert!(matches!(r, Response::Error { .. }), "{r:?}");
+        let mut approver = h.approver().await;
+        assert_eq!(approver.call(Request::Shutdown).await, Response::Ok);
+    }
     tokio::time::timeout(Duration::from_secs(5), stop).await.expect("the daemon is asked to stop");
 }
 

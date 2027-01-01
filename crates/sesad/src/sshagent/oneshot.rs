@@ -3723,7 +3723,10 @@ mod forward_peer_tests {
         assert!(!forward_peer_ok(&[foreign], CLIENT, dirs));
         // ssh-su: the ssh below the client's sshpass is accepted, below another program not
         let via_pass = [proc(4700, 4650, "/usr/bin/ssh"), proc(4650, CLIENT, "/usr/bin/sshpass")];
-        assert!(forward_peer_ok(&via_pass, CLIENT, dirs));
+        // only where sshpass is installed in a system directory (macOS ships none)
+        if std::path::Path::new("/usr/bin/sshpass").exists() {
+            assert!(forward_peer_ok(&via_pass, CLIENT, dirs));
+        }
         let via_other = [proc(4700, 4650, "/usr/bin/ssh"), proc(4650, CLIENT, "/usr/bin/bash")];
         assert!(!forward_peer_ok(&via_other, CLIENT, dirs));
         assert!(!forward_peer_ok(&[], CLIENT, dirs));

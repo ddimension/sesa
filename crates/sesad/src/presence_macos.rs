@@ -69,9 +69,12 @@ fn session_of(pid: u32) -> Option<u32> {
     u32::try_from(unsafe { libc::getsid(pid) }).ok()
 }
 
-/// The process is in the session of the daemon.
+/// The process is in the session of the daemon. The session of `launchd` never counts: the jobs
+/// it starts stay in it unless they make their own, so sharing it is no sign of anything.
 pub fn same_session(pid: u32) -> bool {
-    session_of(pid).is_some_and(|s| session_of(std::process::id()) == Some(s))
+    session_of(pid).is_some_and(|s| {
+        s > 1 && session_of(1) != Some(s) && session_of(std::process::id()) == Some(s)
+    })
 }
 
 /// The BSD facts of a process.
@@ -334,7 +337,9 @@ mod tests {
         assert_eq!(read_term(me), Some(t));
         assert_eq!(read_term(0), None);
         assert_eq!(read_term(u32::MAX - 1), None);
-        assert!(same_session(me));
+        // a test runner started by launchd is in the session of launchd, which never counts
+        let own = session_of(me).unwrap();
+        assert_eq!(same_session(me), own > 1 && session_of(1) != Some(own));
         assert!(!same_session(1));
         assert!(!same_session(0));
         let exe = std::fs::canonicalize(std::env::current_exe().unwrap()).unwrap();

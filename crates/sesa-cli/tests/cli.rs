@@ -1941,10 +1941,15 @@ async fn render_creates_private_file_and_cleans_up() {
     .unwrap();
     let tpl_s = tpl.to_str().unwrap().to_owned();
     // prove perms and content via derived facts only
-    let script = "f={{file:app.conf}}; echo path=$f; stat -c 'mode=%a' \"$f\"; \
-                  stat -c 'dirmode=%a' \"$(dirname \"$f\")\"; \
-                  grep -c \"pass='$DB_PASS'\" \"$f\"; grep -c '^raw={{ DB_PASS }}$' \"$f\"";
-    let c = render_cmd(&env, &t, &["--render", &tpl_s, "--", "sh", "-c", script]);
+    // BSD `stat` (macOS) has another format option
+    let stat = if cfg!(target_os = "macos") { "stat -f" } else { "stat -c" };
+    let fmt = if cfg!(target_os = "macos") { "%Lp" } else { "%a" };
+    let script = format!(
+        "f={{{{file:app.conf}}}}; echo path=$f; {stat} 'mode={fmt}' \"$f\"; \
+         {stat} 'dirmode={fmt}' \"$(dirname \"$f\")\"; \
+         grep -c \"pass='$DB_PASS'\" \"$f\"; grep -c '^raw={{{{ DB_PASS }}}}$' \"$f\""
+    );
+    let c = render_cmd(&env, &t, &["--render", &tpl_s, "--", "sh", "-c", &script]);
     // {{file:app.conf}} must be substituted inside the argv word
     let o = run_approved(&env, c, &["--duration", "1h"]).await;
     let (so, se) = (text(&o.stdout), text(&o.stderr));
@@ -1961,7 +1966,7 @@ async fn render_creates_private_file_and_cleans_up() {
     let c = render_cmd(
         &env,
         &t,
-        &["--render", &tpl_s, "--", "sh", "-c", "test -f {{file:app.conf}} && exit 9"],
+        &["--render", &tpl_s, "--", "sh", "-c", "test -e {{file:app.conf}} && exit 9"],
     );
     let o = tokio::task::spawn_blocking(move || {
         let mut c = c;
@@ -2158,7 +2163,7 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
     assert!(text(&o.stderr).contains("--pty"), "{}", text(&o.stderr));
 
     let (master, slave) = open_pty();
-    let mut c = env.cmd(&[
+    let c = env.cmd(&[
         "run",
         "--pty",
         "--token-file",
@@ -2174,11 +2179,19 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
         "-c",
         "test -t 1 && echo tty; echo $DB_PASS; exit 3",
     ]);
-    c.stdin(Stdio::from(slave.try_clone().unwrap()))
+    // A shell leads the session and outlives `sesa`: macOS revokes a terminal when its session
+    // leader exits, and its settings are checked afterwards.
+    let mut sh = Command::new("/bin/sh");
+    sh.env_clear()
+        .args(["-c", "\"$0\" \"$@\"; echo \"RUN rc=$?.\"; exec sleep 30"])
+        .arg(c.get_program())
+        .args(c.get_args())
+        .envs(c.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))));
+    sh.stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave.try_clone().unwrap()));
     unsafe {
-        c.pre_exec(|| {
+        sh.pre_exec(|| {
             libc::setsid();
             #[cfg(target_os = "macos")]
             let request = libc::c_ulong::from(libc::TIOCSCTTY);
@@ -2188,11 +2201,11 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
             Ok(())
         });
     }
-    let mut child = c.spawn().unwrap();
+    let mut child = sh.spawn().unwrap();
     env.approve_next(&["--duration", "1h"]).await;
     unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
     let mut out = String::new();
-    let mut status = None;
+    let mut ended = false;
     for _ in 0..400 {
         let mut buf = [0u8; 4096];
         loop {
@@ -2202,14 +2215,15 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
             }
             out.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
         }
-        if let Some(s) = child.try_wait().unwrap() {
-            status = Some(s);
+        // the marker ends with `.`, so a partly read exit code does not count
+        if out.split_once("RUN rc=").is_some_and(|(_, rest)| rest.contains('.')) {
+            ended = true;
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let status = status.expect("sesa run --pty did not finish");
-    assert_eq!(status.code(), Some(3), "{out}");
+    assert!(ended, "sesa run --pty did not finish: {out}");
+    assert!(out.contains("RUN rc=3."), "{out}");
     assert!(out.contains("tty"), "{out}");
     assert!(out.contains("<concealed by sesa>"), "{out}");
     assert!(!out.contains(secrets::PASSWORD), "{out}");
@@ -2217,6 +2231,8 @@ async fn run_pty_gives_a_tty_masks_output_and_restores_the_terminal() {
     let mut tio: libc::termios = unsafe { std::mem::zeroed() };
     assert_eq!(unsafe { libc::tcgetattr(slave.as_raw_fd(), &raw mut tio) }, 0);
     assert!(tio.c_lflag & libc::ICANON != 0 && tio.c_lflag & libc::ECHO != 0);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

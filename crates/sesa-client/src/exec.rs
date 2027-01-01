@@ -2202,10 +2202,24 @@ fn ancestor_is_sesa_run_or_mcp() -> bool {
     sesa_ipc::peer::process_chain(std::process::id())
         .iter()
         .skip(1)
-        .any(|p| p.exe.as_deref().is_some_and(is_sesa_binary) && runs_commands(&p.cmdline))
+        .any(|p| is_sesa_process(p) && runs_commands(&p.cmdline))
 }
 
-/// Whether the executable is `sesa`.
+/// Whether the process is `sesa`: by its executable or, as on Linux, by the name it was
+/// started under (a link or wrapper called `sesa`).
+#[cfg(target_os = "macos")]
+fn is_sesa_process(p: &sesa_ipc::peer::ProcessInfo) -> bool {
+    p.exe.as_deref().is_some_and(is_sesa_binary)
+        || p.cmdline.first().is_some_and(|a| is_sesa_binary(std::path::Path::new(a)))
+}
+
+/// Whether the process runs `sesa.exe`.
+#[cfg(windows)]
+fn is_sesa_process(p: &sesa_ipc::peer::ProcessInfo) -> bool {
+    p.exe.as_deref().is_some_and(is_sesa_binary)
+}
+
+/// Whether the file is called `sesa`.
 #[cfg(target_os = "macos")]
 fn is_sesa_binary(exe: &std::path::Path) -> bool {
     exe.file_name().is_some_and(|n| n == "sesa")

@@ -33,8 +33,37 @@ struct Session {
 }
 
 impl Session {
-    #[expect(unsafe_code, reason = "std has no PTY")]
     fn start(args: &[&str], envs: &[(&str, &str)], rows: u16, cols: u16) -> Self {
+        let mut c = Command::new(runner_path());
+        c.args(args);
+        Self::spawn(c, envs, rows, cols)
+    }
+
+    /// Like `start`, but a shell leads the session and outlives the runner: macOS revokes a
+    /// terminal when its session leader exits, so its settings could not be read afterwards.
+    /// Returns once the runner has ended.
+    fn run_held(args: &[&str]) -> Self {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "\"$0\" \"$@\"; echo \"RUNNER rc=$?.\"; exec sleep 30"])
+            .arg(runner_path())
+            .args(args);
+        let mut s = Self::spawn(c, &[], 24, 80);
+        s.wait_for("RUNNER rc=");
+        while !s.out.split_once("RUNNER rc=").is_some_and(|(_, rest)| rest.contains('.')) {
+            std::thread::sleep(Duration::from_millis(20));
+            s.pump();
+        }
+        s
+    }
+
+    /// Ends the shell of `run_held`.
+    fn release(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
+    #[expect(unsafe_code, reason = "std has no PTY")]
+    fn spawn(mut c: Command, envs: &[(&str, &str)], rows: u16, cols: u16) -> Self {
         let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
         let (mut m, mut s) = (0, 0);
         let (master, slave) = unsafe {
@@ -52,8 +81,6 @@ impl Session {
             (OwnedFd::from_raw_fd(m), OwnedFd::from_raw_fd(s))
         };
         unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
-        let mut c = Command::new(runner_path());
-        c.args(args);
         for (k, v) in envs {
             c.env(k, v);
         }
@@ -141,9 +168,9 @@ fn result_code(out: &str) -> i32 {
 #[test]
 #[expect(unsafe_code, reason = "std has no fcntl")]
 fn tty_and_masking_and_raw_restore() {
-    let mut s = Session::start(&["sh", "-c", "test -t 1 && echo tty; echo $DB_PASS"], &[], 24, 80);
-    let (code, out) = s.finish();
-    assert_eq!(code, 0, "{out}");
+    let mut s = Session::run_held(&["sh", "-c", "test -t 1 && echo tty; echo $DB_PASS"]);
+    let out = s.out.clone();
+    assert!(out.contains("RUNNER rc=0."), "{out}");
     assert!(out.contains("tty"), "{out}");
     assert!(out.contains("<concealed by sesa>"), "{out}");
     assert!(!out.contains("dummy-pty-secret-123"), "{out}");
@@ -154,6 +181,7 @@ fn tty_and_masking_and_raw_restore() {
     // The stdin flag cleared again: the description is blocking.
     let fl = unsafe { libc::fcntl(s.slave.as_raw_fd(), libc::F_GETFL) };
     assert_eq!(fl & libc::O_NONBLOCK, 0);
+    s.release();
 }
 
 #[test]
@@ -173,12 +201,13 @@ fn signal_exit_code() {
 
 #[test]
 fn spawn_failure_reported() {
-    let mut s = Session::start(&["/nonexistent/prog"], &[], 24, 80);
-    let (code, out) = s.finish();
-    assert_eq!(code, 2, "{out}");
+    let mut s = Session::run_held(&["/nonexistent/prog"]);
+    let out = s.out.clone();
+    assert!(out.contains("RUNNER rc=2."), "{out}");
     assert!(out.contains("Spawn"), "{out}");
     let t = s.termios();
     assert!(t.c_lflag & libc::ICANON != 0);
+    s.release();
 }
 
 #[test]

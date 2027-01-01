@@ -342,7 +342,12 @@ async fn listen_handles_the_socket_like_a_remote_forward() {
 /// relay through the link the daemon holds (what a Windows desktop does), then remove ends it.
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_add_pairs_through_the_daemons_link() {
-    let tmp = tempfile::tempdir().unwrap();
+    // macOS: `$TMPDIR` is too long for the forward sockets
+    let tmp = if cfg!(target_os = "macos") {
+        tempfile::tempdir_in("/private/tmp").unwrap()
+    } else {
+        tempfile::tempdir().unwrap()
+    };
     let p = |s: &str| tmp.path().join(s);
     for d in ["remote/.local/bin", "home/config/sesa"] {
         std::fs::create_dir_all(p(d)).unwrap();
@@ -352,11 +357,24 @@ async fn remote_add_pairs_through_the_daemons_link() {
     let sesad = p("remote/.local/bin/sesad");
     std::fs::write(&sesad, "#!/bin/sh\necho 'sesad 0.0.0'\n").unwrap();
     std::fs::set_permissions(&sesad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // macOS runner: the "remote" is a Linux host, so `uname` answers like one
+    let mut remote_path = "/usr/bin:/bin".to_owned();
+    if cfg!(target_os = "macos") {
+        std::fs::create_dir_all(p("stubs")).unwrap();
+        let uname = p("stubs/uname");
+        std::fs::write(
+            &uname,
+            "#!/bin/sh\n[ \"$1\" = -s ] && { echo Linux; exit 0; }\nexec /usr/bin/uname \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).unwrap();
+        remote_path = format!("{}:{remote_path}", p("stubs").display());
+    }
     let ssh = p("ssh");
     std::fs::write(
         &ssh,
         format!(
-            "#!/bin/bash\nwhile [ $# -gt 0 ]; do case \"$1\" in -F|-o) shift 2 ;; --) shift; break ;; *) shift ;; esac; done\nshift\nexec env -i HOME='{}' PATH=/usr/bin:/bin bash -c \"$*\"\n",
+            "#!/bin/bash\nwhile [ $# -gt 0 ]; do case \"$1\" in -F|-o) shift 2 ;; --) shift; break ;; *) shift ;; esac; done\nshift\nexec env -i HOME='{}' PATH='{remote_path}' bash -c \"$*\"\n",
             p("remote").display()
         ),
     )

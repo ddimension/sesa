@@ -439,7 +439,8 @@ mod tests {
             let Some(h) = Host::new() else { return };
             let protocol =
                 format!("@cfg={}\nSESA_T={}\n.\n", b64("from-the-file"), b64("v\u{e4}lue"));
-            let command = "echo $SESA_T; cat $SESA_FILES/cfg; echo; echo stdin=$(wc -c); exit 9";
+            let command =
+                "echo $SESA_T; cat $SESA_FILES/cfg; echo; echo stdin=$(wc -c | tr -d ' '); exit 9";
             let (code, out, err) = h.run(RemoteShell::Cmd, command, true, &protocol);
             assert_eq!(code, 9, "{out}{err}");
             assert_eq!(out, "v\u{e4}lue\nfrom-the-file\nstdin=0\n", "{err}");
