@@ -495,8 +495,9 @@ impl Inner {
             Some(m) => Err(err(
                 ErrorCode::Forbidden,
                 format!(
-                    "Windows Hello confirmation of the remote link failed ({m}); nothing was \
+                    "{} confirmation of the remote link failed ({m}); nothing was \
                      changed{}",
+                    crate::consent::DEVICE_AUTH,
                     if cli_off { "" } else { ". `sesa approver unlock` on a terminal works too" }
                 ),
             )),

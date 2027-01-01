@@ -83,8 +83,8 @@ pub struct UpdateInfo {
     pub notes: String,
     /// Release page.
     pub url: String,
-    /// How this copy was installed: `msi` (one-click update), `windows`, `deb`, `rpm`,
-    /// `appimage` or `other`.
+    /// How this copy was installed: `msi` (one-click update), `windows`, `macos`, `deb`,
+    /// `rpm`, `appimage` or `other`.
     pub install: &'static str,
 }
 
@@ -114,6 +114,13 @@ pub fn linux_install(appimage: bool, exe: &Path, exists: impl Fn(&str) -> bool) 
 }
 
 /// How this copy was installed, see [`UpdateInfo::install`].
+#[cfg(target_os = "macos")]
+const fn install_kind() -> &'static str {
+    "macos"
+}
+
+/// How this copy was installed, see [`UpdateInfo::install`].
+#[cfg(not(target_os = "macos"))]
 fn install_kind() -> &'static str {
     let exe = std::env::current_exe().unwrap_or_default();
     #[cfg(windows)]

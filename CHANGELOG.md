@@ -10,14 +10,24 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   SFTP server (dropbear, OpenWrt).
 - Docs: evaluations of an [Android approver app](docs/design/android.md) and a
   [macOS port](docs/design/macos.md).
-- macOS port, first part ([ADR 0048](docs/adr/0048-macos-support.md), not released for macOS yet,
-  not yet run on a Mac): peer identity through `LOCAL_PEERTOKEN` and libproc, terminal and stdio
-  checks, Directory Services group checks, Keychain, FIFO file delivery, launchd agents for the
-  daemon, a hub host and the relay, `sesa doctor`, lock and sleep events, hardening; GUI approvals stay off on macOS until the
-  code-signature check; CI job on macOS 15.
+- macOS port ([ADR 0048](docs/adr/0048-macos-support.md), not released for macOS yet, manual tests
+  on a real Mac pending; [installation](docs/install-macos.md), [test plan](docs/macos-testing.md)):
+  - Daemon, CLI, MCP server, hub host and relay: peer identity through `LOCAL_PEERTOKEN` and
+    libproc, terminal and stdio checks, Directory Services group checks, Keychain, FIFO file
+    delivery, launchd agents, `sesa doctor`, lock and sleep events, hardening.
+  - GUI as menu bar app; approval window on all Spaces and over full-screen apps without taking the
+    keyboard focus; login item; update notification (no self-update).
+  - The daemon trusts the GUI by the code signature of the running process (sesa's own certificate,
+    hardened runtime); `[approver] macos_gui_requirement` (guarded) replaces the requirement.
+  - Touch ID, asked by the daemon: quick unlock method `touch_id` and confirmation of approvals
+    (`[approver] hello_confirm`).
+  - `sesa_<version>_<arch>.dmg`, `sesa_<version>_macos_<arch>.tar.gz` and SBOMs for arm64 and
+    x86_64, signed and not notarized, in a job separate from the build; CI jobs for tests and a DMG test
+    artifact signed with a separate test certificate.
 
 ### Changed
 
+- `[approver] hello_confirm` now also applies to macOS (Touch ID).
 - Request review: `ps e`/`ps eww` (BSD-style, prints the environment of processes) and `ps -E`
   are flagged on every platform and in ssh commands, not only for local commands.
 - `ssh_copy` / `sesa scp` show the errors of ssh (scp runs with `LogLevel=ERROR` instead of `-q`),

@@ -69,6 +69,17 @@ A mapped field that is empty or does not exist is rejected immediately, before a
 
 `sesa run` returns the exit code of the child once it started (128+n if killed by signal n; 126/127 if it cannot be executed). Codes 3-6 can then also come from the child; sesa's own messages go to stderr.
 
+## macOS
+
+`sesa` on macOS ([ADR 0048](adr/0048-macos-support.md), not released yet; [installation](install-macos.md)) has the same commands as on Linux. Differences:
+
+| Command | macOS |
+| --- | --- |
+| `daemon install` / `uninstall` | write and load, or remove, the launchd agent of the daemon or relay ([operations](operations.md#sesad-on-macos-adr-0048)) |
+| `quick-unlock` | `pin` or `touch_id` (asked by `sesad`); polkit, fingerprint and Windows Hello are refused. Touch ID is not a presence method of `approver unlock` |
+| `ssh --su` | with a su password from the vault it is refused (`sesad` cannot check the client's signature) |
+| `doctor` | `approver.hello` also reports that Touch ID is available and enrolled |
+
 ## Daemon autostart and version warning
 
 Every command that talks to the daemon (approver and agent commands, `sesa run`, `sesa pair`, `sesa mcp`) starts `sesad` first when nothing answers on the socket (details and switches in [operations](operations.md#autostart-p28)); `sesa: sesad was not running; started it (pid N, log ...)` goes to stderr. If the running daemon reports a different version than this `sesa`, one line `sesa: warning: sesad X is running, installed is Y - restart it with `sesa daemon restart`` is printed to stderr per invocation; `sesa mcp` writes it to its stderr log only.
@@ -89,7 +100,7 @@ Every command that talks to the daemon (approver and agent commands, `sesa run`,
 | `config pending` | the configuration change `sesad` holds (S1b, [ADR 0024](adr/0024-guarded-configuration-changes.md)): setting, accepted value (in effect), requested value; `--json` |
 | `config accept [--yes]` | applies the held change (prints it, asks on a terminal unless `--yes`; without a terminal `--yes` is required) |
 | `config reject` | discards the held change; it is not announced again until `config.toml` changes |
-| `export [-o FILE] [--include-host-specific] [--json]` | settings export for another host ([ADR 0034](adr/0034-settings-export-import.md)): servers, accounts (no login data) and the settings of `config.toml` that the file sets, as TOML (header with sesa version, time and source host, `[sesa_export] format = 1`), to standard output or to `FILE` (mode 0600); `--json` prints JSON. Never contains agents, grants, pairings, tokens, relay keys, keyring entries, device ids, passwords, `[hub]` or `[[oidc.issuer]]`. Host-specific settings (`paths.*`, sockets, `ssh_agent.known_hosts`, `approver.gui_path`, `containers.runtime_cli`, the relay section except `relay.shared_max_grant`) are left out unless `--include-host-specific`. Reads the file only (no daemon needed) |
+| `export [-o FILE] [--include-host-specific] [--json]` | settings export for another host ([ADR 0034](adr/0034-settings-export-import.md)): servers, accounts (no login data) and the settings of `config.toml` that the file sets, as TOML (header with sesa version, time and source host, `[sesa_export] format = 1`), to standard output or to `FILE` (mode 0600); `--json` prints JSON. Never contains agents, grants, pairings, tokens, relay keys, keyring entries, device ids, passwords, `[hub]` or `[[oidc.issuer]]`. Host-specific settings (`paths.*`, sockets, `ssh_agent.known_hosts`, `approver.gui_path`, `approver.macos_gui_requirement`, `containers.runtime_cli`, the relay section except `relay.shared_max_grant`) are left out unless `--include-host-specific`. Reads the file only (no daemon needed) |
 | `import FILE [--dry-run] [--yes] [--overwrite] [--include-host-specific] [--ignore-unknown]` | merges an export (`-` reads standard input) into this host: prints a preview per server, account and setting (added / changed / unchanged / skipped, settings as old -> new), then asks on a terminal (`--yes` is required without one; `--dry-run` only prints). Servers and accounts that exist with another definition are skipped unless `--overwrite`; settings of the file replace local values; host-specific settings of the file are skipped unless `--include-host-specific`. Refuses an unknown or missing `format` and unknown keys (listed; `--ignore-unknown` skips them). The whole result is validated first (nothing is written on an error), the old file is saved as `config.toml.bak-<UTC timestamp>` (0600), the new one is written atomically (comments of the old file are kept, the mode stays) and the daemon is reloaded; weaker guarded settings are held (`sesa config pending` / `accept`, the preview lists them). Without a running daemon only the file is written. Prints the next steps: `sesa login <account>` for every added account, pair agents and relays anew |
 | `daemon reload` | `reload_config` request (SIGHUP for an older daemon): `sesad` re-reads `config.toml`; changes that weaken guarded settings are held (see `config pending`) |
 | `approver unlock [--method pin\|password\|polkit\|fprint] [--account A]` | presence check on this terminal; opens the CLI approver session of the terminal (S1a, below). With `polkit` the check is made for this process and a terminal agent (`pkttyagent`) asks for the password when no desktop agent does |
@@ -680,8 +691,8 @@ SESA_TOKEN_FILE=/run/user/1000/sesa-ci.token sesa run --item db --map PGPASSWORD
 
 ## Unlock, quick unlock and login with device (P2.9)
 
-- `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint|hello)`.
-- `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint|hello] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
+- `sesa unlock [ACCOUNT] [--pin]`: tries quick unlock first (PIN from the tty or stdin with `--pin`; polkit/fprint/Touch ID authenticate through their own prompt), then falls back to the full login. Status shows `locked (quick unlock available: pin|polkit|fprint|hello|touch_id)`.
+- `sesa quick-unlock enable [ACCOUNT] [--method pin|polkit|fprint|hello|touch_id] [--lifetime HOURS] [--pin-stdin]`, `sesa quick-unlock disable [ACCOUNT]` (wipes the key), `sesa quick-unlock status`.
 - `sesa login ACCOUNT --device` (conflicts with `--password-stdin`): login with device; prints `Confirm on your other device; fingerprint: <phrase>` and waits. Ctrl-C cancels. With several allowed methods an interactive login asks which one to use.
 
 ### Vault API (`sesa vault`, `sesa run --vault`, `sesa integrate`, H4a)

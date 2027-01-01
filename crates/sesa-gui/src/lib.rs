@@ -7,6 +7,8 @@ pub mod core;
 pub mod hints;
 pub mod hubs;
 pub mod logic;
+#[cfg(target_os = "macos")]
+pub mod macos;
 pub mod os;
 pub mod pages;
 pub mod remotes;

@@ -4,12 +4,14 @@
 //! * [`fs`]: files and directories that only the current user can access (`0600`/`0700` on Unix,
 //!   an owner-only protected DACL on Windows) and the check that verifies it.
 //! * [`user`]: identity of the current user (uid or SID) and machine facts.
+//! * [`app_bundle`]: where `sesa.app` is installed on macOS.
 //! * [`dirs`]: standard configuration, state, runtime and temporary directories.
 //! * [`launchd`]: the launchd agent of the daemon on macOS (names, `launchctl`).
 //! * [`stdio`]: pipes to a child (Windows: overlapped ones for the OpenSSH tools).
 //! * [`mem`]: locking memory against swapping (`mlock` / `VirtualLock`).
 //! * `windows` (Windows only): security descriptors and SIDs, shared with the pipe transport.
 
+pub mod app_bundle;
 pub mod dirs;
 pub mod fs;
 pub mod launchd;

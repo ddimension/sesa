@@ -480,6 +480,23 @@
       "host_specific": false
     },
     {
+      "key": "approver.macos_gui_requirement",
+      "section": "approver",
+      "kind": {
+        "type": "text"
+      },
+      "default": null,
+      "nullable": true,
+      "null_label": "the sesa signing certificate",
+      "unit": null,
+      "help": "macOS only: code signing requirement for the GUI instead of the sesa certificate (development builds). A weak requirement lets other programs approve.",
+      "guarded": true,
+      "guard_key": "approver.macos_gui_requirement",
+      "restart": false,
+      "relay_only": false,
+      "host_specific": true
+    },
+    {
       "key": "approver.hello_confirm",
       "section": "approver",
       "kind": {
@@ -487,11 +504,11 @@
         "options": [
           {
             "value": "auto",
-            "help": "when Windows Hello is set up on this machine"
+            "help": "when Windows Hello / Touch ID is set up on this machine"
           },
           {
             "value": "true",
-            "help": "always; nothing can be allowed while Windows Hello cannot be used"
+            "help": "always; nothing can be allowed while Windows Hello / Touch ID cannot be used"
           },
           {
             "value": "false",
@@ -503,7 +520,7 @@
       "nullable": false,
       "null_label": null,
       "unit": null,
-      "help": "Windows only: confirm every decision that grants access with Windows Hello.",
+      "help": "Windows and macOS: confirm every decision that grants access with Windows Hello / Touch ID.",
       "guarded": true,
       "guard_key": "approver.hello_confirm",
       "restart": false,
@@ -548,6 +565,10 @@
           {
             "value": "hello",
             "help": "Windows Hello (Windows only)"
+          },
+          {
+            "value": "touch_id",
+            "help": "Touch ID (macOS only)"
           }
         ]
       },

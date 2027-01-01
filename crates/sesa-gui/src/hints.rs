@@ -142,8 +142,8 @@ pub fn tray_missing(created: bool, watcher: Option<bool>) -> bool {
 /// `Some(true)` when something owns `org.kde.StatusNotifierWatcher`; `None` when `busctl` is not
 /// available.
 fn watcher_present() -> Option<bool> {
-    // Windows has its own notification area: the tray is there when it could be created.
-    if cfg!(windows) {
+    // Windows (notification area) and macOS (menu bar): there when it could be created.
+    if cfg!(any(windows, target_os = "macos")) {
         return None;
     }
     let st = Command::new("busctl")
@@ -317,7 +317,7 @@ pub async fn doctor_run(core: Ctx<'_>) -> Res<Vec<DoctorCheck>> {
 // ---- attach wizard: enrollment terminal ----
 
 /// Terminal emulators in order of preference with the argument that precedes the command.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 const TERMINALS: &[(&str, &[&str])] = &[
     ("x-terminal-emulator", &["-e"]),
     ("gnome-terminal", &["--"]),
@@ -366,8 +366,46 @@ fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
     crate::os::enroll_terminal(ssh, command)
 }
 
+/// Content of the script that Terminal runs on macOS: it removes itself, runs the enrollment
+/// on the hub and keeps the window open at the end.
+#[cfg(any(target_os = "macos", test))]
+fn enroll_script(dest: &str, command: &str) -> String {
+    let (dest, command) = (crate::pages::sh_quote(dest), crate::pages::sh_quote(command));
+    format!(
+        "#!/bin/sh\nrm -f -- \"$0\"\nssh -t -- {dest} {command}\necho\n\
+         printf 'Press Enter to close ... '\nread _\n"
+    )
+}
+
+/// Opens Terminal with the enrollment; returns its name. A `.command` file needs no permission
+/// to control other applications (unlike `AppleScript`).
+#[cfg(target_os = "macos")]
+fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    // The temporary directory of macOS belongs to the user alone.
+    let path =
+        std::env::temp_dir().join(format!("sesa-enroll-{}-{nanos}.command", std::process::id()));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)
+        .and_then(|mut f| f.write_all(enroll_script(ssh, command).as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let opened = Command::new("/usr/bin/open").args(["-a", "Terminal"]).arg(&path).status();
+    if opened.is_ok_and(|s| s.success()) {
+        return Ok("Terminal".to_owned());
+    }
+    let _ = std::fs::remove_file(&path);
+    Err("cannot open Terminal: copy the command and run it in a terminal".into())
+}
+
 /// Opens a terminal with the enrollment; returns its name.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
     let argv = enroll_terminal_argv(ssh, command);
     for (term, pre) in TERMINALS {
@@ -388,6 +426,13 @@ fn open_enroll_terminal(ssh: &str, command: &str) -> Res<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enroll_script_quotes_its_arguments() {
+        let s = enroll_script("user@hub", "sesa hub enroll 'a b'");
+        assert!(s.starts_with("#!/bin/sh\nrm -f -- \"$0\"\n"));
+        assert!(s.contains("ssh -t -- user@hub 'sesa hub enroll '\\''a b'\\'''\n"));
+    }
 
     fn id(ino: u64, m: i64) -> ExeId {
         ExeId { ino, mtime: m, mtime_nsec: 0, len: 10 }

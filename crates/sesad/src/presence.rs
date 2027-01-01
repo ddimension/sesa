@@ -19,7 +19,8 @@
 //!
 //! macOS (`presence_macos.rs`): the same rules with `libproc` and `sysctl` instead of `/proc`.
 //! The GUI is recognised by the path of the peer executable (it must be the configured path
-//! itself) and the file behind it; loader variables are the `DYLD_*` ones.
+//! itself) and the file behind it; loader variables are the `DYLD_*` ones. On top, the running
+//! process (by its audit token) must satisfy the code signing requirement of `gui_signature`.
 //!
 //! Nothing here handles secrets except the PIN / password in transit to the verifier.
 
@@ -38,6 +39,7 @@ use sesa_backend::{BackendError, BackendStatus};
 use sesa_core::config::{ApproverConfig, CliPresence, PresenceMethod};
 use sesa_core::ids::AccountId;
 use sesa_core::model::AuditKind;
+use sesa_ipc::peer::PeerCred;
 use sesa_ipc::proto::{
     ApproverClassInfo, ApproverPresenceInfo, ApproverReport, ApproverSessionInfo, ErrorCode,
     Request, Response, SecretValue,
@@ -341,14 +343,55 @@ pub enum NotGui {
     EnvUnreadable,
     /// Inspecting the executable is refused (see [`PROC_INACCESSIBLE`]).
     ProcInaccessible,
-    /// macOS: the executable is the installed GUI, but its code signature is not checked yet
-    /// (package M2 of docs/design/macos.md). Until then the GUI is never trusted as approver;
-    /// approvals go through the CLI approver with PIN.
-    SignatureUnchecked,
+    /// macOS: there is no audit token of the peer, so its code signature cannot be checked.
+    NoAuditToken,
+    /// macOS: the running process does not satisfy the code signing requirement (`OSStatus`).
+    SignatureInvalid(i32),
+    /// macOS: signed as required, but not for the hardened runtime.
+    NoHardenedRuntime,
+}
+
+impl NotGui {
+    /// The peer is (or may be) the installed GUI and was refused: worth an audit entry.
+    const fn is_audited(&self) -> bool {
+        !matches!(self, Self::NoGuiBinary | Self::OtherExecutable)
+    }
+}
+
+/// What the code signature of a GUI peer is checked against (used on macOS only).
+#[cfg(unix)]
+#[derive(Debug, Clone)]
+pub struct PeerCode {
+    /// Audit token of the peer.
+    pub audit_token: Option<[u32; 8]>,
+    /// Requirement the running program has to satisfy.
+    pub requirement: String,
+}
+
+#[cfg(unix)]
+impl PeerCode {
+    /// The token of `peer` with the configured or the built-in requirement.
+    #[must_use]
+    pub fn of(peer: &PeerCred, cfg: &ApproverConfig) -> Self {
+        #[cfg(target_os = "macos")]
+        let audit_token = peer.audit_token;
+        #[cfg(not(target_os = "macos"))]
+        let audit_token = {
+            let _ = peer;
+            None
+        };
+        let requirement = cfg
+            .macos_gui_requirement
+            .clone()
+            .unwrap_or_else(crate::gui_signature::default_requirement);
+        Self { audit_token, requirement }
+    }
 }
 
 #[cfg(unix)]
 /// Checks `candidates` (installed `sesa-gui` paths) against the executable of `pid`.
+///
+/// macOS: without a [`PeerCode`] nothing passes (see [`classify_gui_signed`]).
 ///
 /// # Errors
 ///
@@ -358,6 +401,23 @@ pub fn classify_gui(
     own_uid: u32,
     candidates: &[PathBuf],
     allow_ld_env: bool,
+) -> Result<(u64, u64), NotGui> {
+    classify_gui_signed(pid, own_uid, candidates, allow_ld_env, None)
+}
+
+/// [`classify_gui`] for a connected peer: on macOS its running program must also carry the
+/// required code signature.
+///
+/// # Errors
+///
+/// As [`classify_gui`]; on macOS also if the signature check fails.
+#[cfg(unix)]
+pub fn classify_gui_signed(
+    pid: u32,
+    own_uid: u32,
+    candidates: &[PathBuf],
+    allow_ld_env: bool,
+    code: Option<&PeerCode>,
 ) -> Result<(u64, u64), NotGui> {
     let (exe, exe_path) = peer_exe(pid).map_err(|e| {
         if is_denied(&e) { NotGui::ProcInaccessible } else { NotGui::OtherExecutable }
@@ -397,12 +457,15 @@ pub fn classify_gui(
                 Err(_) => return Err(NotGui::EnvUnreadable),
             }
         }
-        // TODO(macos M2): verify the code signature of the audit token instead. A path plus
-        // device and inode can be swapped by a same-user process that can write the app
-        // directory, so macOS fails closed here.
+        // A path plus device and inode can be swapped by a same-user process that can write
+        // the app directory: on macOS the signature of the running program decides.
         #[cfg(target_os = "macos")]
-        return Err(NotGui::SignatureUnchecked);
+        {
+            let code = code.ok_or(NotGui::NoAuditToken)?;
+            crate::gui_signature::verify(code.audit_token, &code.requirement)?;
+        }
         #[cfg(not(target_os = "macos"))]
+        let _ = code;
         return Ok((exe.dev(), exe.ino()));
     }
     Err(if saw_candidate { NotGui::OtherExecutable } else { NotGui::NoGuiBinary })
@@ -458,17 +521,23 @@ pub(crate) use windows::own_session_id;
 #[cfg(windows)]
 pub use windows::{classify_gui, read_term, stdio_state, tty_name};
 
-/// Default installed GUI location: `sesa-gui` next to the running daemon.
+/// Default installed GUI location: `sesa-gui` next to the running daemon. macOS: also the app in
+/// `/Applications` and `~/Applications`, for a daemon that does not run from the app bundle.
 #[must_use]
 pub fn default_gui_paths(cfg: &ApproverConfig) -> Vec<PathBuf> {
     if let Some(p) = &cfg.gui_path {
         return vec![p.clone()];
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join(crate::gui_launch::gui_name())))
-        .into_iter()
-        .collect()
+    let exe = std::env::current_exe().ok();
+    // macOS reports the path that was started, which can be a symlink into the app bundle.
+    #[cfg(target_os = "macos")]
+    let exe = exe.map(|e| e.canonicalize().unwrap_or(e));
+    let paths = exe.and_then(|e| e.parent().map(|d| d.join(crate::gui_launch::gui_name())));
+    #[cfg(not(target_os = "macos"))]
+    return paths.into_iter().collect();
+    // The signature of the running GUI is checked besides the path (`gui_signature`).
+    #[cfg(target_os = "macos")]
+    paths.into_iter().chain(sesa_platform::app_bundle::installed_guis()).collect()
 }
 
 /// An open CLI approver session.
@@ -702,14 +771,21 @@ fn presence_required(msg: &str) -> Response {
 
 impl Inner {
     /// Classifies a new approver connection (blocking process inspection).
-    pub(crate) async fn classify_approver(&self, pid: u32) -> ApproverConn {
+    pub(crate) async fn classify_approver(&self, peer: &PeerCred) -> ApproverConn {
+        let pid = peer.pid;
         let cfg = self.cfg();
         let own_uid = self.own_uid;
         let paths = default_gui_paths(&cfg.approver);
         let allow = cfg.approver.gui_allow_ld_env;
+        #[cfg(unix)]
+        let code = PeerCode::of(peer, &cfg.approver);
         let res = tokio::task::spawn_blocking(move || {
             let start = read_term(pid).map_or(0, |t| t.start_ticks);
-            (start, classify_gui(pid, own_uid, &paths, allow))
+            #[cfg(unix)]
+            let class = classify_gui_signed(pid, own_uid, &paths, allow, Some(&code));
+            #[cfg(windows)]
+            let class = classify_gui(pid, own_uid, &paths, allow);
+            (start, class)
         })
         .await;
         let (start_ticks, class) = match res {
@@ -718,14 +794,7 @@ impl Inner {
                 if why == NotGui::ProcInaccessible {
                     tracing::warn!("{PROC_INACCESSIBLE}");
                 }
-                if matches!(
-                    why,
-                    NotGui::Writable(_)
-                        | NotGui::LdEnv
-                        | NotGui::EnvUnreadable
-                        | NotGui::ProcInaccessible
-                        | NotGui::SignatureUnchecked
-                ) {
+                if why.is_audited() {
                     let mut ev = self.ev(AuditKind::ApproverSessionDenied);
                     ev.detail = Some(format!(
                         "pid {pid} is sesa-gui but not trusted as GUI approver: {why:?}"
@@ -1437,9 +1506,9 @@ mod tests {
             && is_trusted_binary(exe.parent().unwrap(), own)
         {
             let res = classify_gui(me, own, &[exe], true);
-            // macOS: never the GUI until the code signature is checked
+            // macOS: never the GUI without the audit token of a connected peer
             #[cfg(target_os = "macos")]
-            assert_eq!(res, Err(NotGui::SignatureUnchecked));
+            assert_eq!(res, Err(NotGui::NoAuditToken));
             #[cfg(not(target_os = "macos"))]
             assert!(res.is_ok(), "{res:?}");
         }

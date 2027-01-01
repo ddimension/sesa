@@ -68,6 +68,14 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Screen lock and sleep events (`session_watch_macos`).
 core-foundation-sys = "0.8"
+# Touch ID quick unlock and confirmation (`quick_touchid`): LocalAuthentication `LAContext`.
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-local-authentication = { version = "0.3.2", default-features = false, features = ["std", "block2", "LABiometryType", "LAContext"] }
+# Code signature of the GUI process (`gui_signature`); the versions of the keychain store.
+core-foundation = "0.10"
+security-framework = "3.7"
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello quick unlock (`quick_hello`): WinRT `UserConsentVerifier`.

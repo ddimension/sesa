@@ -564,8 +564,12 @@ pub fn gui_binary_check(candidates: &[PathBuf], usable: &[bool], graphical: bool
     } else {
         Check::info(id, "no sesa-gui next to the daemon (fine on a machine without a desktop)")
     };
-    c.detail(format!("checked: {list}"))
-        .fix("install sesa-gui next to sesad (package or `scripts/install.sh`), or set `[approver] gui_path`")
+    let fix = if cfg!(target_os = "macos") {
+        "install sesa.app into /Applications, or set `[approver] gui_path`"
+    } else {
+        "install sesa-gui next to sesad (package or `scripts/install.sh`), or set `[approver] gui_path`"
+    };
+    c.detail(format!("checked: {list}")).fix(fix)
 }
 
 /// A running GUI that executes a replaced file, or one the daemon would not trust.
@@ -754,7 +758,7 @@ pub fn desktop_entry_check(
 }
 
 /// Where the daemon looks for `sesa-gui`: what it reports, else `[approver] gui_path`, else
-/// next to its binary.
+/// next to its binary (macOS: also the installed app).
 fn gui_candidates(
     paths: &Resolved,
     info: Option<&SelfCheckInfo>,
@@ -770,17 +774,34 @@ fn gui_candidates(
     let next_to = |p: PathBuf| {
         p.parent().map(|d| d.join(format!("sesa-gui{}", std::env::consts::EXE_SUFFIX)))
     };
-    daemon
+    let mut found: Vec<PathBuf> = daemon
         .and_then(|d| d.client.daemon_pid())
         .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
         .and_then(|l| next_to(PathBuf::from(split_deleted(&l.to_string_lossy()).0)))
-        .or_else(|| find_in_path("sesad", path).into_iter().next().and_then(next_to))
+        .or_else(|| {
+            let sesad = find_in_path("sesad", path).into_iter().next()?;
+            // macOS: a symlink into the app bundle stands for the program in it
+            let sesad = if cfg!(target_os = "macos") {
+                sesad.canonicalize().unwrap_or(sesad)
+            } else {
+                sesad
+            };
+            next_to(sesad)
+        })
         // Windows has no `/proc`: the programs are installed into one folder
         .or_else(|| {
             cfg!(windows).then(std::env::current_exe).and_then(Result::ok).and_then(next_to)
         })
         .into_iter()
-        .collect()
+        .collect();
+    if cfg!(target_os = "macos") {
+        for app in sesa_platform::app_bundle::installed_guis() {
+            if !found.contains(&app) {
+                found.push(app);
+            }
+        }
+    }
+    found
 }
 
 /// Asks `busctl`, falling back to `gdbus`.

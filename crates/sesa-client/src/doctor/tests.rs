@@ -388,3 +388,14 @@ fn desktop_entry_cases() {
     assert_eq!(desktop_entry_check(&[], false, None).status, Status::Info);
     assert_eq!(desktop_entry_check(&[], true, None).status, Status::Ok);
 }
+
+#[test]
+fn device_confirm_names_the_platform() {
+    let mac = device_confirm_check(Some("no sensor".into()), true).unwrap();
+    assert!(mac.title.contains("Touch ID"), "{}", mac.title);
+    assert_eq!(mac.detail, "no sensor");
+    let win = device_confirm_check(Some("x".into()), false).unwrap();
+    assert!(win.title.contains("Windows Hello"), "{}", win.title);
+    assert!(device_confirm_check(None, true).unwrap().title.contains("available and enrolled"));
+    assert!(device_confirm_check(None, false).is_none());
+}

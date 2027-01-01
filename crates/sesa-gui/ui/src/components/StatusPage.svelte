@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isWindows } from '../lib/platform';
+  import { isMacos, isWindows } from '../lib/platform';
   import { resizableColumns } from '../lib/columns';
   import { onMount } from 'svelte';
   import type { Api } from '../lib/api';
@@ -378,7 +378,7 @@
       <section class="card" id="cli-approver">
         <h2>CLI approver</h2>
         {#if ap.hello_warning}
-          <p class="warnline" role="alert"><b>Windows Hello:</b> {clean(ap.hello_warning)}</p>
+          <p class="warnline" role="alert"><b>{isMacos() ? 'Touch ID' : 'Windows Hello'}:</b> {clean(ap.hello_warning)}</p>
         {/if}
         {#if ap.presence_off}
           <p class="warnline" role="alert"><b>Presence check is OFF</b> (<code>[approver] cli_presence = "off"</code>): any process of this user holding <code>approver.key</code> can approve requests. Test and automation mode only.</p>

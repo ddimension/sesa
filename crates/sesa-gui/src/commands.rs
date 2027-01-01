@@ -891,15 +891,22 @@ pub fn spawn_sesad() -> Res<()> {
     Ok(())
 }
 
-/// The `sesad` the GUI starts: on Linux `~/bin` then `PATH`; on Windows first the one installed
-/// next to the GUI (the MSI layout), so that nothing earlier in `PATH` is taken.
+/// The `sesad` the GUI starts: on Linux `~/bin` then `PATH`; on Windows and macOS first the one
+/// installed next to the GUI (the MSI layout, the application bundle), so that nothing earlier
+/// in `PATH` is taken. An app started by macOS has a short `PATH`, so `~/bin` is tried too.
 pub(crate) fn locate_sesad() -> Option<std::path::PathBuf> {
     let path = std::env::var("PATH").ok();
     #[cfg(windows)]
     {
         sesa_client::daemon::find_sesad(None, std::env::current_exe().ok(), path.as_deref())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        sesa_client::daemon::find_sesad(None, std::env::current_exe().ok(), None).or_else(|| {
+            crate::logic::find_sesad(std::env::var("HOME").ok().as_deref(), path.as_deref())
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         crate::logic::find_sesad(std::env::var("HOME").ok().as_deref(), path.as_deref())
     }

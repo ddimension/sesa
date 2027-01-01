@@ -16,6 +16,7 @@ Releases were GitHub prereleases, and a user only learned about a new version by
 6. **Opt-out.** `[update] check = false` (default `true`, not guarded): no request at all, no banner, no one-click update. The file is read before every check, so it applies without a restart.
 7. **State.** The GUI writes the last seen release to `state_dir/update.json`; `sesa doctor` reads it (`update.available`) and makes no request of its own.
 8. **winget.** After a release, `wingetcreate update ddimension.sesa` proposes the version to winget-pkgs when the secret `WINGET_TOKEN` is set and the package exists there; the first submission is manual.
+9. **macOS** ([ADR 0048](0048-macos-support.md)): notify only. The banner asks to replace `sesa.app` with the one from the new DMG and to restart the daemon; there is no self-update and `latest.json` has no macOS entry.
 
 ## Privacy
 

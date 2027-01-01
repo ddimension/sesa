@@ -52,6 +52,7 @@ pub const GUARDED_KEYS: &[&str] = &[
     "approver.methods",
     "approver.gui_path",
     "approver.gui_allow_ld_env",
+    "approver.macos_gui_requirement",
     "approver.hello_confirm",
     "mcp.max_exec_timeout",
     "quick_unlock.enabled",
@@ -758,6 +759,15 @@ pub fn guard(accepted: &GuardedSettings, new: &Config) -> (Config, Vec<Weakening
         &mut ap.gui_allow_ld_env,
         cmp_permissive_on,
         show_bool,
+    );
+
+    hold(
+        out,
+        "approver.macos_gui_requirement",
+        &a.approver.macos_gui_requirement,
+        &mut ap.macos_gui_requirement,
+        cmp_changed,
+        show_opt,
     );
 
     hold(
@@ -1676,7 +1686,7 @@ mod tests {
     fn approver_fields() {
         let a = GuardedSettings::default();
         let new = cfg(
-            "[approver]\ncli_presence = \"off\"\ncli_session = \"1h\"\ncli_session_idle = \"30m\"\ngui_path = \"/tmp/x\"\ngui_allow_ld_env = true\nmethods = [\"pin\", \"password\", \"polkit\", \"fprint\"]\n",
+            "[approver]\ncli_presence = \"off\"\ncli_session = \"1h\"\ncli_session_idle = \"30m\"\ngui_path = \"/tmp/x\"\ngui_allow_ld_env = true\nmacos_gui_requirement = \"anchor apple\"\nmethods = [\"pin\", \"password\", \"polkit\", \"fprint\"]\n",
         );
         let (e, w) = guard(&a, &new);
         assert_eq!(
@@ -1686,7 +1696,8 @@ mod tests {
                 "approver.cli_session",
                 "approver.cli_session_idle",
                 "approver.gui_path",
-                "approver.gui_allow_ld_env"
+                "approver.gui_allow_ld_env",
+                "approver.macos_gui_requirement"
             ]
         );
         assert_eq!(e.approver, ApproverConfig::default());

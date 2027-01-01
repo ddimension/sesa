@@ -1,6 +1,6 @@
 # macOS port: plan
 
-Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0 and the platform code of M1 implemented, tests green on the macOS CI runner, not yet tried on the test machine ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signing with an own certificate (M2), a Developer ID optional for distribution.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). Decisions become an ADR when it is approved.
+Status: **approved 2027-01-01 in full scope (M0 to M2, hub host and relay included); M0, M1 and M2 implemented, tests of M0 and M1 green on the macOS CI runners (M2 not yet run there), manual tests ([macos-testing.md](../macos-testing.md)) on the test machine pending ([ADR 0048](../adr/0048-macos-support.md)). Test machine: an Intel iMac with macOS 15 (`sesas-imac`); signed with an own certificate, a Developer ID optional for distribution.** Refines package M1 of the [roadmap](../roadmap.md#platforms-agreed-2026-12-11-not-started). The sections up to [Packages](#packages) are the plan as written before the implementation.
 
 ## Scope
 
@@ -92,12 +92,14 @@ Each package starts only after approval; Linux and Windows behaviour must not ch
 
 ### M2, GUI and release
 
-1. Signing certificate: created 2027-01-01 (`contrib/macos/sesa-codesign.pem`, RSA 3072, code signing only, valid until 2036-12-29, SHA-256 `AE:DA:9A:54:6F:B1:10:EF:D3:00:01:A3:EB:CD:E7:94:F2:A9:8C:7C:50:C0:F2:AA:81:2E:58:C0:D1:5B:DC:B1`; key in the vault and as GitHub secrets `MACOS_SIGNING_P12`/`MACOS_SIGNING_P12_PASSWORD`). Still to do: sign in CI with the hardened runtime, and put its leaf hash into `sesad` as the designated requirement of the GUI.
-2. GUI: trust by code signature (`SecCodeCopyGuestWithAttributes` with the peer's audit token, `SecCodeCheckValidity` against the requirement), replacing `NotGui::SignatureUnchecked`, menu bar icon, Dock behaviour, approval window in front without taking the keyboard focus.
-3. Touch ID for quick unlock and per approval, if M0 allows it.
-4. `.app` with `sesad`, `sesa` and the static Linux binaries for `sesa remote add`, in a DMG.
-5. Release workflow: signing with the own certificate, notarization only with a Developer ID, checksums, update notification ([ADR 0041](../adr/0041-update-notifications-and-signed-updates.md)).
-6. Install guide (including "Open Anyway" for a browser download) `docs/install-macos.md` and a manual test plan like [windows-testing.md](../windows-testing.md).
+1. **Done:** signing certificate, created 2027-01-01 (`contrib/macos/sesa-codesign.pem`, RSA 3072, code signing only, valid until 2036-12-29, SHA-256 `AE:DA:9A:54:6F:B1:10:EF:D3:00:01:A3:EB:CD:E7:94:F2:A9:8C:7C:50:C0:F2:AA:81:2E:58:C0:D1:5B:DC:B1`; key in the vault and as GitHub secrets `MACOS_SIGNING_P12`/`MACOS_SIGNING_P12_PASSWORD`); the release workflow signs with the hardened runtime in a job separate from the build, and `sesad` requires its leaf hash; CI test builds use a separate test certificate ([release](../release.md#macos-app-and-dmg)).
+2. **Done:** GUI trust by code signature (replaces `NotGui::SignatureUnchecked`), menu bar icon, Dock behaviour, approval window in front without taking the keyboard focus.
+3. **Done:** Touch ID for quick unlock and per approval, asked by `sesad`.
+4. **Done:** `.app` with `sesad`, `sesa` and the static Linux binaries for `sesa remote add`, in a DMG; tarball for headless hosts.
+5. **Done:** release workflow with signing, checksums, SBOMs; update notification only ([ADR 0041](../adr/0041-update-notifications-and-signed-updates.md)).
+6. **Done:** [install guide](../install-macos.md) and [manual test plan](../macos-testing.md).
+
+**Remaining:** a CI run of M2 (tests, DMG artifact); run the manual test plan on the test machine; test Touch ID on a Mac with a sensor; the spike on `LOCAL_PEERTOKEN` ([threat model](../security/threat-model.md#macos-adr-0048)); decide about a Developer ID; first release with macOS assets.
 
 ## Compared with Android
 

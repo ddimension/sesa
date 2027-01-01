@@ -997,7 +997,7 @@ pub enum QuickUnlockCmd {
     /// Enable quick unlock for an unlocked account (PIN is prompted, or read with --pin-stdin)
     Enable {
         account: Option<String>,
-        /// pin, polkit, fprint or hello (Windows) (default: the configured method)
+        /// pin, polkit, fprint, hello (Windows) or `touch_id` (macOS) (default: the configured method)
         #[arg(long)]
         method: Option<String>,
         /// Maximum age since the last full unlock, e.g. 24h (default: the configured lifetime)

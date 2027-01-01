@@ -28,6 +28,8 @@ pub mod error;
 pub mod grantkeys;
 pub mod grantsig;
 pub mod gui_launch;
+#[cfg(unix)]
+pub mod gui_signature;
 pub mod handler;
 pub mod hardening;
 pub mod helper;
@@ -44,6 +46,8 @@ pub mod presence;
 pub mod quick;
 #[cfg(windows)]
 mod quick_hello;
+#[cfg(target_os = "macos")]
+mod quick_touchid;
 #[cfg(unix)]
 pub mod relay;
 mod relay_trust;
@@ -142,7 +146,8 @@ pub struct DaemonOptions {
     pub gui_graphical: Arc<dyn Fn() -> bool + Send + Sync>,
     /// polkit / fingerprint authentication for quick unlock (default: `pkcheck`, `fprintd-verify`).
     pub quick_auth: Arc<dyn quick::QuickAuth>,
-    /// Verification of approvals (`[approver] hello_confirm`): Windows Hello on Windows, `None`
+    /// Verification of approvals (`[approver] hello_confirm`): Windows Hello on Windows, Touch ID
+    /// on macOS, `None`
     /// elsewhere (the setting is ignored then). Tests inject a fake.
     pub consent: Option<Arc<dyn consent::ConsentVerifier>>,
     /// Argon2id parameters of the quick unlock PIN key (tests use `KdfParams::light()`).
@@ -355,7 +360,7 @@ impl Inner {
             && inner.consent.is_none()
         {
             tracing::warn!(
-                "[approver] hello_confirm has no effect on this platform (Windows only)"
+                "[approver] hello_confirm has no effect on this platform (Windows and macOS only)"
             );
         }
         let me = inner.clone();

@@ -48,6 +48,9 @@
       <button class="small primary" onclick={() => (confirming = true)} disabled={installing}>{installing ? 'Downloading…' : 'Install update'}</button>
     {:else if info.install === 'windows'}
       <p>To update, download the new MSI or zip from the release page.</p>
+    {:else if info.install === 'macos'}
+      <p>To update, download the new DMG from the release page and replace <code>sesa.app</code> in the Applications folder.</p>
+      <p class="muted">Then restart the daemon (<code>sesa daemon restart</code>, locks all accounts) and the GUI.</p>
     {:else}
       {#if info.install === 'deb' || info.install === 'other'}
         <p>Debian, Ubuntu: <code>sudo apt update && sudo apt install --only-upgrade sesa sesa-gui</code></p>

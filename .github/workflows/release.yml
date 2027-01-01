@@ -1,4 +1,4 @@
-# Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, the Windows MSI, checksums and an SBOM and publish them
+# Release: on a pushed tag vX.Y.Z (or when CI calls it after tagging a new version) build the Linux binaries, the GUI packages, the Windows MSI, the macOS DMGs, checksums and an SBOM and publish them
 # as the latest GitHub release. See docs/release.md. Nothing is built or published unless the tag matches the version
 # declared in the repository (scripts/check-version.sh) and CHANGELOG.md has a section for it.
 name: Release
@@ -27,6 +27,11 @@ on:
       TAURI_SIGNING_PRIVATE_KEY_PASSWORD:
         required: false
       WINGET_TOKEN:
+        required: false
+      # the production code-signing certificate of the macOS release (job sign-macos fails without it)
+      MACOS_SIGNING_P12:
+        required: false
+      MACOS_SIGNING_P12_PASSWORD:
         required: false
 
 permissions:
@@ -381,6 +386,150 @@ jobs:
             dist/*.zip
           if-no-files-found: error
 
+  # macOS 13+ (ADR 0048): sesa_<version>_<arch>.dmg (sesa.app with sesa-gui, sesad, sesa and the static Linux
+  # binaries) and sesa_<version>_macos_<arch>.tar.gz (CLI and daemon for headless hosts), signed with the sesa
+  # certificate, not notarized. Two jobs: build-macos builds without any secret, sign-macos signs on a fresh
+  # runner where nothing was built. A failure of either does not stop the Linux and Windows release (job release).
+  build-macos:
+    name: macOS build (${{ matrix.arch }}, unsigned)
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Select the sesa build root
+        run: echo "SESA_RELEASE_ROOT=$RUNNER_TEMP/sesa" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: crates/sesa-gui/ui/package-lock.json
+      - name: Install the toolchain from rust-toolchain.toml
+        run: rustup toolchain install --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-macos-${{ matrix.arch }}
+          workspaces: |
+            .
+            crates/sesa-gui
+          cache-directories: |
+            ${{ runner.temp }}/sesa/cache/target
+            ${{ runner.temp }}/sesa/cache/target-gui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Frontend
+        working-directory: crates/sesa-gui/ui
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install the Tauri CLI
+        run: |
+          npm ci --prefix .github/tauri-cli --no-audit --no-fund
+          echo "$GITHUB_WORKSPACE/.github/tauri-cli/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build sesa.app, sesa and sesad
+        run: |
+          SESA_BUILD_ID="$(git rev-parse --short HEAD)"
+          export SESA_BUILD_ID
+          (cd crates/sesa-gui &&
+            rm -rf "$SESA_RELEASE_ROOT/cache/target-gui/release/bundle/macos" &&
+            CARGO_TARGET_DIR="$SESA_RELEASE_ROOT/cache/target-gui" \
+              tauri build --ci --config tauri.macos.conf.json --bundles app -- --locked)
+          CARGO_TARGET_DIR="$SESA_RELEASE_ROOT/cache/target" cargo build --release --locked -p sesa-cli -p sesad
+      # The programs are started once here: the signing job never executes them.
+      - name: Collect the unsigned build outputs
+        run: |
+          "$SESA_RELEASE_ROOT/cache/target/release/sesa" --version
+          "$SESA_RELEASE_ROOT/cache/target/release/sesad" --version
+          stage="$RUNNER_TEMP/unsigned"
+          mkdir -p "$stage/bin"
+          ditto "$SESA_RELEASE_ROOT/cache/target-gui/release/bundle/macos/sesa.app" "$stage/sesa.app"
+          cp "$SESA_RELEASE_ROOT/cache/target/release/sesa" "$SESA_RELEASE_ROOT/cache/target/release/sesad" "$stage/bin/"
+          # a tar file: upload-artifact drops the executable bits
+          COPYFILE_DISABLE=1 tar -C "$stage" -cf "$RUNNER_TEMP/unsigned-macos.tar" sesa.app bin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/unsigned-macos.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  sign-macos:
+    name: macOS DMG (${{ matrix.arch }})
+    # build-musl: the app ships its static x86_64 binaries for `sesa remote` (also the arm64 app)
+    needs: [verify, build-musl, build-macos]
+    # one architecture is signed even when the build of the other failed (its download fails then)
+    # The production certificate signs only a release tag or main: a manual build-only run on another
+    # branch gets no signed macOS assets (CI test builds use the test certificate instead).
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.build-musl.result == 'success'
+      && (inputs.tag != '' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64, x86_64]
+    # signs on either processor: nothing of the packaged programs is executed
+    runs-on: macos-15
+    timeout-minutes: 30
+    # Holds no rules by default (GitHub creates it on first use); see docs/release.md to keep the
+    # certificate there and to require an approval.
+    environment: macos-signing
+    steps:
+      # the packaging scripts and certificates (the files in the root, LICENSE and README.md, come along)
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            contrib/macos
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/download
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: asset-musl-x86_64
+          path: ${{ runner.temp }}/asset-musl
+      # Build outputs are untrusted here: unpacked outside the checkout, links and special files refused.
+      - name: Unpack the unsigned build outputs
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir "$RUNNER_TEMP/unsigned"
+          tar -C "$RUNNER_TEMP/unsigned" -xf "$RUNNER_TEMP/download/unsigned-macos.tar"
+          tar -C "$RUNNER_TEMP/asset-musl" -xzf "$RUNNER_TEMP/asset-musl/sesa-$VERSION-x86_64-unknown-linux-musl.tar.gz"
+          if [ -n "$(find "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/asset-musl" ! -type f ! -type d)" ]; then
+            echo "::error::the build outputs hold links or special files"
+            exit 1
+          fi
+      # The only step that sees the signing key.
+      - name: Package and sign
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          scripts/macos-package.sh --require-signature --version "$VERSION" --arch "$ARCH" \
+            --app "$RUNNER_TEMP/unsigned/sesa.app" --bin "$RUNNER_TEMP/unsigned/bin" \
+            --musl "$RUNNER_TEMP/asset-musl/sesa-$VERSION-x86_64-unknown-linux-musl" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-macos-${{ matrix.arch }}
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+          if-no-files-found: error
+
   # Installs both RPMs in an AlmaLinux 10 container (EPEL for the GUI dependencies); a broken package blocks the release.
   smoke-rpm:
     name: RPM install check (AlmaLinux 10, ${{ matrix.arch }})
@@ -452,6 +601,8 @@ jobs:
           generate aarch64-unknown-linux-gnu -aarch64-unknown-linux-gnu
           generate x86_64-pc-windows-msvc -x86_64-pc-windows-msvc
           generate aarch64-pc-windows-msvc -aarch64-pc-windows-msvc
+          generate aarch64-apple-darwin -aarch64-apple-darwin
+          generate x86_64-apple-darwin -x86_64-apple-darwin
           ls -l dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -461,8 +612,15 @@ jobs:
 
   release:
     name: publish GitHub release
-    needs: [verify, build-gnu, build-musl, build-gui, build-windows, smoke-rpm, sbom]
-    if: github.event_name != 'workflow_dispatch'
+    needs: [verify, build-gnu, build-musl, build-gui, build-windows, sign-macos, smoke-rpm, sbom]
+    # Everything but the macOS jobs has to succeed: a failed macOS build or signature releases without its
+    # assets (re-run the failed jobs to add them).
+    if: >-
+      !cancelled() && github.event_name != 'workflow_dispatch' &&
+      needs.verify.result == 'success' && needs.build-gnu.result == 'success' &&
+      needs.build-musl.result == 'success' && needs.build-gui.result == 'success' &&
+      needs.build-windows.result == 'success' && needs.smoke-rpm.result == 'success' &&
+      needs.sbom.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -538,6 +696,8 @@ jobs:
   winget:
     name: winget update
     needs: [verify, release]
+    # without this, a failed macOS job (an ancestor) would skip the job
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

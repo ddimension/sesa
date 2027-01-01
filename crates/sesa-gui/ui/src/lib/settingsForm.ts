@@ -257,6 +257,7 @@ export function matchesQuery(spec: SettingSchema, sectionTitle: string, query: s
 
 /** Sections with their visible fields for a search text; sections without a match are dropped. */
 /** Settings that only have an effect on Windows; hidden elsewhere. */
+/** Settings that only apply on Windows (Windows Hello) and macOS (Touch ID). */
 export const WINDOWS_ONLY_KEYS = ['approver.hello_confirm'];
 
 export function sectionViews(schema: SettingsSchema, snap: SettingsSnapshot, edits: Edits, query = '', raw: Raw = {}, errors: Record<string, string> = {}, windows = false): SectionView[] {

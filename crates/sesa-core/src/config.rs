@@ -163,6 +163,8 @@ pub enum QuickMethod {
     Fprint,
     /// Windows Hello (PIN, fingerprint, face) of the Windows user (ADR 0040; Windows only).
     Hello,
+    /// Touch ID, asked by the daemon itself (ADR 0048; macOS only).
+    TouchId,
 }
 
 impl QuickMethod {
@@ -174,6 +176,7 @@ impl QuickMethod {
             Self::Polkit => "polkit",
             Self::Fprint => "fprint",
             Self::Hello => "hello",
+            Self::TouchId => "touch_id",
         }
     }
 }
@@ -186,7 +189,10 @@ impl std::str::FromStr for QuickMethod {
             "polkit" => Ok(Self::Polkit),
             "fprint" | "fprintd" => Ok(Self::Fprint),
             "hello" => Ok(Self::Hello),
-            o => Err(format!("unknown quick unlock method `{o}` (pin, polkit, fprint, hello)")),
+            "touch_id" => Ok(Self::TouchId),
+            o => Err(format!(
+                "unknown quick unlock method `{o}` (pin, polkit, fprint, hello, touch_id)"
+            )),
         }
     }
 }
@@ -269,8 +275,8 @@ pub enum CliPresence {
     Off,
 }
 
-/// `[approver] hello_confirm`: whether an allowing decision needs a Windows Hello verification
-/// (Windows only). Ordered from the weakest to the strictest. In the file: `true`, `false` or
+/// `[approver] hello_confirm`: whether an allowing decision needs a verification by the daemon,
+/// with Windows Hello on Windows and Touch ID on macOS. Ordered from the weakest to the strictest. In the file: `true`, `false` or
 /// `"auto"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum HelloConfirm {
@@ -351,13 +357,20 @@ pub struct ApproverConfig {
     pub methods: Vec<PresenceMethod>,
     /// Installed `sesa-gui` binary; default: `sesa-gui` next to the running `sesad`.
     pub gui_path: Option<PathBuf>,
-    /// Windows only: every decision that grants access needs a Windows Hello verification by
-    /// the daemon (default `"auto"`: when Hello is set up). Without it approvals are not
-    /// protected against programs of the same user. Ignored elsewhere.
+    /// Windows and macOS: every decision that grants access needs a Windows Hello / Touch ID
+    /// verification by the daemon (default `"auto"`: when it is set up). Without it approvals
+    /// are not protected against programs of the same user. Ignored on Linux.
     pub hello_confirm: HelloConfirm,
     /// Accept the GUI although `LD_PRELOAD` / `LD_AUDIT` / `LD_LIBRARY_PATH` was set in its
     /// environment at start (default false).
     pub gui_allow_ld_env: bool,
+    /// macOS only: a code signing requirement that replaces the built-in one (bundle
+    /// identifier `org.sesa.gui` and the sesa signing certificate) for the running GUI, for
+    /// development builds. Whatever satisfies it approves without a presence check: a
+    /// requirement such as `identifier "org.sesa.gui"` alone is met by any program that a
+    /// same-user process signs ad hoc with that name. The hardened runtime is still required.
+    /// Ignored elsewhere.
+    pub macos_gui_requirement: Option<String>,
 }
 
 impl Default for ApproverConfig {
@@ -376,6 +389,7 @@ impl Default for ApproverConfig {
             gui_path: None,
             hello_confirm: HelloConfirm::Auto,
             gui_allow_ld_env: false,
+            macos_gui_requirement: None,
         }
     }
 }

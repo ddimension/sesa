@@ -6,7 +6,8 @@
 //! (`/proc/<pid>/exe` on Linux is the latter). Whoever can write the directory of the GUI can
 //! put another program at that path, start it and restore the file. `classify_gui` therefore
 //! also requires the path to be the configured one, which a program started elsewhere does not
-//! have, but it cannot close the race inside that directory.
+//! have; the race inside that directory is closed by the code signature of the peer's audit
+//! token (`gui_signature`), which identifies the running program itself.
 //!
 //! Every function answers "none" or "not permitted" when the system gives no answer, so that a
 //! failed inspection never grants anything.
@@ -171,11 +172,33 @@ pub(super) fn exe_path(pid: u32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_vec(buf)))
 }
 
+/// Ids of all processes; empty if the system gives no answer.
+fn all_pids() -> Vec<u32> {
+    // SAFETY: without a buffer only the number of processes is returned.
+    let count = unsafe { libc::proc_listallpids(null_mut(), 0) };
+    // room for processes started meanwhile
+    let mut pids = vec![0 as libc::pid_t; usize::try_from(count).unwrap_or(0) + 64];
+    let bytes = libc::c_int::try_from(size_of_val(pids.as_slice())).unwrap_or(0);
+    // SAFETY: the buffer is valid for `bytes` bytes.
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(n).unwrap_or(0));
+    pids.into_iter().filter_map(|p| u32::try_from(p).ok()).collect()
+}
+
+/// True if a process of the user `uid` runs one of `paths`. Only to decide whether to start the
+/// GUI: it grants nothing.
+pub fn runs_any(paths: &[PathBuf], uid: u32) -> bool {
+    let wanted: Vec<PathBuf> = paths.iter().filter_map(|p| std::fs::canonicalize(p).ok()).collect();
+    !wanted.is_empty()
+        && all_pids().into_iter().any(|pid| {
+            bsd_info(pid).is_some_and(|i| i.pbi_uid == uid)
+                && exe_path(pid).is_ok_and(|exe| wanted.contains(&exe))
+        })
+}
+
 /// The file the process `pid` runs and its path (see the module documentation).
 pub(super) fn peer_exe(pid: u32) -> io::Result<(std::fs::Metadata, Option<PathBuf>)> {
     let path = exe_path(pid)?;
-    // TODO(macos M2): check the code signature of the peer's audit token here; it identifies
-    // the running program itself, unlike the path.
     Ok((std::fs::metadata(&path)?, Some(path)))
 }
 
@@ -347,6 +370,16 @@ mod tests {
         assert!(peer_environ(me).is_ok());
         assert!(user_name(sesa_platform::user::current_uid()).is_some());
         assert_eq!(group(0).map(|g| g.0).as_deref(), Some("wheel"));
+    }
+
+    #[test]
+    fn a_running_program_is_found_by_its_path() {
+        let uid = sesa_platform::user::current_uid();
+        let exe = std::env::current_exe().unwrap();
+        assert!(runs_any(std::slice::from_ref(&exe), uid));
+        assert!(!runs_any(&[exe], uid + 1), "another user");
+        assert!(!runs_any(&[PathBuf::from("/nonexistent/sesa-gui")], uid));
+        assert!(!runs_any(&[], uid));
     }
 
     #[test]

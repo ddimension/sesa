@@ -101,28 +101,56 @@ static APPROVAL_CLOSING: AtomicBool = AtomicBool::new(false);
 pub fn open_dashboard(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(windows)]
     {
-        off_main(app, open_dashboard_here)
+        off_main(app, |app| open_dashboard_here(app, true))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        open_dashboard_here(app)
+        crate::macos::on_main(app, |app| open_dashboard_here(app, true))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        open_dashboard_here(app, true)
     }
 }
 
+/// [`open_dashboard`] without taking the keyboard focus ([`crate::macos::reopened`]).
+///
+/// # Errors
+/// The main thread cannot be reached.
+#[cfg(target_os = "macos")]
+pub fn open_dashboard_quietly(app: &AppHandle) -> tauri::Result<()> {
+    crate::macos::on_main(app, |app| open_dashboard_here(app, false))
+}
+
 /// Opens or raises the dashboard on the current thread.
-fn open_dashboard_here(app: &AppHandle) -> tauri::Result<()> {
+fn open_dashboard_here(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    crate::macos::dashboard_opening(app, take_focus);
     if let Some(w) = app.get_webview_window(DASHBOARD) {
         let _ = w.unminimize();
         let _ = w.show();
-        let _ = w.set_focus();
+        if take_focus {
+            let _ = w.set_focus();
+        }
         return Ok(());
     }
-    WebviewWindowBuilder::new(app, DASHBOARD, WebviewUrl::App("index.html".into()))
+    let w = WebviewWindowBuilder::new(app, DASHBOARD, WebviewUrl::App("index.html".into()))
         .title("sesa")
         .inner_size(1040.0, 720.0)
         .min_inner_size(720.0, 480.0)
+        .focused(take_focus)
         .initialization_script(view_script("dashboard"))
         .build()?;
+    // macOS: a menu bar app is not active, and creating the window alone does not activate it.
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::watch_dashboard(&w);
+        if take_focus {
+            w.set_focus()?;
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = w;
     Ok(())
 }
 
@@ -139,7 +167,11 @@ pub fn open_approval(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
     {
         off_main(app, move |app| open_approval_here(app, take_focus))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::on_main(app, move |app| open_approval_here(app, take_focus))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         open_approval_here(app, take_focus)
     }
@@ -153,8 +185,14 @@ fn open_approval_here(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
             // Reused window: its page was already reset when it was hidden (`hide_approval`).
             hold_approval(false);
         }
+        // macOS: restoring a window that is not minimized is not needed and could focus it.
+        #[cfg(target_os = "macos")]
+        if w.is_minimized().unwrap_or(false) {
+            let _ = w.unminimize();
+        }
+        #[cfg(not(target_os = "macos"))]
         let _ = w.unminimize();
-        let _ = w.show();
+        show_window(&w, take_focus);
         // The page arms its input guard (keys and clicks ignored for a moment) on this event:
         // the page was loaded while hidden, so its own start-up guard is long over. A window
         // that is already visible is not re-armed: a new request must not swallow the keys of
@@ -196,8 +234,22 @@ fn open_approval_here(app: &AppHandle, take_focus: bool) -> tauri::Result<()> {
             hide_approval(&hidden);
         }
     });
+    #[cfg(target_os = "macos")]
+    crate::macos::show_approval(&w, take_focus)?;
     let _ = w.request_user_attention(Some(tauri::UserAttentionType::Critical));
     Ok(())
+}
+
+/// Makes a reused approval window visible. macOS: this also raises and focuses as requested
+/// ([`crate::macos::show_approval`]); elsewhere the caller focuses it.
+fn show_window(w: &tauri::WebviewWindow, take_focus: bool) {
+    #[cfg(target_os = "macos")]
+    let _ = crate::macos::show_approval(w, take_focus);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = take_focus;
+        let _ = w.show();
+    }
 }
 
 /// Hides the approval window (not while it shows a Send result, see `hold_approval`).
@@ -228,6 +280,8 @@ fn hide_approval(w: &tauri::WebviewWindow) {
 fn hide_approval(w: &tauri::WebviewWindow) {
     let _ = w.hide();
     let _ = w.eval("window.location.reload()");
+    #[cfg(target_os = "macos")]
+    crate::macos::approval_hidden(w.app_handle());
 }
 
 #[cfg(test)]

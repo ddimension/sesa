@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { isWindows } from '../lib/platform';
+  import { isMacos, isWindows } from '../lib/platform';
   import { resizableColumns } from '../lib/columns';
   import { LOCAL, type Api } from '../lib/api';
   import SourceFilter from './SourceFilter.svelte';
@@ -61,7 +61,7 @@
   const allErrors = $derived({ ...serverErrors, ...localErrors });
   const changes = $derived(schema && snap ? buildChanges(schema, snap, edits) : []);
   const dirty = $derived(changes.length > 0 || Object.keys(localErrors).length > 0);
-  const views = $derived(schema && snap ? sectionViews(schema, snap, edits, query, raw, allErrors, isWindows()) : []);
+  const views = $derived(schema && snap ? sectionViews(schema, snap, edits, query, raw, allErrors, isWindows() || isMacos()) : []);
   const searching = $derived(query.trim() !== '');
 
   $effect(() => {
@@ -268,6 +268,7 @@
   }
 
   const windows = isWindows();
+  const macos = isMacos();
 
   // --- quick unlock per account (ADR 0010) ---
   let accounts = $state<AccountStatus[]>([]);
@@ -502,10 +503,10 @@
               <div class="field2">
                 <div class="meta">
                   <label for="autostart">Start with the desktop session</label>
-                  <div class="muted help">Writes or removes {#if windows}the <span class="mono">sesa-gui</span> entry of the registry key <span class="mono">HKCU\…\CurrentVersion\Run</span>{:else}<span class="mono">~/.config/autostart/sesa-gui.desktop</span>{/if} (only when you toggle this).</div>
+                  <div class="muted help">Writes or removes {#if windows}the <span class="mono">sesa-gui</span> entry of the registry key <span class="mono">HKCU\…\CurrentVersion\Run</span>{:else if macos}<span class="mono">~/Library/LaunchAgents/org.sesa.gui.plist</span>{:else}<span class="mono">~/.config/autostart/sesa-gui.desktop</span>{/if} (only when you toggle this).</div>
                 </div>
                 <div class="ctl">
-                  <label class="check"><input id="autostart" type="checkbox" checked={s?.autostart ?? false} onchange={toggleAutostart} /> Start sesa-gui in the tray when I log in</label>
+                  <label class="check"><input id="autostart" type="checkbox" checked={s?.autostart ?? false} onchange={toggleAutostart} /> Start sesa-gui in the {macos ? 'menu bar' : 'tray'} when I log in</label>
                 </div>
               </div>
               <p class="muted">Accounts can allow unlocking by approval on another logged-in device (<span class="mono">unlock = ["password", "device"]</span> per account).</p>
@@ -513,8 +514,8 @@
 
             {#if v.id === 'quick_unlock' && !hubMode}
               <p class="muted">
-                After a lock (screen lock, sleep, idle or manual) the decrypted key stays in memory, wrapped by a PIN (Argon2id) or released by {windows ? 'Windows Hello' : 'polkit / fingerprint'}, so you can unlock without the master
-                password. A daemon restart needs the full login. Without a PIN ({windows ? 'Windows Hello' : 'polkit / fingerprint'}) the wrapping key sits in the daemon's memory: this keeps casual access away but not someone who can read that memory (see the threat model).
+                After a lock (screen lock, sleep, idle or manual) the decrypted key stays in memory, wrapped by a PIN (Argon2id) or released by {windows ? 'Windows Hello' : macos ? 'Touch ID' : 'polkit / fingerprint'}, so you can unlock without the master
+                password. A daemon restart needs the full login. Without a PIN ({windows ? 'Windows Hello' : macos ? 'Touch ID' : 'polkit / fingerprint'}) the wrapping key sits in the daemon's memory: this keeps casual access away but not someone who can read that memory (see the threat model).
               </p>
               {#if accounts.length === 0}
                 <p class="muted">No accounts configured yet.</p>
@@ -532,6 +533,8 @@
                             <option value="pin">{quickLabel('pin')}</option>
                             {#if windows}
                               <option value="hello">{quickLabel('hello')}</option>
+                            {:else if macos}
+                              <option value="touch_id">{quickLabel('touch_id')}</option>
                             {:else}
                               <option value="polkit">{quickLabel('polkit')}</option>
                               <option value="fprint">{quickLabel('fprint')}</option>

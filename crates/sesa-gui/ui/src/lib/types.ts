@@ -781,7 +781,7 @@ export interface CreateGrantInput {
   container?: ContainerBinding;
 }
 
-export type QuickMethod = 'pin' | 'polkit' | 'fprint' | 'hello';
+export type QuickMethod = 'pin' | 'polkit' | 'fprint' | 'hello' | 'touch_id';
 export type UnlockMethod = 'password' | 'device';
 
 /** Quick unlock state of an account (ADR 0010); never contains key material. */
@@ -1695,5 +1695,5 @@ export interface UpdateInfo {
   /** First lines of the release notes. */
   notes: string;
   url: string;
-  install: 'msi' | 'windows' | 'deb' | 'rpm' | 'appimage' | 'other';
+  install: 'msi' | 'windows' | 'macos' | 'deb' | 'rpm' | 'appimage' | 'other';
 }

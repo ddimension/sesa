@@ -1,4 +1,5 @@
-//! Windows Hello confirmation of approvals (`[approver] hello_confirm`, ADR 0040 point 12).
+//! Windows Hello / Touch ID confirmation of approvals (`[approver] hello_confirm`, ADR 0040
+//! point 12, ADR 0048).
 //!
 //! On Windows any process of the user can start `sesa-gui` itself and inject code into it, or
 //! into the `WebView2` children of a running one, so injected code can click "Allow". With the
@@ -18,6 +19,10 @@ use sesa_core::policy::ApprovalReason;
 use sesa_ipc::proto::{ErrorCode, PendingApproval, PendingKind, Request, Response};
 
 use crate::{Inner, bad, err};
+
+/// What the platform calls the verification, for messages.
+pub(crate) const DEVICE_AUTH: &str =
+    if cfg!(target_os = "macos") { "Touch ID" } else { "Windows Hello" };
 
 /// Longest verification message (the dialog is small).
 const MESSAGE_MAX: usize = 400;
@@ -58,14 +63,18 @@ pub trait ConsentVerifier: Send + Sync {
     }
 }
 
-/// Windows Hello; `None` on other platforms (the setting is ignored there).
+/// Windows Hello or Touch ID; `None` on other platforms (the setting is ignored there).
 #[must_use]
 pub fn system_verifier() -> Option<Arc<dyn ConsentVerifier>> {
     #[cfg(windows)]
     {
         Some(Arc::new(crate::quick_hello::HelloConsent))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        Some(Arc::new(crate::quick_touchid::TouchIdConsent))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         None
     }
@@ -263,14 +272,14 @@ impl Inner {
             Consent::Canceled(m) => (
                 "cancelled",
                 Some(format!(
-                    "Windows Hello confirmation failed ({m}); nothing was applied, the request \
+                    "{DEVICE_AUTH} confirmation failed ({m}); nothing was applied, the request \
                      stays pending"
                 )),
             ),
             Consent::Unavailable(m) => (
                 "unavailable",
                 Some(format!(
-                    "Windows Hello confirmation is required ([approver] hello_confirm) but not \
+                    "{DEVICE_AUTH} confirmation is required ([approver] hello_confirm) but not \
                      possible: {m}. Nothing was applied"
                 )),
             ),
@@ -307,11 +316,11 @@ impl Inner {
             mode => match (mode, verifier.availability().await) {
                 (_, Availability::Available) => None,
                 (HelloConfirm::Auto, Availability::Absent(why)) => Some(format!(
-                    "Windows Hello is not set up ({why}): approvals are allowed without it, so \
+                    "{DEVICE_AUTH} is not set up ({why}): approvals are allowed without it, so \
                      {UNPROTECTED}"
                 )),
                 (_, Availability::Absent(why) | Availability::Unknown(why)) => Some(format!(
-                    "Windows Hello cannot be used right now ({why}): nothing can be allowed"
+                    "{DEVICE_AUTH} cannot be used right now ({why}): nothing can be allowed"
                 )),
             },
         }

@@ -281,6 +281,57 @@ pub(crate) fn map_hello_result(code: i32) -> Result<(), AuthFail> {
     }
 }
 
+/// Outcome of a failed `LocalAuthentication` call, by its `LAError` code so that the mapping is
+/// testable on every platform. There is no success code: only `success == YES` releases a key.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(
+        dead_code,
+        reason = "only Touch ID calls it; tests cover the mapping on every platform"
+    )
+)]
+pub(crate) fn map_touch_id_error(code: isize, biometry: isize) -> AuthFail {
+    let denied = |m: &str| AuthFail::Denied(m.into());
+    let unavailable = |m: &str| AuthFail::Unavailable(m.into());
+    match code {
+        -1 => denied("the finger was not recognised"),
+        -2 | -3 => denied("authentication dismissed"),
+        -4 | -9 => denied("authentication was cancelled by the system"),
+        -5 => unavailable("no login password is set on this Mac"),
+        -6 if biometry == NO_BIOMETRY => unavailable("this Mac has no Touch ID sensor"),
+        -6 => unavailable("Touch ID is not available right now (lid closed?)"),
+        -7 => unavailable("Touch ID has no enrolled fingerprint (System Settings > Touch ID)"),
+        -8 => unavailable(
+            "Touch ID is locked after too many failed attempts; lock the screen and enter the \
+             login password",
+        ),
+        -12 => unavailable("no Touch ID keyboard is paired with this Mac"),
+        -13 => unavailable("the Touch ID keyboard is not connected"),
+        -1004 => unavailable("macOS does not allow a Touch ID dialog for sesad here"),
+        c => AuthFail::Unavailable(format!("Touch ID failed (LAError {c})")),
+    }
+}
+
+/// `LABiometryTypeNone`: `LAContext.biometryType` of a Mac without biometric hardware.
+const NO_BIOMETRY: isize = 0;
+
+/// Whether the failure of the availability check means that this Mac has no Touch ID (then
+/// `hello_confirm = "auto"` goes on without), not that it cannot be used right now. A
+/// disconnected keyboard or a lockout are "right now": a program of the user can cause them.
+/// macOS also answers -6 (`biometryNotAvailable`) on a `MacBook` with a closed lid; only the
+/// `biometry` type of the context tells that apart from a Mac without a sensor.
+#[cfg_attr(
+    not(any(target_os = "macos", test)),
+    expect(dead_code, reason = "only Touch ID calls it; tests cover it on every platform")
+)]
+pub(crate) const fn touch_id_absent(code: isize, biometry: isize) -> bool {
+    match code {
+        -5 | -7 | -12 => true,
+        -6 => biometry == NO_BIOMETRY,
+        _ => false,
+    }
+}
+
 /// First output line without control characters, at most 200 characters (for messages).
 #[cfg_attr(
     all(any(windows, target_os = "macos"), not(test)),
@@ -296,12 +347,17 @@ fn first_line(s: &str) -> String {
         .collect()
 }
 
+/// Error text for Touch ID outside macOS.
+#[cfg(not(target_os = "macos"))]
+const TOUCH_ID_ELSEWHERE: &str = "Touch ID is only available on macOS";
+
 /// `pkcheck` (polkit) and `fprintd-verify` (fprintd). Programs can be overridden with
 /// `SESA_PKCHECK` / `SESA_FPRINTD_VERIFY` (tests, unusual installs).
 ///
 /// Windows has Windows Hello instead, asked by the daemon itself (`quick_hello`); polkit and
 /// fprintd are refused there, so that no program of that name in `PATH` can stand in for them.
-/// macOS has neither and refuses both for the same reason: only the PIN works there.
+/// macOS has neither and refuses both for the same reason: there the PIN and Touch ID work, the
+/// latter asked by the daemon itself (`quick_touchid`).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemAuth;
 
@@ -334,18 +390,21 @@ impl QuickAuth for SystemAuth {
         return match method {
             QuickMethod::Pin => Ok(()),
             QuickMethod::Hello => crate::quick_hello::check_available(),
+            QuickMethod::TouchId => Err(TOUCH_ID_ELSEWHERE.into()),
             m => Err(not_on_windows(m)),
         };
         #[cfg(target_os = "macos")]
         return match method {
             QuickMethod::Pin => Ok(()),
             QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
+            QuickMethod::TouchId => crate::quick_touchid::check_available(),
             m => Err(not_on_macos(m)),
         };
         #[cfg(not(any(windows, target_os = "macos")))]
         match method {
             QuickMethod::Pin => Ok(()),
             QuickMethod::Hello => Err(HELLO_ELSEWHERE.into()),
+            QuickMethod::TouchId => Err(TOUCH_ID_ELSEWHERE.into()),
             QuickMethod::Polkit => {
                 let p = program("SESA_PKCHECK", "pkcheck");
                 if in_path(&p) { Ok(()) } else { Err("`pkcheck` (polkit) is not installed".into()) }
@@ -376,10 +435,14 @@ impl QuickAuth for SystemAuth {
                 m => Err(AuthFail::Unavailable(not_on_windows(m))),
             }
         }
+        // macOS: only Touch ID; nothing of the caller takes part in the verification.
         #[cfg(target_os = "macos")]
         {
-            let _ = (account, peer);
-            Err(AuthFail::Unavailable(not_on_macos(method)))
+            let _ = peer;
+            match method {
+                QuickMethod::TouchId => crate::quick_touchid::verify(account).await,
+                m => Err(AuthFail::Unavailable(not_on_macos(m))),
+            }
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
@@ -402,7 +465,7 @@ const HELLO_ELSEWHERE: &str = "Windows Hello is only available on Windows";
 /// Error text for the quick unlock methods macOS lacks.
 #[cfg(target_os = "macos")]
 fn not_on_macos(method: QuickMethod) -> String {
-    format!("`{}` is not available on macOS; use `pin`", method.as_str())
+    format!("`{}` is not available on macOS; use `touch_id` or `pin`", method.as_str())
 }
 
 /// polkit / fprintd verification through their command line helpers.
@@ -411,6 +474,7 @@ async fn unix_authenticate(method: QuickMethod, peer: Option<PeerRef>) -> Result
     let mut cmd = match method {
         QuickMethod::Pin => return Err(AuthFail::Unavailable("not a keyless method".into())),
         QuickMethod::Hello => return Err(AuthFail::Unavailable(HELLO_ELSEWHERE.into())),
+        QuickMethod::TouchId => return Err(AuthFail::Unavailable(TOUCH_ID_ELSEWHERE.into())),
         QuickMethod::Polkit => {
             // The subject is the requesting client; the daemon itself only if there is no
             // local peer (it is in no logind session as a systemd user service).
@@ -1001,6 +1065,48 @@ mod hello_tests {
         for m in [QuickMethod::Polkit, QuickMethod::Fprint] {
             assert!(SystemAuth.check_available(m).is_err(), "{m:?}");
         }
+    }
+
+    /// Every `LAError` is a refusal; the user's own failures are told apart from a missing
+    /// mechanism.
+    #[test]
+    fn touch_id_errors_never_release_a_key() {
+        for biometry in [0, 1] {
+            for c in [-1, -2, -3, -4, -9] {
+                let fail = map_touch_id_error(c, biometry);
+                assert!(matches!(fail, AuthFail::Denied(_)), "{c}");
+            }
+            for c in [0, -5, -6, -7, -8, -10, -11, -12, -13, -1004, 7] {
+                let fail = map_touch_id_error(c, biometry);
+                assert!(matches!(fail, AuthFail::Unavailable(_)), "{c}");
+            }
+        }
+        let AuthFail::Unavailable(closed) = map_touch_id_error(-6, 1) else { panic!() };
+        assert!(closed.contains("lid closed"), "{closed}");
+    }
+
+    /// `"auto"` only goes on without a confirmation when there is no Touch ID at all: the
+    /// decision table of `LAError` code and `LABiometryType` (0 none, 1 Touch ID, 4 Optic ID).
+    #[test]
+    fn touch_id_absent_only_when_not_set_up() {
+        for biometry in [0, 1, 2, 4] {
+            for c in [-5, -7, -12] {
+                assert!(touch_id_absent(c, biometry), "{c} {biometry}");
+            }
+            for c in [-1, -2, -4, -8, -9, -10, -11, -13, -1004, 0] {
+                assert!(!touch_id_absent(c, biometry), "{c} {biometry}");
+            }
+        }
+        assert!(touch_id_absent(-6, 0), "no sensor");
+        for biometry in [1, 2, 4, -1] {
+            assert!(!touch_id_absent(-6, biometry), "closed lid {biometry}");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn touch_id_is_macos_only() {
+        assert!(SystemAuth.check_available(QuickMethod::TouchId).is_err());
     }
 
     #[cfg(not(windows))]

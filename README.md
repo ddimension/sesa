@@ -4,7 +4,7 @@ Approval-based access for AI agents to individual Vaultwarden items and fields, 
 
 **New here? Read the [user guide](docs/howto.md)**: install, connect Vaultwarden, pair an agent and use every function step by step.
 
-**Install from zero, step by step (including Claude Code):** [Linux (Debian, Ubuntu, EL10)](docs/install-linux.md) · [Windows 11](docs/install-windows.md)
+**Install from zero, step by step (including Claude Code):** [Linux (Debian, Ubuntu, EL10)](docs/install-linux.md) · [Windows 11](docs/install-windows.md) · [macOS](docs/install-macos.md) (not released yet)
 
 ## Status
 
@@ -144,7 +144,7 @@ GitHub Actions ([github.com/ddimension/sesa](https://github.com/ddimension/sesa)
 - [Spike C: login with device](docs/spikes/spike-c-login-with-device.md), [ADR 0010](docs/adr/0010-quick-unlock-and-device-login.md) (quick unlock, device login, keyring)
 - [Integrations](docs/integration/generic.md) (Claude Code, Codex, OpenCode, Gemini), [ssh-agent](docs/integration/ssh-agent.md), [docker/git credential helpers](docs/integration/credential-helpers.md), [Vault API](docs/integration/vault-api.md), [Terraform](docs/integration/terraform.md), [remote hosts over SSH](docs/integration/remote-ssh.md)
 - [CLI reference](docs/cli.md)
-- Platforms in progress: [macOS port](docs/design/macos.md) ([ADR 0048](docs/adr/0048-macos-support.md), not released yet); evaluation of an [Android approver app](docs/design/android.md)
+- Platforms in progress: macOS (implemented, not released yet, manual tests pending: [installation](docs/install-macos.md), [ADR 0048](docs/adr/0048-macos-support.md), [plan](docs/design/macos.md), [manual test plan](docs/macos-testing.md)); evaluation of an [Android approver app](docs/design/android.md)
 - [Roadmap](docs/roadmap.md) (current status and how to resume, open decisions, platforms: macOS, Windows, WSL; backlog)
 - [Operations](docs/operations.md)
 - [Windows 11 support](docs/adr/0040-windows-11-support.md) and its [manual test plan](docs/windows-testing.md)

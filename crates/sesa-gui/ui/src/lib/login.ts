@@ -111,5 +111,5 @@ export function quickOutcome(s: LoginState, o: QuickUnlockOutcome): { state: Log
 
 /** Short label of a quick unlock method for buttons and tables. */
 export function quickLabel(m: QuickMethod): string {
-  return m === 'pin' ? 'PIN' : m === 'polkit' ? 'system authentication (polkit)' : m === 'hello' ? 'Windows Hello' : 'fingerprint';
+  return m === 'pin' ? 'PIN' : m === 'polkit' ? 'system authentication (polkit)' : m === 'hello' ? 'Windows Hello' : m === 'touch_id' ? 'Touch ID' : 'fingerprint';
 }

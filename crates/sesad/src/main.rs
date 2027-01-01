@@ -213,7 +213,11 @@ fn autostart(cli: &Cli) -> Result<(), String> {
         extra.push("--hub");
     }
     extra.extend(paths.iter().map(String::as_str));
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    // the program itself, not a symlink to it: inside the app bundle when it runs from there
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| e.to_string())?;
+    if let Some(why) = sesa_platform::app_bundle::temporary_location(&exe.to_string_lossy()) {
+        return Err(why.to_owned());
+    }
     let (plist, loaded) =
         sesad::autostart::install(kind, &exe, &extra).map_err(|e| e.to_string())?;
     if loaded {

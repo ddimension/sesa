@@ -78,6 +78,7 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # [quick_unlock]
 # enabled = false
 # method = "pin"                # "pin" | "polkit" | "fprint" | "hello" (Windows: "pin" or "hello" only)
+                                # | "touch_id" (macOS: "pin" or "touch_id" only)
 # lifetime_secs = 86400         # maximum age since the last FULL unlock (24 h)
 # max_pin_attempts = 5          # wrong PINs before the wrapped key is wiped
 
@@ -101,10 +102,13 @@ idle_lock_secs = 0            # lock after N seconds without access; 0 = off
 # cli_session_idle = "5m"       # ends the session after this long without a request, 30s..8h
 # methods = ["pin", "password", "polkit", "fprint"]   # order offered, restricted to what is available
 # gui_path = "/home/me/bin/sesa-gui"   # default: sesa-gui next to sesad
-# hello_confirm = "auto"        # Windows only: "auto" | true | false. An allowing decision needs a Windows Hello
-                                # check by sesad: auto = when Hello is set up, true = always (fail closed),
+# hello_confirm = "auto"        # Windows and macOS: "auto" | true | false. An allowing decision needs a Windows
+                                # Hello / Touch ID check by sesad: auto = when it is set up, true = always (fail closed),
                                 # false = never (approvals unprotected). Guarded: lowering it (ADR 0040 point 12).
 # gui_allow_ld_env = false      # accept the GUI although LD_PRELOAD/LD_AUDIT/LD_LIBRARY_PATH was set
+# macos_gui_requirement = 'identifier "org.sesa.gui" and certificate leaf = H"<SHA-1 of your certificate>"'
+                                # macOS only, development builds: replaces the built-in code signing requirement of
+                                # the GUI (the sesa certificate). A weak one lets other programs approve. Guarded.
 
 # ssh-agent (ADR 0012): sesad serves the OpenSSH agent protocol on a second socket
 # (default: ssh-agent.sock next to the daemon socket). Every signature needs an approval.

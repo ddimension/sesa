@@ -410,12 +410,8 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
                 .fix("see docs/howto.md \"Grant signature invalid\"; approve the access again, or `sesa grants rekey` after fixing the key item"),
         );
     }
-    if let Some(w) = d.info.as_ref().and_then(|i| i.hello_warning.clone()) {
-        v.push(
-            Check::warn("approver.hello", "approvals are not confirmed with Windows Hello")
-                .detail(w)
-                .fix("set up Windows Hello, or `[approver] hello_confirm` as documented"),
-        );
+    if let Some(i) = &d.info {
+        v.extend(device_confirm_check(i.hello_warning.clone(), cfg!(target_os = "macos")));
     }
     match (&d.info, &d.info_error) {
         (Some(i), _) => v.push(proc_check(i)),
@@ -429,6 +425,24 @@ fn daemon_checks(d: &Daemon, installed_sesad: Option<&str>) -> Vec<Check> {
         ),
     }
     v
+}
+
+/// Whether approvals are confirmed with Windows Hello or Touch ID, from the daemon's warning.
+/// On macOS the confirmed state is reported too: it shows that Touch ID is available and
+/// enrolled.
+pub(crate) fn device_confirm_check(warning: Option<String>, macos: bool) -> Option<Check> {
+    let id = "approver.hello";
+    let name = if macos { "Touch ID" } else { "Windows Hello" };
+    match warning {
+        Some(w) => Some(
+            Check::warn(id, format!("approvals are not confirmed with {name}"))
+                .detail(w)
+                .fix(format!("set up {name}, or `[approver] hello_confirm` as documented")),
+        ),
+        None => macos.then(|| {
+            Check::ok(id, "Touch ID is available and enrolled; approvals are confirmed with it")
+        }),
+    }
 }
 
 /// Running daemon against the CLI and the `sesad` file that would be started.

@@ -807,7 +807,7 @@ pub(crate) async fn connection(
             start_ticks: 0,
         })
     } else if matches!(role, Role::Approver) {
-        Some(inner.classify_approver(peer.pid).await)
+        Some(inner.classify_approver(&peer).await)
     } else {
         None
     };

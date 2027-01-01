@@ -777,8 +777,35 @@ pub fn autostart_entry(exe: &str) -> String {
     )
 }
 
+/// macOS: content of the launch agent that starts the GUI in the menu bar at login.
+#[cfg(any(target_os = "macos", test))]
+fn launch_agent_plist(exe: &str) -> String {
+    let exe = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+         <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \
+         \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+         <plist version=\"1.0\">\n<dict>\n\
+         <key>Label</key>\n<string>org.sesa.gui</string>\n\
+         <key>ProgramArguments</key>\n<array>\n<string>{exe}</string>\n\
+         <string>--background</string>\n</array>\n\
+         <key>RunAtLoad</key>\n<true/>\n\
+         <key>LimitLoadToSessionType</key>\n<string>Aqua</string>\n\
+         </dict>\n</plist>\n"
+    )
+}
+
 /// Where this user's autostart entry lives.
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn autostart_file() -> Res<PathBuf> {
+    crate::os::home_dir()
+        .filter(|h| h.is_absolute())
+        .map(|h| h.join("Library/LaunchAgents/org.sesa.gui.plist"))
+        .ok_or_else(|| "cannot determine the LaunchAgents directory (no HOME)".to_owned())
+}
+
+/// Where this user's autostart entry lives.
+#[cfg(not(any(windows, target_os = "macos")))]
 fn autostart_file() -> Res<PathBuf> {
     autostart_path(
         std::env::var("XDG_CONFIG_HOME").ok().as_deref(),
@@ -822,11 +849,22 @@ pub fn autostart_set(enabled: bool) -> Res<()> {
     let path = autostart_file()?;
     if enabled {
         let exe = std::env::current_exe().map_err(err)?;
+        // macOS reports the path that was started, which can be a symlink into the app bundle
+        #[cfg(target_os = "macos")]
+        let exe = exe.canonicalize().map_err(err)?;
         let exe = exe.to_str().ok_or("executable path is not valid UTF-8")?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(err)?;
         }
-        std::fs::write(&path, autostart_entry(exe)).map_err(err)
+        #[cfg(target_os = "macos")]
+        if let Some(why) = sesa_platform::app_bundle::temporary_location(exe) {
+            return Err(why.to_owned());
+        }
+        #[cfg(target_os = "macos")]
+        let entry = launch_agent_plist(exe);
+        #[cfg(not(target_os = "macos"))]
+        let entry = autostart_entry(exe);
+        std::fs::write(&path, entry).map_err(err)
     } else {
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(()),
@@ -1279,6 +1317,16 @@ mod tests {
         let t = autostart_entry("/home/u/bin/sesa-gui");
         assert!(t.contains("Exec=/home/u/bin/sesa-gui --background\n"));
         assert!(autostart_entry("/a b/sesa-gui").contains("Exec=\"/a b/sesa-gui\" --background"));
+    }
+
+    #[test]
+    fn launch_agent_starts_in_the_background() {
+        let p = launch_agent_plist("/Applications/a&b<.app/Contents/MacOS/sesa-gui");
+        assert!(
+            p.contains("<string>/Applications/a&amp;b&lt;.app/Contents/MacOS/sesa-gui</string>")
+        );
+        assert!(p.contains("<string>--background</string>"));
+        assert!(p.contains("<key>RunAtLoad</key>\n<true/>"));
     }
 
     #[test]

@@ -20,6 +20,20 @@ The same GUI runs on Windows ([ADR 0040](adr/0040-windows-11-support.md)) with t
 - **Installation:** the MSI ([operations](operations.md#install-upgrade-and-remove-on-windows)). The GUI writes no log file; redirect its stderr to capture messages.
 - **Hardening:** restricted process, token and thread DACLs, no crash dumps, no extension point DLLs, `WEBVIEW2_*` variables ignored ([threat model](security/threat-model.md)).
 
+## macOS
+
+The same GUI runs on macOS 13 or newer with WKWebView ([ADR 0048](adr/0048-macos-support.md), [installation](install-macos.md); not released yet, not yet clicked through on a real Mac). The sections below describe Linux; the differences are:
+
+- **Menu bar** item with a template icon (with a dot while requests wait). The app is an accessory app: a Dock icon only while the dashboard is open.
+- **Approval window:** on all Spaces and over full-screen apps, above other windows, without taking the keyboard focus; click it to type in it.
+- **Menus:** the standard app and Edit menus, so that Cmd-C and Cmd-V work in text fields.
+- **Autostart:** "Start sesa-gui in the menu bar when I log in" writes `~/Library/LaunchAgents/org.sesa.gui.plist`.
+- **sesad:** the GUI takes the `sesad` inside `sesa.app` first. The daemon opens the app (`open -g`) when a request waits, no approver is connected and the app does not run yet. Opening the running app shows the approval window if something waits, else the dashboard; just after the start or without a connection to `sesad` the dashboard does not ask for the keyboard focus itself.
+- **Trust:** the daemon accepts the GUI only with the sesa code signature ([operations](operations.md#sesad-on-macos-adr-0048)).
+- **Touch ID:** quick unlock (`touch_id`) and, with `approver.hello_confirm`, confirmation of approvals; the dialog is shown for `sesad`'s question, cancelling leaves the request pending. polkit, fingerprint (`fprint`) and Windows Hello are not offered.
+- **Enrollment on a hub** (attach wizard): Terminal opens with a temporary `.command` file that runs `ssh -t`.
+- **Updates:** notify only; the banner asks to replace `sesa.app` with the one from the new DMG and to restart the daemon.
+
 ## Application windows
 
 | Window | Opens | Content |

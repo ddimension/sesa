@@ -179,6 +179,39 @@ pub fn bundle_runs_on(arch: &str) -> bool {
     }
 }
 
+/// Where the installer of this system puts the Linux binaries, relative to the directory of the
+/// program: `remote/` next to it (Windows MSI, macOS tarball) and, on macOS, `Resources/remote/`
+/// of the app bundle.
+#[cfg(any(windows, target_os = "macos", test))]
+fn shipped_dirs_of(exe_dir: &Path) -> Vec<PathBuf> {
+    let mut v = vec![exe_dir.join("remote").join(BUNDLE_DIR)];
+    // sesa.app/Contents/MacOS/sesa -> sesa.app/Contents/Resources/remote
+    let contents = exe_dir.parent().filter(|_| exe_dir.ends_with("MacOS"));
+    if let Some(contents) = contents.filter(|c| c.ends_with("Contents")) {
+        v.push(contents.join("Resources/remote").join(BUNDLE_DIR));
+    }
+    v
+}
+
+/// [`shipped_dirs_of`] the running program.
+#[cfg(any(windows, target_os = "macos"))]
+fn shipped_dirs() -> Vec<PathBuf> {
+    let Ok(exe) = std::env::current_exe() else {
+        return Vec::new();
+    };
+    // macOS reports the path that was started, which can be a symlink in `PATH` to the program
+    // inside the app bundle.
+    #[cfg(target_os = "macos")]
+    let exe = exe.canonicalize().unwrap_or(exe);
+    exe.parent().map_or_else(Vec::new, shipped_dirs_of)
+}
+
+/// The Linux packages have fixed places ([`source_candidates`]).
+#[cfg(not(any(windows, target_os = "macos")))]
+const fn shipped_dirs() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// Candidate directories, first match wins. The Unix system paths are never used on Windows:
 /// `\vol\...` and `\usr\...` there are directories any local user can create.
 pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
@@ -190,11 +223,8 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     if let Some(d) = std::env::var_os("SESA_REMOTE_BIN_DIR") {
         v.push(PathBuf::from(d));
     }
-    // Windows: next to the installed programs (the desktop does not run these binaries).
-    #[cfg(windows)]
-    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
-        v.push(d.join("remote").join(BUNDLE_DIR));
-    }
+    // Windows and macOS: shipped with the installed programs (which do not run these binaries).
+    v.extend(shipped_dirs());
     let root = std::env::var_os("SESA_RELEASE_ROOT").map(PathBuf::from);
     #[cfg(unix)]
     let root = root.or_else(|| Some(PathBuf::from("/vol/release/sesa")));
@@ -286,19 +316,14 @@ const fn run_version(_dir: &Path) -> Option<String> {
     None
 }
 
-/// The Linux payload the Windows installer ships in `remote\linux-x86_64-musl` next to `sesa.exe`
-/// is built from the same release as this program, so it carries this program's version.
+/// The Linux payload shipped with this program ([`shipped_dirs`]) is built from the same release,
+/// so it carries this program's version.
 fn bundled_version(dir: &Path) -> Option<String> {
-    if !cfg!(windows) {
-        return None;
-    }
-    let exe_dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-    let bundled = exe_dir.join("remote").join(BUNDLE_DIR);
-    let same = match (dir.canonicalize(), bundled.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    };
-    same.then(|| env!("CARGO_PKG_VERSION").to_owned())
+    let dir = dir.canonicalize().ok()?;
+    shipped_dirs()
+        .iter()
+        .any(|b| b.canonicalize().is_ok_and(|b| b == dir))
+        .then(|| env!("CARGO_PKG_VERSION").to_owned())
 }
 
 /// Loads `sesa` and `sesad` from the first candidate directory that has both, and checks them
@@ -369,6 +394,20 @@ pub const RESTART_RELAY: &str = "pkill -u \"$(id -u)\" -x sesad >/dev/null 2>&1 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shipped_binaries_are_beside_the_program_or_in_the_app_bundle() {
+        let app = Path::new("/Applications/sesa.app/Contents");
+        assert_eq!(
+            shipped_dirs_of(&app.join("MacOS")),
+            [
+                app.join("MacOS/remote").join(BUNDLE_DIR),
+                app.join("Resources/remote").join(BUNDLE_DIR),
+            ]
+        );
+        let plain = Path::new("/opt/sesa");
+        assert_eq!(shipped_dirs_of(plain), [plain.join("remote").join(BUNDLE_DIR)]);
+    }
+
     use super::*;
 
     #[cfg(unix)]

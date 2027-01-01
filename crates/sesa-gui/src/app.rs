@@ -22,9 +22,17 @@ use crate::pages::{self, Logins};
 use crate::windows;
 
 /// PNG of the tray icon when nothing waits.
+#[cfg(not(target_os = "macos"))]
 const ICON_IDLE: &[u8] = include_bytes!("../icons/tray.png");
 /// PNG of the tray icon while something waits for the user.
+#[cfg(not(target_os = "macos"))]
 const ICON_PENDING: &[u8] = include_bytes!("../icons/tray-pending.png");
+/// macOS menu bar: a template image (only its alpha counts, the system picks the colour).
+#[cfg(target_os = "macos")]
+const ICON_IDLE: &[u8] = include_bytes!("../icons/tray-template.png");
+/// Template image with a dot, while something waits for the user.
+#[cfg(target_os = "macos")]
+const ICON_PENDING: &[u8] = include_bytes!("../icons/tray-pending-template.png");
 
 /// Handles of the tray that are updated after creation.
 struct TrayParts {
@@ -99,6 +107,10 @@ impl TauriSink {
         });
         let icon = if n > 0 || config { ICON_PENDING } else { ICON_IDLE };
         if let Ok(img) = Image::from_bytes(icon) {
+            // macOS: plain `set_icon` would drop the template flag.
+            #[cfg(target_os = "macos")]
+            let _ = t.tray.set_icon_templated(Some(img));
+            #[cfg(not(target_os = "macos"))]
             let _ = t.tray.set_icon(Some(img));
         }
     }
@@ -281,8 +293,12 @@ fn build_tray(app: &AppHandle, sink: &TauriSink) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&pending, &reopen, &dash, &lock, &sep, &quit])?;
-    let tray = TrayIconBuilder::with_id("sesa")
-        .icon(Image::from_bytes(ICON_IDLE)?)
+    let builder = TrayIconBuilder::with_id("sesa");
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(Image::from_bytes(ICON_IDLE)?);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(Image::from_bytes(ICON_IDLE)?);
+    let tray = builder
         .tooltip(tooltip(0, false))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -322,6 +338,11 @@ pub fn run(background: bool) {
     // The updater only installs, and only the MSI: the notification is our own fetch (ADR 0041).
     #[cfg(windows)]
     let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    // The standard menu (About, Hide, Quit, Edit with Cut/Copy/Paste, Window) also works for an
+    // accessory app: without its Edit menu a WKWebView has no clipboard shortcuts. A start by
+    // the daemon must not take the keyboard from the program the user is typing in.
+    #[cfg(target_os = "macos")]
+    let builder = builder.enable_macos_default_menu(true).activate_ignoring_other_apps(false);
     let result = builder
         .invoke_handler(tauri::generate_handler![
             commands::connection,
@@ -481,7 +502,20 @@ pub fn run(background: bool) {
         })
         .build(tauri::generate_context!())
         .map(|app| {
-            app.run(|_app, event| {
+            #[cfg(target_os = "macos")]
+            let app = {
+                let mut app = app;
+                crate::macos::prepare(&mut app);
+                app
+            };
+            app.run(|handle, event| {
+                // macOS: the running app was opened again (Finder, Dock, `open -a sesa`).
+                #[cfg(target_os = "macos")]
+                if let RunEvent::Reopen { has_visible_windows: false, .. } = event {
+                    crate::macos::reopened(handle);
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = handle;
                 // Closing the last window keeps the app (tray, notifications) running; only
                 // the explicit Quit exits.
                 if let RunEvent::ExitRequested { api, code, .. } = event

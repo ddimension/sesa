@@ -59,6 +59,9 @@ pub fn find_sesad(
         return Some(PathBuf::from(p));
     }
     let name = format!("sesad{}", std::env::consts::EXE_SUFFIX);
+    // macOS reports the path that was started: a symlink in `PATH` leads into the app bundle.
+    #[cfg(target_os = "macos")]
+    let current_exe = current_exe.map(|e| e.canonicalize().unwrap_or(e));
     let next_to =
         current_exe.and_then(|e| e.parent().map(|d| d.join(&name))).filter(|p| p.is_file());
     next_to.or_else(|| {

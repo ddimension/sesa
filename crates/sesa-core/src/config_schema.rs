@@ -356,8 +356,11 @@ const fn k_inbox_open() -> SettingKind {
 fn k_hello() -> SettingKind {
     SettingKind::Enum {
         options: opts(&[
-            ("auto", "when Windows Hello is set up on this machine"),
-            ("true", "always; nothing can be allowed while Windows Hello cannot be used"),
+            ("auto", "when Windows Hello / Touch ID is set up on this machine"),
+            (
+                "true",
+                "always; nothing can be allowed while Windows Hello / Touch ID cannot be used",
+            ),
             ("false", "never; approvals are not protected against programs of your user"),
         ]),
     }
@@ -474,6 +477,7 @@ fn k_quick_method() -> SettingKind {
             ("polkit", "polkit authentication"),
             ("fprint", "fingerprint reader"),
             ("hello", "Windows Hello (Windows only)"),
+            ("touch_id", "Touch ID (macOS only)"),
         ]),
     }
 }
@@ -737,9 +741,16 @@ const DEFS: &[Def] = &[
         "Accept the GUI although LD_PRELOAD, LD_AUDIT or LD_LIBRARY_PATH was set in its environment.",
     ),
     def(
+        "approver.macos_gui_requirement",
+        k_text,
+        "macOS only: code signing requirement for the GUI instead of the sesa certificate (development builds). A weak requirement lets other programs approve.",
+    )
+    .null("the sesa signing certificate")
+    .host(),
+    def(
         "approver.hello_confirm",
         k_hello,
-        "Windows only: confirm every decision that grants access with Windows Hello.",
+        "Windows and macOS: confirm every decision that grants access with Windows Hello / Touch ID.",
     ),
     // quick unlock
     def(
