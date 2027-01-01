@@ -3009,7 +3009,13 @@ async fn ssh_su_secrets_and_files_travel_in_a_private_directory_and_never_throug
     assert!(lines[1].starts_with("pw=") && lines[1].contains("<concealed by sesa>"), "{lines:?}");
     assert_eq!(lines[2], "1");
     assert!(!o.stdout.contains(secrets::PASSWORD) && !o.stderr.contains(secrets::PASSWORD));
-    assert!(o.warnings.is_empty(), "{:?}", o.warnings);
+    // macOS has no user tmpfs: the local staging directory is on disk, which sesa says.
+    let unexpected: Vec<_> = o
+        .warnings
+        .iter()
+        .filter(|w| !(cfg!(target_os = "macos") && w.contains("is not a tmpfs/ramfs")))
+        .collect();
+    assert!(unexpected.is_empty(), "{:?}", o.warnings);
     // the rendered file arrived with the real value
     let copy = std::fs::read_to_string(format!("{}.copy", rec.display())).unwrap();
     assert_eq!(copy, format!("db_password={}\nmode=prod\n", secrets::PASSWORD));
