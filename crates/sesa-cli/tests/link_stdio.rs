@@ -509,6 +509,52 @@ async fn only_the_users_ssh_configuration_and_stdio_mode_are_accepted() {
 /// Answers every verification with the same result and keeps the messages.
 struct Hello(bool, std::sync::Mutex<Vec<String>>);
 
+/// Not set up on this machine (no sensor, nothing enrolled): every verification fails.
+struct NoHello(std::sync::Mutex<usize>);
+
+#[async_trait::async_trait]
+impl sesad::consent::ConsentVerifier for NoHello {
+    async fn verify(&self, _message: &str) -> sesad::consent::Consent {
+        *self.0.lock().unwrap() += 1;
+        sesad::consent::Consent::Unavailable("no sensor".into())
+    }
+
+    async fn availability(&self) -> sesad::consent::Availability {
+        sesad::consent::Availability::Absent("no sensor".into())
+    }
+}
+
+/// `hello_confirm = "auto"` goes on without a verification that is not set up: the presence
+/// rules apply, as without a verifier. `true` still demands it, `false` never asks.
+#[tokio::test]
+async fn an_absent_verification_follows_hello_confirm() {
+    for (setting, code, text, asked) in [
+        ("\"auto\"", ErrorCode::PresenceRequired, "sesa remote add", 0),
+        ("false", ErrorCode::PresenceRequired, "sesa remote add", 0),
+        ("true", ErrorCode::Forbidden, "no sensor", 1),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let ssh = fake_ssh(tmp.path(), &run_sesa());
+        let fwd = tmp.path().join("fwd");
+        let hello = std::sync::Arc::new(NoHello(std::sync::Mutex::default()));
+        let verifier = hello.clone();
+        let program = ssh.as_os_str().to_owned();
+        let config = stdio_config_with_presence()
+            .replace("[approver]\n", &format!("[approver]\nhello_confirm = {setting}\n"));
+        assert!(config.contains("hello_confirm"), "{config}");
+        let desk = H::start_opts(&config, MockFactory::new().unlocked(), None, |o| {
+            o.hub.ssh_program = program;
+            o.consent = Some(verifier);
+        })
+        .await;
+        let mut ap = desk.approver().await;
+        let r = ap.call(set_link(&fwd)).await;
+        assert!(is_error(&r, code, text), "{setting}: {r:?}");
+        assert_eq!(*hello.0.lock().unwrap(), asked, "{setting}");
+        assert_eq!(links(&mut ap).await, [] as [sesa_ipc::proto::RemoteLinkInfo; 0]);
+    }
+}
+
 #[async_trait::async_trait]
 impl sesad::consent::ConsentVerifier for Hello {
     async fn verify(&self, message: &str) -> sesad::consent::Consent {

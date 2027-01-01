@@ -28,6 +28,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Changed
 
 - `[approver] hello_confirm` now also applies to macOS (Touch ID).
+- Setting up a remote link (`sesa link-stdio`) follows `[approver] hello_confirm` like approvals: with `false`, or `auto` while Windows Hello or Touch ID is not set up, a caller without a presence session now gets "presence required" (use the GUI or `sesa approver unlock`) instead of a Hello dialog or a refusal.
 - Request review: `ps e`/`ps eww` (BSD-style, prints the environment of processes) and `ps -E`
   are flagged on every platform and in ssh commands, not only for local commands.
 - `ssh_copy` / `sesa scp` show the errors of ssh (scp runs with `LogLevel=ERROR` instead of `-q`),

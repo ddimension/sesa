@@ -44,8 +44,8 @@ default_renew_secs = 3600
 approval_timeout_secs = 120
 "#;
 
-/// macOS never trusts the GUI until its code signature is checked (ADR 0048): the installed
-/// GUI is a CLI approver there.
+/// macOS trusts the GUI only with the sesa code signature (ADR 0048), which the test binary
+/// lacks: the installed GUI is a CLI approver there.
 const GUI_TRUSTED: bool = !cfg!(target_os = "macos");
 
 async fn raw_approver(h: &H) -> Client {
@@ -264,9 +264,11 @@ async fn gui_classification_by_executable() {
         assert_eq!(info.class, ApproverClassInfo::Cli);
         let audit = h.daemon.audit_tail(100);
         assert!(
-            audit
-                .iter()
-                .any(|e| { e.detail.as_deref().is_some_and(|d| d.contains("SignatureUnchecked")) }),
+            audit.iter().any(|e| {
+                e.detail
+                    .as_deref()
+                    .is_some_and(|d| d.contains("not trusted as GUI approver: SignatureInvalid("))
+            }),
             "{audit:?}"
         );
     }

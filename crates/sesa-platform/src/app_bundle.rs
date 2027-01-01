@@ -20,7 +20,9 @@ pub fn temporary_location(exe: &str) -> Option<&'static str> {
 /// `sesa-gui` inside the app in `/Applications` and in `~/Applications` of `home`.
 #[must_use]
 pub fn installed_guis_in(home: Option<PathBuf>) -> Vec<PathBuf> {
-    let user = home.filter(|h| h.is_absolute()).map(|h| h.join("Applications"));
+    // `has_root`, not `is_absolute`: these are macOS paths, which lack the drive letter that
+    // Windows (where the tests run too) asks of an absolute path.
+    let user = home.filter(|h| h.has_root()).map(|h| h.join("Applications"));
     std::iter::once(PathBuf::from("/Applications"))
         .chain(user)
         .map(|d| d.join("sesa.app/Contents/MacOS/sesa-gui"))
@@ -61,5 +63,6 @@ mod tests {
             ]
         );
         assert_eq!(installed_guis_in(None).len(), 1);
+        assert_eq!(installed_guis_in(Some(PathBuf::from("relative"))).len(), 1);
     }
 }

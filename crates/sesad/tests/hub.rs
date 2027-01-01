@@ -111,7 +111,14 @@ fn config(fake: &Fake, gateways: &[(&str, &str)]) -> String {
     c
 }
 
+/// Time after which a running ssh counts as connected.
+const UP_GRACE: Duration = Duration::from_millis(300);
+
 async fn start_hub(fake: &Fake, gateways: &[(&str, &str)]) -> H {
+    start_hub_with_grace(fake, gateways, UP_GRACE).await
+}
+
+async fn start_hub_with_grace(fake: &Fake, gateways: &[(&str, &str)], up_grace: Duration) -> H {
     let program = fake.program();
     H::start_opts(&config(fake, gateways), MockFactory::new().unlocked(), None, move |o| {
         o.hub_mode = true;
@@ -119,7 +126,7 @@ async fn start_hub(fake: &Fake, gateways: &[(&str, &str)]) -> H {
             ssh_program: program.into(),
             backoff_min: Duration::from_millis(100),
             backoff_max: Duration::from_millis(400),
-            up_grace: Duration::from_millis(300),
+            up_grace,
             stable_after: Duration::from_secs(30),
             ..HubTunables::default()
         };
@@ -236,7 +243,9 @@ async fn tunnel_starts_with_strict_arguments_and_reports_up() {
 async fn failing_tunnel_backs_off_and_recovers() {
     let fake = Fake::new();
     fake.fail_with(Some("sesa@gw1: Permission denied (publickey)."));
-    let h = start_hub(&fake, &[("gw1", "shared")]).await;
+    // The failing fake has to exit within the grace time, or the attempt counts as connected:
+    // starting its interpreter can take more than 300 ms on a loaded CI runner.
+    let h = start_hub_with_grace(&fake, &[("gw1", "shared")], Duration::from_secs(5)).await;
     let mut ap = h.approver().await;
     // Several failed attempts with a growing back-off, the reason is visible.
     wait_for(|| fake.calls().len() >= 3).await;

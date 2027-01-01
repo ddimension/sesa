@@ -436,8 +436,9 @@ impl Inner {
 
     /// A new or changed link makes the daemon run ssh on every start, outside any sandbox of the
     /// caller, so the approver secret alone is not enough: a presence session of the CLI (or the
-    /// GUI), else a Windows Hello confirmation. Setting an identical record again (the upgrade
-    /// restart) needs nothing.
+    /// GUI), else a Windows Hello / Touch ID confirmation. Where approvals are confirmed too
+    /// ([`Inner::hello_required`]), a presence session does not replace the confirmation.
+    /// Setting an identical record again (the upgrade restart) needs nothing.
     async fn remote_link_gate(
         self: &Arc<Self>,
         conn: &Conn,
@@ -456,10 +457,12 @@ impl Inner {
             ));
         }
         let proven = self.approver_gate(conn, &Request::RemoteLinks).is_ok();
-        let verifier = self.consent.clone();
-        if proven && !self.hello_required().await {
+        // the same decision as for approvals: without one, only the presence rules apply
+        let required = self.hello_required().await;
+        if proven && !required {
             return Ok(());
         }
+        let verifier = self.consent.clone().filter(|_| required);
         let cli_off = !self.cfg().approver.cli;
         let Some(verifier) = verifier else {
             if cli_off && matches!(ac.class, Class::Cli) {
