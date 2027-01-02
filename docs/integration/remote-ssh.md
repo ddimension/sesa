@@ -25,12 +25,14 @@ What it does, in order (every step is idempotent; run it again to repair a half-
 6. **Prune:** after the pairing session ended, runs `sesa relay prune` on the host (non-forwarding ssh session) to remove the forward socket the session may have left behind; a failure is only a warning.
 7. **Record** in `<state dir>/remotes.json`.
 
+A host whose sesa comes from its package manager or runs as a systemd user unit (a "managed" host) keeps it: `add` copies no binaries (`--install` does so anyway), pairs the host's own sesa, and `upgrade` refuses it. Update it there. `status` reports a leftover copy in the bin dir (`stale_bin_copy`); remove it on the host.
+
 Afterwards open the forward with a normal `ssh build` (the managed block adds the `RemoteForward`) and run agents there. Manage the remotes:
 
 ```bash
 sesa remote list                     # records + pairing, trust, last seen, "upgrade available" (JSON: daemon_state running|not_running|presence_required)
 sesa remote status [build]           # ssh check: reachable, remote version vs local, forward live, relay status
-sesa remote upgrade build | --all    # copy newer static binaries, restart the relay on the host
+sesa remote upgrade build | --all    # copy newer static binaries, restart the relay of that bin dir (not for packaged hosts)
 sesa remote remove build [--uninstall] [--keep-pairing]
 ```
 

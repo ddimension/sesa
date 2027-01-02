@@ -1064,6 +1064,25 @@ fn forward_hint(stderr: &str) -> Option<&'static str> {
         .then_some("the hub's approver socket was refused or is missing (check `--socket-path` of `sesa hub attach`: headless hub /run/sesa-approvers/approver.sock, desktop hub $XDG_RUNTIME_DIR/sesa/approver.sock)")
 }
 
+/// Rounds (each up to 10 s of waiting) without an answer from the forward socket after which a
+/// running ssh is replaced.
+const DEAF_ROUNDS: u32 = 2;
+
+/// Whether the ssh of a link is to be replaced: it runs, but its forward socket did not accept a
+/// connection for [`DEAF_ROUNDS`] rounds in a row (e.g. the socket file was replaced under it).
+const fn forward_is_deaf(ssh_running: bool, unanswered: u32) -> bool {
+    ssh_running && unanswered >= DEAF_ROUNDS
+}
+
+/// `msg` with the [`forward_hint`] of `stderr`, once: a retry can hand in a message that already
+/// carries it.
+fn with_forward_hint(msg: String, stderr: &str) -> String {
+    match forward_hint(stderr) {
+        Some(h) if !msg.contains(h) => format!("{msg} ({h})"),
+        _ => msg,
+    }
+}
+
 /// The supervised ssh process and what it printed.
 struct SshProc {
     /// ssh process.
@@ -1110,6 +1129,8 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
     }
     let mut ssh: Option<SshProc> = None;
     let mut failures = 0u32;
+    // Rounds in a row in which the forward socket of the running ssh did not answer.
+    let mut unanswered = 0u32;
     let t = inner.hub.tunables.clone();
     if let Some(dir) = link.socket.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1127,6 +1148,7 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
                     let msg = p.reap().await;
                     inner.link_failed(&link, &msg);
                 }
+                unanswered = 0;
                 let _ = std::fs::remove_file(&link.socket);
                 let mut cmd = ssh_command(&t.ssh_program, &ssh_alias(&link.rec.name));
                 // stderr is piped (Windows: overlapped, as ssh needs it)
@@ -1171,6 +1193,11 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        // Only a socket file that exists and does not answer counts: while ssh still connects
+        // (slow network, a passphrase or an approval) the file is not there yet.
+        let deaf_round = stream.is_none() && link.socket.exists();
+        unanswered = if deaf_round { unanswered + 1 } else { 0 };
+        restart_if_deaf(&inner, &link, &mut ssh, unanswered).await;
         let session_started = std::time::Instant::now();
         let outcome = if let Some(s) = stream {
             session(&inner, &link, s).await
@@ -1202,6 +1229,18 @@ async fn supervise(inner: Arc<Inner>, link: Arc<Link>) {
     }
 }
 
+/// Ends the ssh of a link whose forward is deaf ([`forward_is_deaf`]); the next round removes the
+/// socket and starts a fresh one. Links without an ssh of ours are left alone.
+async fn restart_if_deaf(inner: &Inner, link: &Link, ssh: &mut Option<SshProc>, unanswered: u32) {
+    let running = ssh.as_mut().is_some_and(|p| p.child.try_wait().ok().flatten().is_none());
+    if forward_is_deaf(running, unanswered)
+        && let Some(p) = ssh.take()
+    {
+        p.reap().await;
+        inner.link_failed(link, "the forward socket stopped answering; ssh restarted");
+    }
+}
+
 /// Records how a session ended and returns how long to wait before the next one.
 fn after_session(
     inner: &Arc<Inner>,
@@ -1223,8 +1262,8 @@ fn after_session(
             true
         }
         Err((state, mut msg)) => {
-            if let Some(h) = ssh_printed.and_then(forward_hint) {
-                msg = format!("{msg} ({h})");
+            if let Some(printed) = ssh_printed {
+                msg = with_forward_hint(msg, printed);
             }
             let mut s = link.st();
             s.state = state;
@@ -1591,6 +1630,26 @@ mod link_tests {
         let h = forward_hint("channel 2: open failed: connect failed: No such file or directory");
         assert!(h.unwrap().contains("--socket-path"));
         assert!(forward_hint("something else").is_none());
+    }
+
+    #[test]
+    fn a_running_ssh_with_a_deaf_forward_is_restarted() {
+        assert!(!forward_is_deaf(true, 0));
+        assert!(!forward_is_deaf(true, DEAF_ROUNDS - 1));
+        assert!(forward_is_deaf(true, DEAF_ROUNDS));
+        // an ssh that ended is handled by the loop itself
+        assert!(!forward_is_deaf(false, DEAF_ROUNDS + 3));
+    }
+
+    #[test]
+    fn the_forward_hint_is_added_once() {
+        let printed = "channel 2: open failed: connect failed: No such file or directory";
+        let mut msg = "connection to the hub failed: reset".to_owned();
+        for _ in 0..3 {
+            msg = with_forward_hint(msg, printed);
+        }
+        assert_eq!(msg.matches("approver socket was refused").count(), 1);
+        assert_eq!(with_forward_hint("x".into(), "other"), "x");
     }
 
     #[test]

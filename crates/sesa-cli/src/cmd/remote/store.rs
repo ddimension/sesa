@@ -25,6 +25,15 @@ pub struct Remote {
     /// Remote `sesad --version` text (build version), `None` when unknown.
     #[serde(default)]
     pub version: Option<String>,
+    /// When `version` was read from the host; `None`: the version of the last install.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<DateTime<Utc>>,
+    /// The host looks after its sesa itself (package or systemd): no upgrade from here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
+    /// A copy of the binaries lies next to the installation the managed host uses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale_bin_copy: bool,
     /// Agent id of the paired relay on this desktop.
     #[serde(default)]
     pub relay_id: Option<String>,
@@ -115,6 +124,9 @@ mod tests {
             bin_dir: "/home/u/.local/bin".into(),
             forward_dir: "/tmp/sesa-u".into(),
             version: Some("0.0.1+a".into()),
+            checked_at: None,
+            managed: false,
+            stale_bin_copy: false,
             relay_id: None,
             added_at: Utc::now(),
             link: None,

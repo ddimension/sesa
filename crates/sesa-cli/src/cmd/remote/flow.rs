@@ -97,9 +97,8 @@ fn valid_token(s: &str, what: &str) -> Res<()> {
 }
 
 /// Last word of a `--version` output, which is the version number.
-#[expect(clippy::ref_option, reason = "callers hold an `Option<String>` and pass it by reference")]
-fn short_ver(v: &Option<String>) -> Option<String> {
-    v.as_deref().and_then(|s| s.split_whitespace().last()).map(str::to_owned)
+fn short_ver(v: Option<&str>) -> Option<String> {
+    v.and_then(|s| s.split_whitespace().last()).map(str::to_owned)
 }
 
 // ---------------------------------------------------------------- local ssh files
@@ -489,7 +488,7 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
     let t = transport(ctx, &host, c.ssh_config.as_deref());
 
     // 1. Probe.
-    let p = probe::probe(&t, &bin_arg).map_err(|e| {
+    let mut p = probe::probe(&t, &bin_arg).map_err(|e| {
         err(e).hint(format!(
             "check that `ssh {host}` works without a prompt (key or agent; accept the host key once with a normal `ssh {host}`)"
         ))
@@ -506,6 +505,9 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         p.sesa_version.as_deref().unwrap_or("not installed"),
         p.sesad_version.as_deref().unwrap_or("not installed"),
     );
+    if p.host_version() != p.sesad_version.as_deref() {
+        let _ = write!(detail, "\nsesad in use: {}", p.host_version().unwrap_or("?"));
+    }
     let mut sshd_warning: Option<String> = None;
     match (&p.sshd_streamlocalbindunlink, &p.sshd_allowstreamlocalforwarding) {
         (None, None) => {
@@ -535,19 +537,44 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         rep.step("sshd_streamlocalbindunlink", "warning", w, None);
     }
 
+    if p.stale_bin_copy() {
+        rep.step("stale_bin_copy", "warning", &probe::stale_copy_message(&host), None);
+    }
+
     // 2. Binaries.
+    // A managed host keeps its own sesa unless the user insists with `--install` (`--yes` alone
+    // does not).
+    let keep_own = p.managed() && !a.install;
     let src = probe::load_source(c.source.as_deref());
     let mut installed_version: Option<String> = None;
     let mut do_install = false;
     match (&src, a.no_install) {
+        _ if keep_own => {
+            if p.host_version().is_none() && p.sesa_in_path.is_none() {
+                return Err(err(format!(
+                    "{host}: {}, but no sesa was found there; repair it there or pass --install",
+                    probe::managed_message(&host)
+                )));
+            }
+            rep.step(
+                "install",
+                "warning",
+                &format!(
+                    "binaries not copied: {} (--install copies them anyway)",
+                    probe::managed_message(&host)
+                ),
+                None,
+            );
+            installed_version = short_ver(p.host_version());
+        }
         (_, true) => {
-            if p.sesad_version.is_none() && p.sesa_in_path.is_none() {
+            if p.host_version().is_none() && p.sesa_in_path.is_none() {
                 return Err(err("sesa is not installed on the host and --no-install was given"));
             }
             rep.step("install", "skipped", "binaries: --no-install", None);
         }
         (Err(e), false) => {
-            if p.sesad_version.is_some() {
+            if p.host_version().is_some() {
                 rep.step(
                     "install",
                     "warning",
@@ -559,13 +586,39 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
             }
         }
         (Ok(s), false) => {
-            let rel = ver::relation(p.sesad_version.as_deref(), &s.version);
+            let rel = ver::relation(p.host_version(), &s.version);
             let sha_diff = s.files.iter().any(|(n, _, sha)| {
                 (if *n == "sesa" { &p.sesa_sha } else { &p.sesad_sha }).as_deref()
                     != Some(sha.as_str())
             });
-            do_install = rel != ver::Relation::Newer && (rel.needs_upgrade() || sha_diff);
+            // a newer copy in the bin dir is not overwritten either
+            let newer_copy = p.sesad_version.is_some()
+                && ver::relation(p.sesad_version.as_deref(), &s.version) == ver::Relation::Newer;
+            let newer = rel == ver::Relation::Newer || newer_copy;
+            do_install = !newer && (rel.needs_upgrade() || sha_diff);
+            let gate = probe::source_gate(
+                &s.version,
+                s.explicit,
+                p.host_version(),
+                &sesa_core::version::current(),
+            );
             if do_install {
+                match gate {
+                    probe::Gate::Refuse(m) => return Err(err(format!("{host}: {m}"))),
+                    probe::Gate::Warn(m) => rep.step("source", "warning", &m, None),
+                    probe::Gate::Allow => {}
+                }
+                if p.managed() {
+                    rep.step(
+                        "managed",
+                        "warning",
+                        &format!(
+                            "installing anyway (--install): {}",
+                            probe::managed_message(&host)
+                        ),
+                        None,
+                    );
+                }
                 if !probe::bundle_runs_on(&p.arch) {
                     return Err(err(format!(
                         "the static binaries here ({}) do not run on {host} ({}); install sesa there by hand and use --no-install",
@@ -580,18 +633,29 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
                     ));
                 }
             } else {
-                rep.step(
-                    "install",
-                    "skipped",
-                    &format!(
-                        "binaries are current ({})",
-                        p.sesad_version.as_deref().unwrap_or("?")
-                    ),
-                    None,
-                );
-                installed_version = short_ver(&p.sesad_version);
+                let have = if newer_copy { p.sesad_version.as_deref() } else { p.host_version() };
+                let have = have.unwrap_or("?");
+                let (state, title) = if newer {
+                    (
+                        "warning",
+                        format!("not downgrading: the host has {have}, newer than {}", s.version),
+                    )
+                } else {
+                    ("skipped", format!("binaries are current ({have})"))
+                };
+                rep.step("install", state, &title, None);
+                installed_version = short_ver(p.host_version());
             }
         }
+    }
+
+    // Nothing copied to a managed host: pair and link with the sesa it uses, not with whatever
+    // lies (or does not) in the bin dir.
+    if !do_install
+        && p.managed()
+        && let Some(d) = &p.used_dir
+    {
+        p.bin_dir.clone_from(d);
     }
 
     // 3. Plan the local ssh files.
@@ -862,7 +926,12 @@ pub async fn add(ctx: &Ctx, a: RemoteAddArgs) -> Res<u8> {
         remote_user: user,
         bin_dir: p.bin_dir.clone(),
         forward_dir: a.forward_dir.clone(),
-        version: installed_version.clone(),
+        version: installed_version.clone().or_else(|| short_ver(p.host_version())),
+        // just probed, and what was installed is what is there now
+        checked_at: Some(Utc::now()),
+        managed: p.managed(),
+        // what `--install` just copied next to the packaged one is such a copy, too
+        stale_bin_copy: p.stale_bin_copy() || (do_install && p.managed()),
         relay_id: None,
         added_at: store.get(&name).map_or_else(Utc::now, |r| r.added_at),
         link: stdio.then(|| "stdio".to_owned()),
@@ -1041,7 +1110,15 @@ fn write_remote_config(t: &dyn Transport, p: &Probe, cfg_file: &str, content: &s
 
 /// Version of the sesa binaries that can be installed from here, if any.
 fn installable() -> Option<String> {
-    probe::find_dir(None).and_then(|d| probe::dir_version(&d))
+    probe::find_dir(None).and_then(|(_, v)| v)
+}
+
+/// What a probe learned about a remote, kept in the record for `list` and the GUI.
+fn remember(r: &mut Remote, p: &Probe) {
+    r.version = short_ver(p.host_version());
+    r.managed = p.managed();
+    r.stale_bin_copy = p.stale_bin_copy();
+    r.checked_at = Some(Utc::now());
 }
 
 /// `sesa remote list`.
@@ -1067,7 +1144,9 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
                 "name": r.name, "ssh_host": r.ssh_host, "remote_user": r.remote_user,
                 "bin_dir": r.bin_dir, "forward_dir": r.forward_dir, "version": r.version,
                 "relay_id": r.relay_id, "added_at": r.added_at,
-                "upgrade_available": inst.is_some() && rel.needs_upgrade(),
+                "upgrade_available": !r.managed && inst.is_some() && rel.needs_upgrade(),
+                "managed": r.managed, "version_checked_at": r.checked_at,
+                "stale_bin_copy": r.stale_bin_copy,
                 "paired": relays.map(|_| rep.is_some()),
                 "trust": rep.map(|x| x.trust.clone()),
                 "connected": rep.map(|x| x.connected),
@@ -1138,6 +1217,74 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// Keeps what `status` read from the hosts in the records.
+fn remember_probes(ctx: &Ctx, probed: Vec<(String, Probe)>) -> Res<()> {
+    if probed.is_empty() {
+        return Ok(());
+    }
+    // Reloaded: the probes take a while, and another command may have changed the file.
+    let mut store = Store::load(&ctx.paths.state_dir).map_err(err)?;
+    for (name, p) in probed {
+        if let Some(mut r) = store.get(&name).cloned() {
+            remember(&mut r, &p);
+            store.upsert(r);
+        }
+    }
+    store.save(&ctx.paths.state_dir).map_err(err)
+}
+
+/// The human output of `status`.
+fn print_status(out: &[Value], inst: &str) {
+    if out.is_empty() {
+        println!("no remotes");
+    }
+    for v in out {
+        if v["reachable"] == true {
+            println!(
+                "{}: reachable; version {} (local {}, {}); forward {}; relay {} {}",
+                v["name"].as_str().unwrap_or(""),
+                v["remote_version"].as_str().unwrap_or("not installed"),
+                inst,
+                v["relation"].as_str().unwrap_or("?"),
+                if v["forward_live"] == true {
+                    "live".to_owned()
+                } else if let Some(l) = v.get("link") {
+                    format!(
+                        "not open (link of sesad: {}{})",
+                        l["state"].as_str().unwrap_or("unknown, is the daemon running?"),
+                        l["last_error"].as_str().map_or_default(|e| format!(": {e}"))
+                    )
+                } else {
+                    "not open (no ssh session with the forward)".to_owned()
+                },
+                if v["paired"] == true { "paired" } else { "NOT paired" },
+                v["trust"].as_str().map_or_default(|t| format!("({t})")),
+            );
+            if v["managed"] == true {
+                println!("  {}", probe::managed_message(v["name"].as_str().unwrap_or("this host")));
+            }
+            if v["stale_bin_copy"] == true {
+                println!(
+                    "  warning: {}",
+                    probe::stale_copy_message(v["name"].as_str().unwrap_or("this host"))
+                );
+            }
+            if let Some(a) = v["stale_forwards"].as_array().filter(|a| !a.is_empty()) {
+                println!(
+                    "  stale forward sockets on the host ({}): the relay removes them within 10 s, or run `sesa relay prune` there; if this repeats set `StreamLocalBindUnlink yes` in sshd_config",
+                    a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
+                );
+            }
+        } else {
+            println!(
+                "{}: NOT reachable: {}",
+                v["name"].as_str().unwrap_or(""),
+                v["error"].as_str().unwrap_or("")
+            );
+        }
+    }
+}
+
 /// `sesa remote status`: probes one or all remotes and returns a failing exit code if one is not well.
 pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
     let store = Store::load(&ctx.paths.state_dir).map_err(err)?;
@@ -1147,6 +1294,7 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
     };
     let inst = installable().unwrap_or_else(sesa_core::version::current);
     let mut out = Vec::new();
+    let mut probed = Vec::new();
     let mut worst = EXIT_OK;
     for r in recs {
         let t = transport(ctx, &r.ssh_host, r.ssh_config.as_deref());
@@ -1162,7 +1310,12 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
                 let mine =
                     rows.iter().find(|d| d["relay_id"].as_str() == r.relay_id.as_deref()).cloned();
                 let pv = probe::probe(&t, &r.bin_dir).ok();
-                let rv = pv.as_ref().and_then(|p| short_ver(&p.sesad_version));
+                let rv = pv.as_ref().and_then(|p| short_ver(p.host_version()));
+                if let Some(p) = &pv {
+                    v["managed"] = json!(p.managed());
+                    v["stale_bin_copy"] = json!(p.stale_bin_copy());
+                    probed.push((r.name.clone(), p.clone()));
+                }
                 v["reachable"] = json!(true);
                 v["remote_version"] = json!(rv);
                 v["relation"] = json!(ver::relation(rv.as_deref(), &inst));
@@ -1185,55 +1338,22 @@ pub async fn status(ctx: &Ctx, name: Option<String>) -> Res<u8> {
         }
         out.push(v);
     }
+    remember_probes(ctx, probed)?;
     if ctx.json {
         print_json(&json!({"remotes": out}))?;
         return Ok(worst);
     }
-    if out.is_empty() {
-        println!("no remotes");
-    }
-    for v in &out {
-        if v["reachable"] == true {
-            println!(
-                "{}: reachable; version {} (local {}, {}); forward {}; relay {} {}",
-                v["name"].as_str().unwrap_or(""),
-                v["remote_version"].as_str().unwrap_or("not installed"),
-                inst,
-                v["relation"].as_str().unwrap_or("?"),
-                if v["forward_live"] == true {
-                    "live".to_owned()
-                } else if let Some(l) = v.get("link") {
-                    format!(
-                        "not open (link of sesad: {}{})",
-                        l["state"].as_str().unwrap_or("unknown, is the daemon running?"),
-                        l["last_error"].as_str().map_or_default(|e| format!(": {e}"))
-                    )
-                } else {
-                    "not open (no ssh session with the forward)".to_owned()
-                },
-                if v["paired"] == true { "paired" } else { "NOT paired" },
-                v["trust"].as_str().map_or_default(|t| format!("({t})")),
-            );
-            if let Some(a) = v["stale_forwards"].as_array().filter(|a| !a.is_empty()) {
-                println!(
-                    "  stale forward sockets on the host ({}): the relay removes them within 10 s, or run `sesa relay prune` there; if this repeats set `StreamLocalBindUnlink yes` in sshd_config",
-                    a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")
-                );
-            }
-        } else {
-            println!(
-                "{}: NOT reachable: {}",
-                v["name"].as_str().unwrap_or(""),
-                v["error"].as_str().unwrap_or("")
-            );
-        }
-    }
+    print_status(&out, &inst);
     Ok(worst)
 }
 
 // ---------------------------------------------------------------- upgrade
 
 /// `sesa remote upgrade`: installs the current binaries on one or all remotes.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear sequence of steps; splitting it would only scatter it"
+)]
 #[expect(
     clippy::many_single_char_names,
     reason = "short names follow the flag and field names in a narrow scope"
@@ -1249,32 +1369,68 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
     let src = probe::load_source(c.source.as_deref()).map_err(err)?;
     let mut rep = Report::new(ctx, c.dry_run);
     let mut results = Vec::new();
+    let own = sesa_core::version::current();
     for n in names {
         let r = store.get(&n).cloned().ok_or_else(|| err(format!("no remote named {n}")))?;
         let t = transport(ctx, &r.ssh_host, r.ssh_config.as_deref());
         let p = probe::probe(&t, &r.bin_dir).map_err(|e| err(format!("{n}: {e}")))?;
-        let rel = ver::relation(p.sesad_version.as_deref(), &src.version);
+        let mut seen = r.clone();
+        remember(&mut seen, &p);
+        if !c.dry_run {
+            store.upsert(seen.clone());
+            store.save(&ctx.paths.state_dir).map_err(err)?;
+        }
+        // A host that cannot be upgraded fails a single upgrade and is skipped by `--all`.
+        let refuse = |rep: &mut Report, results: &mut Vec<Value>, why: String| -> Res<()> {
+            if !a.all {
+                return Err(err(why));
+            }
+            rep.step("upgrade", "warning", &format!("{n}: skipped: {why}"), None);
+            results.push(json!({
+                "name": n, "upgraded": false, "managed": p.managed(), "reason": why,
+                "version": short_ver(p.host_version()),
+            }));
+            Ok(())
+        };
+        if p.managed() {
+            refuse(&mut rep, &mut results, probe::managed_message(&n))?;
+            continue;
+        }
+        let gate = probe::source_gate(&src.version, src.explicit, p.host_version(), &own);
+        let rel = ver::relation(p.host_version(), &src.version);
+        // a newer host is refused (an older-than-this-program source only when it would be copied)
+        if rel == ver::Relation::Newer
+            && let probe::Gate::Refuse(why) = &gate
+        {
+            refuse(&mut rep, &mut results, why.clone())?;
+            continue;
+        }
         let sha_diff = src.files.iter().any(|(nm, _, sha)| {
             (if *nm == "sesa" { &p.sesa_sha } else { &p.sesad_sha }).as_deref()
                 != Some(sha.as_str())
         });
-        if rel == ver::Relation::Newer || !(rel.needs_upgrade() || sha_diff) {
+        if !(rel.needs_upgrade() || sha_diff) {
             rep.step(
                 "upgrade",
                 "skipped",
-                &format!("{n}: already current ({})", p.sesad_version.as_deref().unwrap_or("?")),
+                &format!("{n}: already current ({})", p.host_version().unwrap_or("?")),
                 None,
             );
             results.push(
-                json!({"name": n, "upgraded": false, "version": short_ver(&p.sesad_version)}),
+                json!({"name": n, "upgraded": false, "version": short_ver(p.host_version())}),
             );
             continue;
         }
-        let title = format!(
-            "{n}: {} -> {}",
-            p.sesad_version.as_deref().unwrap_or("not installed"),
-            src.version
-        );
+        match gate {
+            probe::Gate::Refuse(why) => {
+                refuse(&mut rep, &mut results, why)?;
+                continue;
+            }
+            probe::Gate::Warn(m) => rep.step("upgrade", "warning", &format!("{n}: {m}"), None),
+            probe::Gate::Allow => {}
+        }
+        let title =
+            format!("{n}: {} -> {}", p.host_version().unwrap_or("not installed"), src.version);
         if c.dry_run {
             rep.step(
                 "upgrade",
@@ -1289,7 +1445,7 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
             return Err(err("not confirmed (use --yes)"));
         }
         probe::install(&t, &p.bin_dir, &src).map_err(|e| err(format!("{n}: {e}")))?;
-        let _ = t.script(probe::RESTART_RELAY);
+        let _ = t.script(&probe::restart_relay_script(&p.bin_dir).map_err(err)?);
         if r.link.is_some() {
             // the running `link-stdio` is the old binary: connect again
             let fwd = r.forward_dir.replace("%r", &r.remote_user);
@@ -1306,7 +1462,7 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
                 );
             }
         }
-        let mut upd = r.clone();
+        let mut upd = seen;
         upd.version = Some(src.version.clone());
         store.upsert(upd);
         store.save(&ctx.paths.state_dir).map_err(err)?;
@@ -1460,6 +1616,15 @@ pub async fn remove(ctx: &Ctx, a: RemoteRemoveArgs) -> Res<u8> {
     Ok(EXIT_OK)
 }
 
+/// The bin dir of a managed host can be where its own sesa lives: that is not ours to delete.
+fn hosts_own_sesa(t: &dyn Transport, record: &Remote) -> Res<bool> {
+    if !record.managed {
+        return Ok(false);
+    }
+    let found = probe::probe(t, &record.bin_dir).map_err(err)?;
+    Ok(found.managed() && found.used_dir.as_deref() == Some(record.bin_dir.as_str()))
+}
+
 /// Removes relay configuration and binaries from the remote.
 fn uninstall_remote(
     ctx: &Ctx,
@@ -1482,9 +1647,12 @@ fn uninstall_remote(
         .iter()
         .filter(|d| d["key_file"].as_str().is_some() && d["key_file"].as_str() != key.as_deref())
         .count();
+    let own_sesa = hosts_own_sesa(t, r)?;
     let q2 = format!(
         "Delete the relay key{} on {}?",
-        if others == 0 {
+        if others == 0 && own_sesa {
+            ", the [relay] section and the forward directory"
+        } else if others == 0 {
             ", the binaries, the [relay] section and the forward directory"
         } else {
             ""
@@ -1513,14 +1681,18 @@ fn uninstall_remote(
         let cfg_dir = key.as_deref().and_then(|k| {
             Path::new(k).parent().and_then(Path::parent).map(|p| p.display().to_string())
         });
-        script.push_str(probe::RESTART_RELAY);
-        safe_remote_path(&r.bin_dir).map_err(err)?;
+        if !own_sesa {
+            script.push_str(&probe::restart_relay_script(&r.bin_dir).map_err(err)?);
+        }
         let fwd = r.forward_dir.replace("%r", &r.remote_user);
         safe_remote_path(&fwd).map_err(err)?;
+        if !own_sesa {
+            let dir = q(&r.bin_dir);
+            let _ = writeln!(script, "rm -f {dir}/sesa {dir}/sesad\nrmdir {dir} 2>/dev/null");
+        }
         let _ = write!(
             script,
-            "rm -f {b}/sesa {b}/sesad\nrmdir {b} 2>/dev/null\nrm -f {f}/upstream-*.sock 2>/dev/null\nrmdir {f} 2>/dev/null\nrmdir {c}/relays 2>/dev/null\n",
-            b = q(&r.bin_dir),
+            "rm -f {f}/upstream-*.sock 2>/dev/null\nrmdir {f} 2>/dev/null\nrmdir {c}/relays 2>/dev/null\n",
             f = q(&fwd),
             c = q(cfg_dir.as_deref().unwrap_or("/nonexistent")),
         );
@@ -1543,7 +1715,11 @@ fn uninstall_remote(
         "done",
         &format!(
             "removed the relay key{} on {}",
-            if others == 0 { ", binaries and relay config" } else { "" },
+            match (others, own_sesa) {
+                (0, false) => ", binaries and relay config",
+                (0, true) => " and relay config",
+                _ => "",
+            },
             r.ssh_host
         ),
         None,

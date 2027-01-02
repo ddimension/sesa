@@ -1142,6 +1142,17 @@ pub async fn remote_upgrade(core: Ctx<'_>, name: String) -> Res<()> {
     sesa_remote(&core, vec!["upgrade".into(), name, "--yes".into()]).await.map(|_| ())
 }
 
+/// `sesa remote status <name>`: asks the host for its version and whether its sesa is managed
+/// there; the CLI keeps both in the record that `remotes_list` returns.
+///
+/// # Errors
+/// Invalid name, the CLI fails or the host is not reachable.
+#[tauri::command]
+pub async fn remote_check(core: Ctx<'_>, name: String) -> Res<()> {
+    crate::remotes::add_args(&name, None, &[])?;
+    sesa_remote(&core, vec!["status".into(), name]).await.map(|_| ())
+}
+
 /// `sesa remote remove --yes`, optionally uninstalling on the host.
 ///
 /// # Errors

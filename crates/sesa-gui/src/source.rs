@@ -136,6 +136,7 @@ pub const COMMANDS: &[(&str, Class)] = &[
     ("remote_add_plan", LocalOnly),
     ("remote_add", LocalOnly),
     ("remote_upgrade", LocalOnly),
+    ("remote_check", LocalOnly),
     ("remote_remove", LocalOnly),
     ("ssh_agent_info", LocalOnly),
     ("ssh_agent_set_enabled", LocalOnly),

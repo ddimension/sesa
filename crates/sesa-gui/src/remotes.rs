@@ -192,6 +192,13 @@ fn error_text(stderr: &str) -> String {
         .unwrap_or_else(|| "sesa remote failed".to_owned())
 }
 
+/// `sesa remote status` of an unreachable host exits with an error but says why on stdout.
+fn unreachable_text(stdout: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(stdout).ok()?;
+    let r = v["remotes"].as_array()?.iter().find(|r| r["reachable"] == false)?;
+    r["error"].as_str().map(|e| format!("not reachable: {e}"))
+}
+
 /// Runs `sesa remote <args>` and returns its JSON output. Blocking: call from `spawn_blocking`.
 ///
 /// # Errors
@@ -217,7 +224,8 @@ pub fn run_in(
         .output()
         .map_err(|e| format!("cannot run {}: {e}", sesa.display()))?;
     if !o.status.success() {
-        return Err(error_text(&String::from_utf8_lossy(&o.stderr)));
+        return Err(unreachable_text(&o.stdout)
+            .unwrap_or_else(|| error_text(&String::from_utf8_lossy(&o.stderr))));
     }
     serde_json::from_slice(&o.stdout).map_err(|e| format!("unexpected output of sesa remote: {e}"))
 }
@@ -278,6 +286,13 @@ mod tests {
         assert_eq!(stdio_links(&p), cfg!(windows));
         std::fs::write(&p, "[ssh_forward]\nlink = \"stdio\"\n").unwrap();
         assert!(stdio_links(&p));
+    }
+
+    #[test]
+    fn reads_why_a_status_check_failed() {
+        let out = br#"{"remotes":[{"name":"a","reachable":false,"error":"refused"}]}"#;
+        assert_eq!(unreachable_text(out).as_deref(), Some("not reachable: refused"));
+        assert_eq!(unreachable_text(b""), None);
     }
 
     #[test]

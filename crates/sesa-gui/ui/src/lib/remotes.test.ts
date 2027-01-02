@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cleanMultiline } from './format';
 import type { RemoteAddOutcome } from './types';
-import { forwardLabel, linkHint, linkLabel, pairingLabel, recordedRelayIds, resultSummary, touchesSshConfig, validHost, validName, warnings } from './remotes';
+import { forwardLabel, linkHint, linkLabel, pairingLabel, recordedRelayIds, resultSummary, touchesSshConfig, validHost, validName, staleCopyHint, versionSource, warnings } from './remotes';
 
 const outcome = (ids: string[]): RemoteAddOutcome => ({
   name: 'build',
@@ -19,6 +19,17 @@ describe('remote helpers', () => {
     expect(validHost('')).toBe(false);
     expect(validName('')).toBe(true);
     expect(validName('x y')).toBe(false);
+  });
+
+  it('says how old the version is', () => {
+    const ts = (s: string) => `<${s}>`;
+    expect(versionSource({ version_checked_at: 't' }, ts)).toBe('as of <t>');
+    expect(versionSource({ version_checked_at: null }, ts)).toBe('stored at setup, not checked since');
+  });
+
+  it('hints at a leftover copy', () => {
+    expect(staleCopyHint({ stale_bin_copy: true })).toContain('~/.local/bin');
+    expect(staleCopyHint({})).toBeNull();
   });
 
   it('labels forward and pairing', () => {

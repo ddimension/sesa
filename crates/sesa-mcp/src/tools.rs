@@ -3436,6 +3436,9 @@ async fn ensure_daemon(paths: &sesa_client::Resolved) {
         Ok(sesa_client::daemon::Autostart::Spawned(pid)) => {
             tracing::warn!("sesad was not running; started it (pid {pid})");
         }
+        Ok(sesa_client::daemon::Autostart::Service) => {
+            tracing::warn!("sesad was not running; started the systemd user unit sesad.service");
+        }
         Ok(_) => {}
         Err(e) => tracing::warn!("cannot start sesad automatically: {e}"),
     }

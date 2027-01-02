@@ -223,6 +223,7 @@ async fn start(ctx: &Ctx) -> Res<u8> {
     }
     match daemon::start(&ctx.paths).await? {
         Autostart::Spawned(pid) => say(ctx, "started", Some(pid)),
+        Autostart::Service => say(ctx, "started", None),
         _ => say(ctx, "already_running", None),
     }
 }
@@ -237,6 +238,7 @@ fn say(ctx: &Ctx, what: &str, pid: Option<u32>) -> Res<u8> {
             "sesad started (pid {p}, log {})",
             daemon::log_path(&ctx.paths.state_dir).display()
         ),
+        ("started", None) => println!("sesad started (systemd user unit sesad.service)"),
         ("already_running", _) => println!("sesad is already running"),
         _ => println!("sesad {what}"),
     }

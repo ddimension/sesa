@@ -1448,6 +1448,12 @@ export interface RemoteView {
   relay_id: string | null;
   added_at: string;
   upgrade_available: boolean;
+  /** The host looks after its sesa itself (package or systemd): no upgrade from here. */
+  managed?: boolean;
+  /** A copy of the binaries lies next to the installation the managed host uses. */
+  stale_bin_copy?: boolean;
+  /** When `version` was read from the host; null/absent: the version of the last install. */
+  version_checked_at?: string | null;
   /** The daemon knows this relay (paired and not revoked); null when the daemon could not tell. */
   paired: boolean | null;
   trust: string | null;

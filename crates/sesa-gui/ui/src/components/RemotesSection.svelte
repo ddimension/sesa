@@ -2,7 +2,7 @@
   import { resizableColumns } from '../lib/columns';
   import type { Api } from '../lib/api';
   import { clean, ts } from '../lib/format';
-  import { forwardLabel, lastSeenLabel, linkHint, linkLabel, pairingLabel, versionLabel } from '../lib/remotes';
+  import { forwardLabel, lastSeenLabel, linkHint, linkLabel, pairingLabel, staleCopyHint, versionLabel, versionSource } from '../lib/remotes';
   import type { RemotesList, RemoteView } from '../lib/types';
   import AddRemoteDialog from './AddRemoteDialog.svelte';
   import ConfirmDialog from './ConfirmDialog.svelte';
@@ -14,6 +14,8 @@
 
   let data = $state<RemotesList | null>(null);
   let error = $state<string | null>(null);
+  // errors of the last action; unlike `error` a reload of the list does not clear them
+  let actionError = $state<string | null>(null);
   let notice = $state<string | null>(null);
   let busy = $state<string | null>(null);
   let adding = $state(mock && q.has('addremote'));
@@ -33,11 +35,26 @@
   async function upgrade(r: RemoteView) {
     busy = r.name;
     notice = null;
+    actionError = null;
     try {
       await api.remoteUpgrade(r.name);
       notice = `${r.name}: upgraded, relay restarted.`;
     } catch (e) {
-      error = `Upgrade of ${r.name} failed: ${e}`;
+      actionError = `Upgrade of ${r.name} failed: ${e}`;
+    } finally {
+      busy = null;
+      void load();
+    }
+  }
+
+  async function check(r: RemoteView) {
+    busy = r.name;
+    notice = null;
+    actionError = null;
+    try {
+      await api.remoteCheck(r.name);
+    } catch (e) {
+      actionError = `Checking ${r.name} failed: ${e}`;
     } finally {
       busy = null;
       void load();
@@ -50,11 +67,12 @@
     removing = null;
     busy = r.name;
     notice = null;
+    actionError = null;
     try {
       await api.remoteRemove(r.name, removeUninstall);
       notice = `${r.name} removed${removeUninstall ? ' (remote files deleted)' : ''}.`;
     } catch (e) {
-      error = `Removing ${r.name} failed: ${e}`;
+      actionError = `Removing ${r.name} failed: ${e}`;
     } finally {
       busy = null;
       removeUninstall = false;
@@ -79,6 +97,7 @@
     <button class="small primary" onclick={() => (adding = true)}>Add remote…</button>
   </div>
   {#if error}<p class="banner error" role="alert">{clean(error)}</p>{/if}
+  {#if actionError}<p class="banner error" role="alert">{clean(actionError)}</p>{/if}
   {#if notice}<p class="banner warn" role="status">{clean(notice)}</p>{/if}
   {#if !data}
     <p class="muted">Loading…</p>
@@ -96,7 +115,7 @@
           {const hint = $derived(linkHint(r))}
           <tr>
             <td class="cut" title="{clean(r.remote_user)}@{clean(r.ssh_host)} (added {ts(r.added_at)})"><b>{clean(r.name)}</b>{#if r.name !== r.ssh_host}<span class="muted"> {clean(r.ssh_host)}</span>{/if}</td>
-            <td class="wrap" title="Installed: {versionLabel(r)}; installable: {data.installable_version ?? 'none found'}">{clean(versionLabel(r))}{#if r.upgrade_available} <span class="pill warn">upgrade available</span>{/if}</td>
+            <td class="wrap" title="Installed: {versionLabel(r)} ({versionSource(r, ts)}); installable: {data.installable_version ?? 'none found'}">{clean(versionLabel(r))}{#if r.upgrade_available} <span class="pill warn">upgrade available</span>{/if}{#if staleCopyHint(r)}<div class="muted hint">{staleCopyHint(r)}</div>{/if}</td>
             <td class="cut"><span class="pill {pl.cls}">{pl.text}</span></td>
             <td class={ll ? 'wrap' : 'cut'}>
               {#if ll}
@@ -108,7 +127,12 @@
             </td>
             <td class="cut" title={r.last_seen ? ts(r.last_seen) : ''}>{lastSeenLabel(r, now)}</td>
             <td>
-              <button class="small" disabled={busy !== null || !r.upgrade_available} onclick={() => upgrade(r)} title={r.upgrade_available ? 'Copy the newer static binaries and restart the relay' : 'Already current'}>{busy === r.name ? 'Working…' : 'Upgrade'}</button>
+              {#if r.managed}
+                <span class="muted hint" title="sesa on this host comes from its package manager or runs as a systemd service: update it there (e.g. sudo apt install --only-upgrade sesa)">updated on the host</span>
+              {:else}
+                <button class="small" disabled={busy !== null || !r.upgrade_available} onclick={() => upgrade(r)} title={r.upgrade_available ? 'Copy the newer static binaries and restart the relay' : 'Already current'}>{busy === r.name ? 'Working…' : 'Upgrade'}</button>
+              {/if}
+              <button class="small" disabled={busy !== null} onclick={() => check(r)} title="Ask the host over ssh which version it runs">Check</button>
               <button class="small danger" disabled={busy !== null} onclick={() => { removeUninstall = false; removing = r; }}>Remove</button>
             </td>
           </tr>

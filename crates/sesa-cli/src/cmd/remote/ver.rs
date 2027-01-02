@@ -45,6 +45,11 @@ impl Version {
         Some(Self { nums, build })
     }
 
+    /// True for a higher release number (builds are not ordered).
+    pub fn newer_than(&self, other: &Self) -> bool {
+        self.nums > other.nums
+    }
+
     /// How this version relates to the one that could be installed.
     pub fn compare_to(&self, installable: &Self) -> Relation {
         match self.nums.cmp(&installable.nums) {

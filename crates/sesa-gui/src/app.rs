@@ -361,6 +361,7 @@ pub fn run(background: bool) {
             commands::remote_add_plan,
             commands::remote_add,
             commands::remote_upgrade,
+            commands::remote_check,
             commands::remote_remove,
             commands::decide_send,
             commands::list_sends,

@@ -175,6 +175,13 @@ impl Ctx {
                     );
                 }
             }
+            Ok(sesa_client::daemon::Autostart::Service) => {
+                if !self.json {
+                    eprintln!(
+                        "sesa: sesad was not running; started the systemd user unit sesad.service"
+                    );
+                }
+            }
             Ok(_) => {}
             Err(e) => eprintln!("sesa: cannot start sesad automatically: {e}"),
         }

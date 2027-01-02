@@ -19,6 +19,34 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   them strictly and the daemon logs a warning. Legacy servers that offer only `ssh-rsa` can be
   scanned through `ssh`, and an `ssh-keyscan` that rejects a key type or option leaves the scan to
   `ssh`.
+- `sesa remote upgrade` (and **Upgrade** in the GUI) could downgrade a host: a stale per-user copy
+  of the static binaries in `~/.local/share/sesa/remote` won over the newer packaged one. Without
+  `--source`/`SESA_REMOTE_BIN_DIR` the newest usable copy is taken now; binaries older than the
+  host's `sesad` are never copied (also by `remote add`), and binaries older than this `sesa` only
+  when the directory is named explicitly (with a warning).
+- The relay restart after an upgrade (and `remote remove --uninstall`) ended every `sesad` of the
+  user on the host, a daemon under systemd included (which then stayed down). Only the `sesad` of
+  the remote's bin dir is signalled now, also where `/proc` cannot be read (`ps` is used then).
+- `remote add --install` failed on a host with a newer sesa; it skips the copy with a warning now.
+- GUI: the error of a failed **Check**, **Upgrade** or **Remove** on a remote host disappeared at
+  once with the next reload of the list.
+- A host whose sesa comes from a package or runs as a systemd user unit is no longer upgraded from
+  the desktop: `remote upgrade` refuses it (`--all` skips it), `remote status` and `list` report
+  `managed`, and the GUI shows no **Upgrade** for it. `remote add` copies no binaries to such a
+  host either (`--yes` alone does not change that, `--install` does, with a warning) and pairs the
+  host's own sesa. Versions shown, stored and compared are those of the `sesad` in use there; a
+  leftover copy next to it is reported (`stale_bin_copy`). A user unit or a `sesa` in the PATH
+  that is the bin dir's own does not make a host managed.
+- The remote hosts list showed the version stored when the host was added: `remote status` and
+  `upgrade` now record what they read from the host. The GUI has a **Check** button per host and
+  says how old the shown version is.
+- Linux: a client that had to start the daemon started `sesad` itself although the user unit
+  `sesad.service` was enabled, so it ran without restart and journal. The default daemon is now
+  started through systemd (a custom socket, config or state directory, or `SESA_SESAD_BIN`, is
+  spawned directly as before).
+- A hub link whose forwarded socket stopped answering while its `ssh` kept running stayed down
+  until something else ended that `ssh`. sesad now restarts it after two unanswered rounds.
+- The hint about the hub's approver socket was appended to a hub link error again on every retry.
 
 ### Added
 

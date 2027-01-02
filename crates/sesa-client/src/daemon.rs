@@ -41,6 +41,8 @@ pub enum Autostart {
     AlreadyRunning,
     /// This call started the daemon (pid of the spawned process).
     Spawned(u32),
+    /// This call started the systemd user unit `sesad.service` (Linux).
+    Service,
 }
 
 /// True if something accepts connections on `socket`.
@@ -164,8 +166,74 @@ async fn start_locked(r: &Resolved, sesad_bin: Option<&str>) -> Result<Autostart
     if reachable(&r.socket).await {
         return Ok(Autostart::AlreadyRunning);
     }
+    #[cfg(target_os = "linux")]
+    if start_unit(r, sesad_bin).await? {
+        return Ok(Autostart::Service);
+    }
     let pid = spawn(r, sesad_bin).await?;
     Ok(Autostart::Spawned(pid))
+}
+
+/// Whether the daemon is to be started as the systemd user unit instead of a child of ours: only
+/// for what the unit itself serves (the default socket in the runtime directory of `uid`, the
+/// default config and state) and when no `sesad` binary was asked for.
+#[cfg(any(target_os = "linux", test))]
+fn starts_as_unit(
+    r: &Resolved,
+    sesad_bin: Option<&str>,
+    defaults: &sesa_core::config::Dirs,
+    uid: u32,
+    enabled: bool,
+) -> bool {
+    enabled
+        && sesad_bin.is_none_or(str::is_empty)
+        && r.socket == defaults.socket
+        && r.socket == Path::new(&format!("/run/user/{uid}/sesa/sesad.sock"))
+        && r.config_file == defaults.config_file
+        && r.state_dir == defaults.state_dir
+}
+
+/// Starts `sesad.service` if [`starts_as_unit`]; `false`: spawn it directly (no `systemctl`, no
+/// enabled unit, or the unit cannot be started).
+#[cfg(target_os = "linux")]
+async fn start_unit(r: &Resolved, sesad_bin: Option<&str>) -> Result<bool> {
+    let Ok(defaults) = sesa_core::config::Dirs::from_env() else {
+        return Ok(false);
+    };
+    let uid = sesa_platform::user::current_uid();
+    // asks systemd only when everything else already says yes
+    if !starts_as_unit(r, sesad_bin, &defaults, uid, true) {
+        return Ok(false);
+    }
+    let enabled = crate::doctor::query_unit()
+        .await
+        .is_some_and(|u| u.load == "loaded" && crate::doctor::unit_enabled(&u));
+    if !starts_as_unit(r, sesad_bin, &defaults, uid, enabled) {
+        return Ok(false);
+    }
+    let started = crate::doctor::run_cmd("systemctl", &["--user", "start", "sesad.service"]).await;
+    if !started.is_some_and(|o| o.ok) {
+        return Ok(false);
+    }
+    let deadline = Instant::now() + START_TIMEOUT;
+    while Instant::now() < deadline {
+        if reachable(&r.socket).await {
+            return Ok(true);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // A unit that is still up would collide with a second daemon.
+    let up = crate::doctor::query_unit()
+        .await
+        .is_some_and(|u| matches!(u.active.as_str(), "active" | "activating" | "reloading"));
+    if up {
+        return Err(Error::Other(format!(
+            "sesad.service did not open {} within {} s; see `journalctl --user -u sesad`",
+            r.socket.display(),
+            START_TIMEOUT.as_secs()
+        )));
+    }
+    Ok(false)
 }
 
 /// Options for a file that only we may read when it gets created (Windows: the DACL comes from
@@ -299,6 +367,32 @@ mod tests {
         assert_eq!(find_sesad(None, Some(d.join("none/sesa")), Some(&p)), Some(b.join(&bin)));
         assert_eq!(find_sesad(None, None, None), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_unit_serves_only_the_default_daemon() {
+        let defaults = sesa_core::config::Dirs {
+            config_file: "/home/u/.config/sesa/config.toml".into(),
+            state_dir: "/home/u/.local/state/sesa".into(),
+            socket: "/run/user/1000/sesa/sesad.sock".into(),
+        };
+        let r = |socket: &str| Resolved {
+            config_file: defaults.config_file.clone(),
+            socket: socket.into(),
+            state_dir: defaults.state_dir.clone(),
+            config: None,
+            autostart: true,
+        };
+        let def = r("/run/user/1000/sesa/sesad.sock");
+        assert!(starts_as_unit(&def, None, &defaults, 1000, true));
+        assert!(!starts_as_unit(&def, None, &defaults, 1000, false));
+        assert!(!starts_as_unit(&def, Some("/x/sesad"), &defaults, 1000, true));
+        assert!(!starts_as_unit(&r("/tmp/t.sock"), None, &defaults, 1000, true));
+        // a runtime directory that is not the one systemd serves
+        assert!(!starts_as_unit(&def, None, &defaults, 1001, true));
+        let mut other = def.clone();
+        other.state_dir = "/tmp/state".into();
+        assert!(!starts_as_unit(&other, None, &defaults, 1000, true));
     }
 
     #[test]

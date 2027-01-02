@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use super::transport::{Transport, safe_remote_path};
+use super::ver::{self, Relation, Version};
 
 /// What the probe learned about the remote host.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -32,12 +33,91 @@ pub struct Probe {
     pub sesad_sha: Option<String>,
     /// `sesa` found in the remote PATH outside the bin dir.
     pub sesa_in_path: Option<String>,
+    /// `--version` of the `sesad` that is actually used there: the one of an active or enabled
+    /// user unit, else the packaged one, else the one in the PATH, else that of the bin dir.
+    pub used_sesad_version: Option<String>,
+    /// Directory of the `sesa` that belongs to that `sesad`.
+    pub used_dir: Option<String>,
+    /// A copy of sesa in the bin dir (or `~/.local/bin`) is not the installation in use.
+    pub bin_copy: bool,
+    /// Signs that somebody else looks after sesa there: the keys [`MANAGED_KEYS`] the probe
+    /// reported.
+    pub managed_by: Vec<String>,
     /// A config.toml exists.
     pub has_config: bool,
     /// `sshd -T` values when readable by the remote user (best effort).
     pub sshd_streamlocalbindunlink: Option<String>,
     /// Effective sshd `AllowStreamLocalForwarding`, if readable.
     pub sshd_allowstreamlocalforwarding: Option<String>,
+}
+
+/// `key=1` lines of the probe that make a host [`Probe::managed`]: a `sesa` in the PATH that is
+/// not the same file as the one of the bin dir, a packaged `/usr/bin/sesad`, the systemd user
+/// unit `sesad` active or enabled (unless it runs the `sesad` of the bin dir).
+const MANAGED_KEYS: [&str; 4] = ["sesa_elsewhere", "packaged_sesad", "unit_active", "unit_enabled"];
+
+impl Probe {
+    /// sesa on this host is looked after by somebody else (package manager or systemd): copying
+    /// binaries next to it would only add a second, shadowed or conflicting installation.
+    pub const fn managed(&self) -> bool {
+        !self.managed_by.is_empty()
+    }
+
+    /// Version of the sesa that is in use on the host, which is not the copy in the bin dir on a
+    /// managed host.
+    pub fn host_version(&self) -> Option<&str> {
+        self.used_sesad_version.as_deref().or(self.sesad_version.as_deref())
+    }
+
+    /// A managed host that also has a leftover copy of the binaries, which shadows or confuses.
+    pub const fn stale_bin_copy(&self) -> bool {
+        self.managed() && self.bin_copy
+    }
+}
+
+/// What to tell the user about a [`Probe::managed`] host.
+pub fn managed_message(host: &str) -> String {
+    format!(
+        "sesa on {host} is installed by its package manager / runs as a systemd service; update it there, e.g. `sudo apt install --only-upgrade sesa`"
+    )
+}
+
+/// What to tell the user about a [`Probe::stale_bin_copy`].
+pub fn stale_copy_message(host: &str) -> String {
+    format!(
+        "{host} also has a copy of sesa in a bin dir (e.g. ~/.local/bin) next to the installation in use; remove it there to avoid mixing versions"
+    )
+}
+
+/// Whether binaries of a source may be copied to a host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Gate {
+    /// Nothing speaks against it.
+    Allow,
+    /// Allowed because the user named the source; tell them.
+    Warn(String),
+    /// Must not be copied.
+    Refuse(String),
+}
+
+/// Never downgrade: `source` must not be older than the `sesad` of the host (`host`), and not
+/// older than this program (`own`) unless the user named the source (`explicit`).
+pub fn source_gate(source: &str, explicit: bool, host: Option<&str>, own: &str) -> Gate {
+    if ver::relation(host, source) == Relation::Newer {
+        return Gate::Refuse(format!(
+            "the host has {}, which is newer than the binaries here ({source}): not downgrading",
+            host.unwrap_or_default()
+        ));
+    }
+    if Version::parse(source).is_some() && ver::relation(Some(source), own) == Relation::Older {
+        let m = format!("the binaries to copy ({source}) are older than this sesa ({own})");
+        return if explicit {
+            Gate::Warn(m)
+        } else {
+            Gate::Refuse(format!("{m}; remove the stale copy or name the directory with --source"))
+        };
+    }
+    Gate::Allow
 }
 
 /// Bin dir as written by the user: `~/x` becomes `$HOME/x`; only a safe character set is accepted
@@ -83,7 +163,44 @@ for n in sesa sesad; do
     echo "${{n}}_sha=$(sha "$BIN/$n")"
   fi
 done
-p=$(command -v sesa 2>/dev/null) && echo "sesa_path=$p"
+elsewhere=
+if p=$(command -v sesa 2>/dev/null); then
+  echo "sesa_path=$p"
+  [ "$p" -ef "$BIN/sesa" ] || {{ elsewhere=1; echo "sesa_elsewhere=1"; }}
+fi
+PKG="${{SESA_PKG_SESAD:-/usr/bin/sesad}}"
+[ -x "$PKG" ] && echo "packaged_sesad=1"
+used=
+if command -v systemctl >/dev/null 2>&1; then
+  export XDG_RUNTIME_DIR="${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}"
+  active=
+  enabled=
+  [ "$(systemctl --user is-active sesad 2>/dev/null)" = active ] && active=1
+  systemctl --user is-enabled sesad >/dev/null 2>&1 && enabled=1
+  if [ -n "$active$enabled" ]; then
+    u=$(systemctl --user show -p ExecStart --value sesad 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)
+    [ -n "$u" ] && [ -x "$u" ] && used=$u
+    # a unit installed by hand that runs the sesad of the bin dir is ours
+    if [ -z "$u" ] || {{ [ "$u" != "$BIN/sesad" ] && ! [ "$u" -ef "$BIN/sesad" ]; }}; then
+      [ -n "$active" ] && echo "unit_active=1"
+      [ -n "$enabled" ] && echo "unit_enabled=1"
+    fi
+  fi
+fi
+[ -z "$used" ] && [ -x "$PKG" ] && used=$PKG
+if [ -z "$used" ] && {{ [ -n "$elsewhere" ] || [ ! -x "$BIN/sesad" ]; }}; then
+  used=$(command -v sesad 2>/dev/null)
+fi
+[ -n "$used" ] || used="$BIN/sesad"
+if [ -x "$used" ]; then
+  echo "used_sesad_version=$("$used" --version 2>/dev/null | head -n 1)"
+  d=${{used%/*}}
+  [ -x "$d/sesa" ] || {{ p=$(command -v sesa 2>/dev/null) && d=${{p%/*}}; }}
+  [ -x "$d/sesa" ] && echo "used_dir=$d"
+  for c in "$BIN" "$HOME/.local/bin"; do
+    if [ -x "$c/sesad" ] && ! [ "$c/sesad" -ef "$used" ]; then echo "bin_copy=1"; break; fi
+  done
+fi
 [ -f "$CFG/config.toml" ] && echo "has_config=1"
 for s in "$(command -v sshd 2>/dev/null)" /usr/sbin/sshd /usr/local/sbin/sshd; do
   [ -n "$s" ] && [ -x "$s" ] || continue
@@ -117,9 +234,16 @@ pub fn parse_probe(out: &str) -> Probe {
             "sesa_sha" => p.sesa_sha = some(&v),
             "sesad_sha" => p.sesad_sha = some(&v),
             "sesa_path" => p.sesa_in_path = some(&v),
+            "used_sesad_version" => p.used_sesad_version = some(&v),
+            "used_dir" => {
+                let usable = v.starts_with('/') && safe_remote_path(&v).is_ok();
+                p.used_dir = usable.then_some(v);
+            }
+            "bin_copy" => p.bin_copy = v == "1",
             "has_config" => p.has_config = v == "1",
             "sshd_streamlocalbindunlink" => p.sshd_streamlocalbindunlink = some(&v),
             "sshd_allowstreamlocalforwarding" => p.sshd_allowstreamlocalforwarding = some(&v),
+            k if v == "1" && MANAGED_KEYS.contains(&k) => p.managed_by.push(k.to_owned()),
             _ => {}
         }
     }
@@ -150,6 +274,8 @@ pub struct Source {
     pub dir: PathBuf,
     /// Build version of the binaries (`sesad --version`, else the release folder name).
     pub version: String,
+    /// The user named the directory (`--source` or `SESA_REMOTE_BIN_DIR`).
+    pub explicit: bool,
     /// `(name, content, SHA-256)` of each binary.
     pub files: Vec<(&'static str, Vec<u8>, String)>,
 }
@@ -212,7 +338,7 @@ const fn shipped_dirs() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// Candidate directories, first match wins. The Unix system paths are never used on Windows:
+/// Candidate directories; without an explicit one the newest wins ([`find_dir`]). The Unix system paths are never used on Windows:
 /// `\vol\...` and `\usr\...` there are directories any local user can create.
 pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -220,9 +346,7 @@ pub fn source_candidates(explicit: Option<&Path>) -> Vec<PathBuf> {
         v.push(e.to_path_buf());
         return v;
     }
-    if let Some(d) = std::env::var_os("SESA_REMOTE_BIN_DIR") {
-        v.push(PathBuf::from(d));
-    }
+    v.extend(env_dir());
     // Windows and macOS: shipped with the installed programs (which do not run these binaries).
     v.extend(shipped_dirs());
     let root = std::env::var_os("SESA_RELEASE_ROOT").map(PathBuf::from);
@@ -282,13 +406,47 @@ pub fn check_source_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// First candidate directory that holds both binaries and that others cannot write. A directory
-/// the user names with `--source` is taken as it is.
-pub fn find_dir(explicit: Option<&Path>) -> Option<PathBuf> {
-    source_candidates(explicit)
-        .into_iter()
-        .filter(|d| d.join("sesa").is_file() && d.join("sesad").is_file())
-        .find(|d| explicit.is_some() || check_source_dir(d).is_ok())
+/// The directory to take the binaries from, with its version. A directory the user names with
+/// `--source` is taken as it is; `SESA_REMOTE_BIN_DIR` wins when it is usable. Otherwise the
+/// newest usable candidate: a stale per-user copy must not shadow the packaged one.
+pub fn find_dir(explicit: Option<&Path>) -> Option<(PathBuf, Option<String>)> {
+    let has_both = |d: &Path| d.join("sesa").is_file() && d.join("sesad").is_file();
+    if let Some(e) = explicit {
+        return has_both(e).then(|| (e.to_path_buf(), dir_version(e)));
+    }
+    let usable = |d: &Path| has_both(d) && check_source_dir(d).is_ok();
+    if let Some(d) = env_dir().filter(|d| usable(d)) {
+        let v = dir_version(&d);
+        return Some((d, v));
+    }
+    newest(
+        source_candidates(None)
+            .into_iter()
+            .filter(|d| usable(d))
+            .map(|d| {
+                let v = dir_version(&d);
+                (d, v)
+            })
+            .collect(),
+    )
+}
+
+/// `SESA_REMOTE_BIN_DIR`.
+fn env_dir() -> Option<PathBuf> {
+    std::env::var_os("SESA_REMOTE_BIN_DIR").map(PathBuf::from)
+}
+
+/// The entry with the newest version; the earlier one of equals, unknown versions last.
+fn newest<T>(found: Vec<(T, Option<String>)>) -> Option<(T, Option<String>)> {
+    found.into_iter().reduce(|best, next| {
+        let key = |v: &Option<String>| v.as_deref().and_then(Version::parse);
+        let better = match (key(&next.1), key(&best.1)) {
+            (Some(n), Some(b)) => n.newer_than(&b),
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if better { next } else { best }
+    })
 }
 
 /// Build version of the binaries in `dir` (`sesad --version`, else the release folder name).
@@ -329,7 +487,7 @@ fn bundled_version(dir: &Path) -> Option<String> {
 /// Loads `sesa` and `sesad` from the first candidate directory that has both, and checks them
 /// against `SHA256SUMS` there.
 pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
-    let Some(dir) = find_dir(explicit) else {
+    let Some((dir, version)) = find_dir(explicit) else {
         let candidates = source_candidates(explicit);
         #[expect(clippy::format_collect, reason = "error path over a handful of directories")]
         let refused: String = candidates
@@ -364,8 +522,9 @@ pub fn load_source(explicit: Option<&Path>) -> Result<Source, String> {
         }
         files.push((name, data, sha));
     }
-    let version = dir_version(&dir).ok_or("cannot determine the version of the binaries")?;
-    Ok(Source { dir, version, files })
+    let version = version.ok_or("cannot determine the version of the binaries")?;
+    let explicit = explicit.is_some() || env_dir().is_some_and(|d| d == dir);
+    Ok(Source { dir, version, explicit, files })
 }
 
 /// Copies the binaries atomically: upload to a temp name, verify sha256 remotely, chmod 0755, rename.
@@ -389,8 +548,37 @@ pub fn install(t: &dyn Transport, bin_dir: &str, src: &Source) -> Result<(), Str
     Ok(())
 }
 
-/// Stops the relay of the remote user so that the next `sesa` call starts the new binary.
-pub const RESTART_RELAY: &str = "pkill -u \"$(id -u)\" -x sesad >/dev/null 2>&1 || true\n";
+/// Stops the relay that runs from `bin_dir`, so that the next `sesa` call starts the new binary.
+/// Other `sesad` processes of the user (e.g. `/usr/bin/sesad` under systemd) are left alone.
+///
+/// `sesad` is not dumpable, so its `/proc/<pid>/exe` can usually not be read even by its owner;
+/// the program path it was started with (`argv[0]`) decides then. Without a readable `/proc`
+/// entry (macOS, BSD, `hidepid`) the command line `ps` reports decides. `SESA_PROC` replaces
+/// `/proc` in the tests.
+pub fn restart_relay_script(bin_dir: &str) -> Result<String, String> {
+    safe_remote_path(bin_dir)?;
+    Ok(format!(
+        r#"BIN='{bin_dir}'
+REAL=$(cd "$BIN" 2>/dev/null && pwd -P) || REAL=$BIN
+PROC="${{SESA_PROC:-/proc}}"
+for pid in $(pgrep -u "$(id -u)" -x sesad 2>/dev/null); do
+  if exe=$(readlink "$PROC/$pid/exe" 2>/dev/null); then
+    exe=${{exe% (deleted)}}
+  else
+    exe=$(tr '\0' '\n' 2>/dev/null < "$PROC/$pid/cmdline" | head -n 1)
+  fi
+  if [ "$exe" = "$BIN/sesad" ] || [ "$exe" = "$REAL/sesad" ]; then kill "$pid" 2>/dev/null; fi
+done
+ps -ww -o pid=,args= -u "$(id -u)" 2>/dev/null | while read -r pid args; do
+  [ -r "$PROC/$pid/cmdline" ] && continue
+  case "$args " in
+    "$BIN/sesad "* | "$REAL/sesad "*) kill "$pid" 2>/dev/null ;;
+  esac
+done
+true
+"#
+    ))
+}
 
 #[cfg(test)]
 mod tests {
@@ -492,6 +680,165 @@ mod tests {
         let s = probe_script("$HOME/.local/bin");
         assert!(s.contains("BIN=\"$HOME/.local/bin\""));
         assert!(!s.contains("[["));
+    }
+
+    #[test]
+    fn the_newest_source_wins() {
+        let v = |s: &str| Some(s.to_owned());
+        let pick = |l: Vec<(u8, Option<String>)>| newest(l).map(|x| x.0);
+        // the stale per-user bundle comes first, the packaged one is newer
+        assert_eq!(pick(vec![(1, v("0.2.7+a")), (2, v("0.4.7+b"))]), Some(2));
+        assert_eq!(pick(vec![(1, v("0.4.7+a")), (2, v("0.2.7+b"))]), Some(1));
+        assert_eq!(pick(vec![(1, v("0.4.7+a")), (2, v("0.4.7+b"))]), Some(1));
+        assert_eq!(pick(vec![(1, v("remote")), (2, v("0.0.1"))]), Some(2));
+        assert_eq!(pick(vec![(1, v("0.0.1")), (2, None)]), Some(1));
+        assert_eq!(pick(Vec::new()), None);
+    }
+
+    #[test]
+    fn a_source_is_never_a_downgrade() {
+        let g = |src, explicit, host| source_gate(src, explicit, host, "0.4.7+own");
+        assert_eq!(g("0.4.7+a", false, Some("sesad 0.4.6+b")), Gate::Allow);
+        assert_eq!(g("0.4.7+a", false, None), Gate::Allow);
+        assert!(matches!(g("0.4.7", true, Some("sesad 0.5.0")), Gate::Refuse(_)));
+        assert!(matches!(g("0.2.7", false, Some("sesad 0.4.7")), Gate::Refuse(_)));
+        assert!(matches!(g("0.2.7", false, Some("sesad 0.2.0")), Gate::Refuse(_)));
+        assert!(matches!(g("0.2.7", true, Some("sesad 0.2.0")), Gate::Warn(_)));
+    }
+
+    #[test]
+    fn probe_tells_a_managed_host() {
+        assert!(!parse_probe("user=a\nsesa_path=/home/a/.local/bin/sesa\n").managed());
+        for l in ["packaged_sesad=1", "sesa_elsewhere=1", "unit_active=1", "unit_enabled=1"] {
+            assert!(parse_probe(l).managed(), "{l}");
+        }
+        assert!(managed_message("varus").contains("apt install --only-upgrade sesa"));
+        let s = probe_script("/b");
+        assert!(s.contains("is-enabled sesad") && s.contains("/usr/bin/sesad"));
+        let p = parse_probe(
+            "sesad_version=sesad 0.1.0\nused_sesad_version=sesad 0.2.0\nused_dir=/usr/bin\nbin_copy=1\n",
+        );
+        assert_eq!(p.host_version(), Some("sesad 0.2.0"));
+        assert!(!p.stale_bin_copy(), "not managed: the copy is the installation");
+        assert!(parse_probe("bin_copy=1\npackaged_sesad=1").stale_bin_copy());
+        assert!(parse_probe("used_dir=/a'b").used_dir.is_none());
+    }
+
+    /// Runs the probe script with a fake home, unit and packaged `sesad`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_script_ignores_own_units_and_links_and_reports_the_used_sesad() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+        let d = tempfile::tempdir().unwrap();
+        let exe = |path: &str, body: &str| {
+            let p = d.path().join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.display().to_string()
+        };
+        // only the tools the script needs: no sesa of this machine
+        let tools = d.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        for t in ["sh", "id", "uname", "sed", "head", "cut", "grep", "tr", "sha256sum"] {
+            let real =
+                ["/usr/bin", "/bin"].iter().map(|x| Path::new(x).join(t)).find(|p| p.exists());
+            std::os::unix::fs::symlink(real.unwrap(), tools.join(t)).unwrap();
+        }
+        exe("bin/sesa", "echo sesa 0.1.0");
+        let own = exe("bin/sesad", "echo sesad 0.1.0");
+        exe("pkg/sesa", "echo sesa 0.2.0");
+        let pkg = exe("pkg/sesad", "echo sesad 0.2.0");
+        exe(
+            "tools/systemctl",
+            "case \"$2\" in is-active) echo active ;; show) echo \"{ path=$UNIT ; argv[]=$UNIT ; }\" ;; esac",
+        );
+        // the same file under another name in the PATH is not a second installation
+        std::fs::create_dir(d.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(d.path().join("bin/sesa"), d.path().join("link/sesa")).unwrap();
+        let run = |unit: &str, pkg: &str| {
+            let bin = d.path().join("bin").display().to_string();
+            let o = Command::new("/bin/sh")
+                .args(["-c", &probe_script(&bin)])
+                .env_clear()
+                .env("HOME", d.path())
+                .env("PATH", format!("{0}/link:{0}/tools", d.path().display()))
+                .env("UNIT", unit)
+                .env("SESA_PKG_SESAD", pkg)
+                .output()
+                .unwrap();
+            parse_probe(&String::from_utf8(o.stdout).unwrap())
+        };
+        // a hand-installed unit that runs the bin dir's sesad
+        let p = run(&own, "/nonexistent");
+        assert!(!p.managed(), "{:?}", p.managed_by);
+        assert_eq!(p.host_version(), Some("sesad 0.1.0"));
+        // a packaged installation next to a stale copy
+        let p = run(&pkg, &pkg);
+        assert!(p.managed() && p.stale_bin_copy());
+        assert_eq!(p.host_version(), Some("sesad 0.2.0"));
+        assert_eq!(p.sesad_version.as_deref(), Some("sesad 0.1.0"));
+        assert_eq!(p.used_dir.as_deref(), Some(d.path().join("pkg").to_str().unwrap()));
+    }
+
+    #[test]
+    fn restart_script_only_names_the_bin_dir() {
+        let s = restart_relay_script("/home/a/.local/bin").unwrap();
+        assert!(s.contains("BIN='/home/a/.local/bin'") && s.contains("(deleted)"));
+        assert!(!s.contains("pkill"));
+        assert!(restart_relay_script("/a'b").is_err());
+    }
+
+    /// Runs the script against two processes called `sesad` that live in this test only.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_script_signals_only_the_relay_of_the_bin_dir() {
+        restart_signals_only_the_own_relay(None);
+    }
+
+    /// Without `/proc` (macOS, BSD, `hidepid`) `ps` tells which process is the relay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_script_falls_back_to_ps_without_proc() {
+        restart_signals_only_the_own_relay(Some("/nonexistent-proc"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn restart_signals_only_the_own_relay(proc_dir: Option<&str>) {
+        use std::process::{Command, Stdio};
+        let d = tempfile::tempdir().unwrap();
+        let start = |dir: &str| {
+            let bin = d.path().join(dir);
+            std::fs::create_dir(&bin).unwrap();
+            let exe = bin.join("sesad");
+            std::fs::copy("/bin/sleep", &exe).unwrap();
+            // a freshly written program can be "busy" while another test thread forks
+            let child = loop {
+                match Command::new(&exe).arg("30").stdout(Stdio::null()).spawn() {
+                    Ok(c) => break c,
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            };
+            (bin, child)
+        };
+        let (a, mut mine) = start("a");
+        let (_, mut other) = start("b");
+        // what an upgrade does: the binary is replaced before the restart
+        std::fs::write(a.join("new"), b"x").unwrap();
+        std::fs::rename(a.join("new"), a.join("sesad")).unwrap();
+        let script = restart_relay_script(a.to_str().unwrap()).unwrap();
+        let mut sh = Command::new("sh");
+        sh.args(["-c", &script]);
+        if let Some(p) = proc_dir {
+            sh.env("SESA_PROC", p);
+        }
+        assert!(sh.status().unwrap().success());
+        let ended = mine.wait().unwrap();
+        assert!(!ended.success());
+        assert!(other.try_wait().unwrap().is_none(), "another sesad was signalled");
+        other.kill().unwrap();
+        other.wait().unwrap();
     }
 
     #[test]

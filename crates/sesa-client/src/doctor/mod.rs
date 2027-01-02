@@ -8,6 +8,8 @@
 
 mod hubs;
 mod local;
+#[cfg(target_os = "linux")]
+pub(crate) use local::{query_unit, unit_enabled};
 #[cfg(unix)]
 mod macos;
 #[cfg(any(windows, test))]

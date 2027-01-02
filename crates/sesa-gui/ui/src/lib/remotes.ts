@@ -15,6 +15,16 @@ export function versionLabel(r: Pick<RemoteView, 'version'>): string {
   return r.version ?? 'unknown';
 }
 
+/** Where the shown version comes from: `ts` formats the time of the last look at the host. */
+export function versionSource(r: Pick<RemoteView, 'version_checked_at'>, ts: (s: string) => string): string {
+  return r.version_checked_at ? `as of ${ts(r.version_checked_at)}` : 'stored at setup, not checked since';
+}
+
+/** Hint for a managed host that has a leftover copy of the binaries; null when there is none. */
+export function staleCopyHint(r: Pick<RemoteView, 'stale_bin_copy'>): string | null {
+  return r.stale_bin_copy ? 'also has an old copy in a bin dir (e.g. ~/.local/bin): remove it on the host' : null;
+}
+
 /** Forward column: the forward only exists while an ssh session with the managed `RemoteForward` is open. */
 export function forwardLabel(r: Pick<RemoteView, 'connected' | 'paired'>): { text: string; cls: string } {
   if (!r.paired) return { text: 'unknown', cls: '' };

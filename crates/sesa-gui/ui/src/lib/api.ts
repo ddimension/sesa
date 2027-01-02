@@ -124,6 +124,8 @@ export interface Api {
   /** Runs `sesa remote add` (installs, configures, writes the managed ssh config, pairs; waits for the pairing approval). */
   remoteAdd(host: string, name?: string): Promise<RemoteAddOutcome>;
   remoteUpgrade(name: string): Promise<void>;
+  /** `sesa remote status`: reads the version and the `managed` flag from the host. */
+  remoteCheck(name: string): Promise<void>;
   /** `uninstall`: also delete the binaries, key and relay config on the remote host. */
   remoteRemove(name: string, uninstall: boolean): Promise<void>;
   /** Attached hubs with their state and the public key of this desktop (ADR 0028). */

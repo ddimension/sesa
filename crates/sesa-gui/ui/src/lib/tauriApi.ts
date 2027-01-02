@@ -48,6 +48,7 @@ export class TauriApi implements Api {
   remoteAddPlan = (host: string, name?: string) => this.l<Awaited<ReturnType<Api['remoteAddPlan']>>>('remote_add_plan', { host, name: name ?? null });
   remoteAdd = (host: string, name?: string) => this.l<Awaited<ReturnType<Api['remoteAdd']>>>('remote_add', { host, name: name ?? null });
   remoteUpgrade = (name: string) => this.l<void>('remote_upgrade', { name });
+  remoteCheck = (name: string) => this.l<void>('remote_check', { name });
   remoteRemove = (name: string, uninstall: boolean) => this.l<void>('remote_remove', { name, uninstall });
   auditTail = (n: number) => this.t<Awaited<ReturnType<Api['auditTail']>>>('audit_tail', { n });
   listItems = (account?: string, scopeOf?: string) =>
