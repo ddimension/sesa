@@ -1032,7 +1032,19 @@ fn git_repo(parent: &Path, name: &str) -> PathBuf {
 }
 
 impl Mcp {
+    /// An `--agent auto` server for the project of `cwd` (or of a `--project` in `args`).
     fn auto(env: &Env, args: &[&str], cwd: &Path) -> Self {
+        let mut args = args.to_vec();
+        if !args.contains(&"--project") {
+            args.extend_from_slice(&["--project", cwd.to_str().unwrap()]);
+        }
+        Self::auto_detect(env, &args, cwd)
+    }
+
+    /// Like [`Mcp::auto`] without pinning the project. Only for tests that answer `roots/list`:
+    /// the detection otherwise takes the cwd of an agent above the test runner (the anchor)
+    /// before `cwd`, and would pair and write `.sesa/` in the developer's own repository.
+    fn auto_detect(env: &Env, args: &[&str], cwd: &Path) -> Self {
         let mut a = vec!["mcp", "--agent", "auto"];
         a.extend_from_slice(args);
         let mut c = env.cmd(&a);
@@ -1255,7 +1267,7 @@ async fn mcp_auto_roots_beat_cwd_and_home_is_refused() {
     let proj_b = git_repo(env.dir.path(), "from-cwd");
 
     // The client declares roots; the server asks for them after `initialized`.
-    let mut m = Mcp::auto(&env, &[], &proj_b);
+    let mut m = Mcp::auto_detect(&env, &[], &proj_b);
     m.init(serde_json::json!({"roots": {"listChanged": true}})).await;
     let req = m.recv().await;
     assert_eq!(req["method"], "roots/list", "{req}");
@@ -4011,4 +4023,51 @@ async fn mcp_refuses_a_bad_proxy_url_without_repeating_it() {
     .await;
     let r = m.recv().await.to_string();
     assert!(r.contains("invalid proxy URL") && !r.contains("dummy-pass"), "{r}");
+}
+
+/// `integrate opencode --remove` takes the instructions only out of files it wrote them into.
+#[test]
+fn integrate_opencode_remove_keeps_the_snippet_of_another_integration() {
+    let t = tempfile::tempdir().unwrap();
+    let d = t.path().join("project");
+    std::fs::create_dir(&d).unwrap();
+    let dir = d.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let o = cmd_in(t.path(), None, None, args).output().unwrap();
+        assert!(o.status.success(), "{}{}", text(&o.stdout), text(&o.stderr));
+        text(&o.stdout)
+    };
+    let claude = d.join("CLAUDE.md");
+    let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+
+    run(&["integrate", "claude-code", "--project", dir, "--instructions"]);
+    let before = read(&claude);
+    run(&["integrate", "opencode", "--project", dir]);
+    let out = run(&["integrate", "opencode", "--project", dir, "--remove"]);
+    assert_eq!(read(&claude), before);
+    assert!(out.contains("instructions stay"), "{out}");
+
+    // written by opencode first, then used by the Claude Code hook: it stays too
+    std::fs::write(&claude, "mine\n").unwrap();
+    run(&["integrate", "opencode", "--project", dir]);
+    run(&["integrate", "claude-code", "--project", dir]);
+    run(&["integrate", "opencode", "--project", dir, "--remove"]);
+    assert!(read(&claude).contains("BEGIN sesa-ssh"));
+
+    // without another user the block goes, the file of the user stays
+    std::fs::write(&claude, "mine\n").unwrap();
+    std::fs::remove_dir_all(d.join(".claude")).unwrap();
+    run(&["integrate", "opencode", "--project", dir]);
+    assert!(read(&claude).contains("BEGIN sesa-ssh"));
+    run(&["integrate", "opencode", "--project", dir, "--remove"]);
+    assert_eq!(read(&claude), "mine\n");
+
+    // an `AGENTS.md` that opencode created is deleted
+    std::fs::remove_file(&claude).unwrap();
+    let agents = d.join("AGENTS.md");
+    run(&["integrate", "opencode", "--project", dir]);
+    run(&["integrate", "opencode", "--project", dir]);
+    assert!(read(&agents).contains("BEGIN sesa-ssh"));
+    run(&["integrate", "opencode", "--project", dir, "--remove"]);
+    assert!(!agents.exists());
 }

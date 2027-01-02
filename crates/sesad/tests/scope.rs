@@ -29,7 +29,7 @@ const PW: &str = "dummy-pw-9f3a";
 const NOTE: &str = "dummy-note-text-77";
 
 struct World {
-    _h: H,
+    h: H,
     approver: Client,
     agent: Client,
     agent_id: AgentId,
@@ -74,7 +74,7 @@ async fn world() -> World {
     let (agent, _) = h.pair(&mut approver, "scoped-agent").await;
     let Response::Agents { agents } = approver.call(Request::ListAgents).await else { panic!() };
     let agent_id = agents[0].id;
-    World { _h: h, approver, agent, agent_id, in_scope: in_id, out_scope: out_id }
+    World { h, approver, agent, agent_id, in_scope: in_id, out_scope: out_id }
 }
 
 impl World {
@@ -190,6 +190,23 @@ async fn scoped_listing_is_metadata_only() {
         })
         .await;
     assert_eq!(names(&r), ["switch-core"]);
+}
+
+#[tokio::test]
+async fn host_inventory_notes_are_not_listed() {
+    let mut w = world().await;
+    let b = w.h.factory.backend(&alice()).expect("backend");
+    let org = b.add_org("Org2");
+    let c = b.add_collection(org, "Hosts", true);
+    b.add_item(
+        MockItem::secure_note("web1.example.org")
+            .with_custom("inventory_format", "sesa-host/1", false)
+            .in_org(org, "Org2", &[c]),
+    );
+    b.add_item(MockItem::login("web1 login", "u", PW).in_org(org, "Org2", &[c]));
+    let e = w.resolve("collection:alice/Org2/Hosts", false).await;
+    w.set(vec![e]).await;
+    assert_eq!(names(&w.search(None).await), ["web1 login"]);
 }
 
 #[tokio::test]

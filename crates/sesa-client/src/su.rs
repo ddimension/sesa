@@ -24,6 +24,7 @@
 //! The password never appears in argv, environment, files or logs. This module is pure apart
 //! from [`drive`], which moves bytes between ssh's pipes.
 
+use sesa_ipc::proto::SuStepResult;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use zeroize::Zeroizing;
 
@@ -377,6 +378,12 @@ impl Filter {
         step
     }
 
+    /// How many su steps went on past their prompt: to the next `su`, or to the command.
+    #[must_use]
+    pub const fn passed(&self) -> usize {
+        if self.ready { self.steps.len() + 1 } else { self.cur }
+    }
+
     /// End of the output: whatever is held back.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = std::mem::take(&mut self.line);
@@ -397,6 +404,33 @@ pub struct Driven {
     pub password_sent: bool,
     /// The su step (0 = the first) that `failure` is about.
     pub step: usize,
+    /// The steps whose password was typed.
+    pub typed: Vec<usize>,
+    /// How many steps went on past their prompt ([`Filter::passed`]).
+    pub passed: usize,
+}
+
+impl Driven {
+    /// What happened at each of `steps` su steps. `su_exit`: ssh ran to its end and reports a
+    /// failing status of the remote side (not a connection error, timeout or signal).
+    #[must_use]
+    pub fn step_results(&self, steps: usize, su_exit: bool) -> Vec<SuStepResult> {
+        (0..steps)
+            .map(|k| {
+                if !self.typed.contains(&k) {
+                    SuStepResult::Unused
+                } else if self.passed > k {
+                    SuStepResult::Accepted
+                } else if (self.failure == Some(Failure::Rejected) && self.step == k)
+                    || (self.failure.is_none() && su_exit)
+                {
+                    SuStepResult::Rejected
+                } else {
+                    SuStepResult::Unused
+                }
+            })
+            .collect()
+    }
 }
 
 /// Moves the merged output of ssh through the [`Filter`] into `sink`, answers the password
@@ -473,6 +507,7 @@ where
             line.extend_from_slice(pw.as_bytes());
             line.push(b'\n');
             driven.password_sent = true;
+            driven.typed.push(step.step);
             // a broken pipe (ssh ended) is reported by the exit code
             let _ = stdin.write_all(&line).await;
             let _ = stdin.flush().await;
@@ -484,6 +519,7 @@ where
             break;
         }
     }
+    driven.passed = filter.passed();
     if driven.failure.is_none() {
         let rest = filter.finish();
         if !rest.is_empty() {
@@ -519,6 +555,27 @@ mod tests {
             fail = fail.or(s.fail);
         }
         (out, sent, fail, f)
+    }
+
+    #[test]
+    fn step_results_tell_accepted_rejected_and_unused_apart() {
+        use SuStepResult::{Accepted, Rejected, Unused};
+        let d = |typed: &[usize], passed, failure, step| Driven {
+            password_sent: !typed.is_empty(),
+            typed: typed.to_vec(),
+            passed,
+            failure,
+            step,
+        };
+        // step 0 went on, step 1 was asked again
+        let r = d(&[0, 1], 1, Some(Failure::Rejected), 1).step_results(2, false);
+        assert_eq!(r, [Accepted, Rejected]);
+        // su ended on its own with a failure before the command
+        assert_eq!(d(&[0], 0, None, 0).step_results(1, true), [Rejected]);
+        // connection error or timeout: no verdict; never typed: nothing to say
+        assert_eq!(d(&[0], 0, None, 0).step_results(1, false), [Unused]);
+        assert_eq!(d(&[], 1, None, 0).step_results(1, true), [Unused]);
+        assert_eq!(d(&[], 0, Some(Failure::NoPassword), 0).step_results(1, false), [Unused]);
     }
 
     #[test]
@@ -798,7 +855,10 @@ mod tests {
         ssh_out_w.write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n").await.unwrap();
         drop(ssh_out_w);
         let d = h.await.unwrap().unwrap();
-        assert_eq!(d, Driven { failure: None, password_sent: true, step: 0 });
+        assert_eq!(
+            d,
+            Driven { password_sent: true, typed: vec![0, 2], passed: 3, ..Driven::default() }
+        );
         let mut out = String::new();
         sink_r.read_to_string(&mut out).await.unwrap();
         assert_eq!(out, "ok\n");
@@ -842,7 +902,10 @@ mod tests {
         ssh_out_w.write_all(b"\r\nSESA-SU-READY-0123\r\nok\r\n").await.unwrap();
         drop(ssh_out_w);
         let d = h.await.unwrap().unwrap();
-        assert_eq!(d, Driven { failure: None, password_sent: true, step: 0 });
+        assert_eq!(
+            d,
+            Driven { password_sent: true, typed: vec![0], passed: 1, ..Driven::default() }
+        );
         let mut out = String::new();
         sink_r.read_to_string(&mut out).await.unwrap();
         assert_eq!(out, "ok\n");

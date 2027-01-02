@@ -188,7 +188,7 @@ fn control_dir(sf: &SshFiles) -> Option<PathBuf> {
     if fits(&near) {
         return Some(near);
     }
-    let rt = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("sesa-cm");
+    let rt = sesa_platform::dirs::runtime_base()?.join("sesa-cm");
     fits(&rt).then_some(rt)
 }
 

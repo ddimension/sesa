@@ -388,7 +388,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
         {
             "name": "ssh_su_exec",
             "title": "Run a command as another user on a remote host (ssh + su)",
-            "description": "Run ONE command on a remote host AS ANOTHER USER (`su_user`, for example root) through the system `ssh` and `su`, and return the exit code and the masked output (stdout and stderr arrive merged, cut at 32 KiB). Use this whenever a remote command needs another user's rights; NEVER build `su` or `sudo` yourself (not in ssh_exec, not in your own shell: ssh_exec refuses commands that start with su/sudo/doas and points here; sudo is not supported). Everything else works as for ssh_exec (see there): the host, the ssh login (key, password, local ssh-agent), the host key handling, no ssh options. sesa logs in as `user` (default: from the ssh config), runs `su - <su_user> -c <command>` on a remote terminal and types the su user's password into su's prompt itself: it comes from a vault LOGIN ITEM for the host (URI `ssh://host`, user name = `su_user`; the ssh login password item is a different item), exactly once, never through a command line, environment, file or log; you never pass, see or type it and never pipe a password into su. Without such an item su is tried without a password (works when `user` is root or su trusts the group); if su asks for a password anyway the call fails with a clear message: tell the user to add the login item. The USER approves the string `ssh-su <host> --su <su_user> <command>` (with `-p PORT` / `user@` / `-i <key fingerprint>` / `--password <item id>` / `--su-password <item id>` as markers the daemon inserts; you cannot claim them), or a grant with a matching command pattern covers it; the approval shows the ssh user, the su user and the command. `jump` and `forward_agent` work as for ssh_exec (`-A` right after `ssh-su` in the approved string). SEVERAL USERS IN A ROW (a chain): when the target user is only reachable through another one (root first, then postgres for psql), pass `su_user` as a LIST in the order of the switches, for example [\"root\", \"postgres\"] (at most 4 users). sesa then runs the nested `su - root -c \"su - postgres -c '<command>'\"` with all quoting done for you; the command runs as the LAST user; the approved string is `ssh-su <host> --su root --su postgres <command>` (one `--su` per step, each optionally followed by the daemon's `--su-password <item id>`), the approval shows the whole chain with the password source of every step, and a grant covers exactly that chain (not a part of it and not a longer one). Each step may have its own password: a vault login item for the host with that step's user name; it is typed only into the prompt of that step, at most once; a step that follows root needs none; an unexpected second prompt stops the call. Never nest `su` by hand: ssh_su_exec REFUSES a command that contains `su`, `sudo` or `doas` and points to the list. Pass the PLAIN command, without `su`, `sudo` or a password; it runs through `sh -c` in the su user's login environment (`su -`, home directory, no exported variables of yours). Secrets for the command are passed with the same `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments as for ssh_exec (the approval shows the mapping): sesa never puts them through the su terminal. It writes them (and the rendered `files`: templates, `{{file:NAME}}` in the command becomes a private remote path) into a private directory on the remote host that only the ssh user and `su_user` can read (POSIX ACL via `setfacl`, so the remote needs the `acl` package unless `su_user` is root; without it the call is refused and nothing is delivered), runs the command with the values as environment variables and removes the directory afterwards in every case (also when sesa is killed: the connection that created it ends and the remote removes it). The su password is typed into a terminal of the ssh account, so whoever controls that account (also you, through a planted `su` function or wrapper) could learn it: never do that; the user sees this in the approval. Not supported: `capture`, standard input (the command gets no input: reading stdin ends at once) and interactive sessions; for file transfers use ssh_copy. The remote needs `su` (util-linux, shadow or busybox) and a POSIX `sh`; the su user's shell must be able to run `sh -c`. The first ssh_su_exec to a host asks the user to approve its host key (like ssh_exec). If access is pending or denied, tell the user and wait; do not try other ways to get root.",
+            "description": "Run ONE command on a remote host AS ANOTHER USER (`su_user`, for example root) through the system `ssh` and `su`, and return the exit code and the masked output (stdout and stderr arrive merged, cut at 32 KiB). Use this whenever a remote command needs another user's rights; NEVER build `su` or `sudo` yourself (not in ssh_exec, not in your own shell: ssh_exec refuses commands that start with su/sudo/doas and points here; sudo is not supported). Everything else works as for ssh_exec (see there): the host, the ssh login (key, password, local ssh-agent), the host key handling, no ssh options. sesa logs in as `user` (default: from the ssh config), runs `su - <su_user> -c <command>` on a remote terminal and types the su user's password into su's prompt itself: it comes from a vault LOGIN ITEM for the host (URI `ssh://host`, user name = `su_user`; the ssh login password item is a different item), exactly once, never through a command line, environment, file or log; you never pass, see or type it and never pipe a password into su. An item whose password su accepted before is remembered for this host and su user (list_hosts `su_items`) and used without asking again; a rejected one is forgotten. Without such an item the user is asked to pick the item that holds the password (the call waits for it, or answers pending with wait=false); when the ssh login is root and no login item names the host, su runs without a password, and if it asks for one anyway the call fails with a clear message. The USER approves the string `ssh-su <host> --su <su_user> <command>` (with `-p PORT` / `user@` / `-i <key fingerprint>` / `--password <item id>` / `--su-password <item id>` as markers the daemon inserts; you cannot claim them), or a grant with a matching command pattern covers it; the approval shows the ssh user, the su user and the command. `jump` and `forward_agent` work as for ssh_exec (`-A` right after `ssh-su` in the approved string). SEVERAL USERS IN A ROW (a chain): when the target user is only reachable through another one (root first, then postgres for psql), pass `su_user` as a LIST in the order of the switches, for example [\"root\", \"postgres\"] (at most 4 users). sesa then runs the nested `su - root -c \"su - postgres -c '<command>'\"` with all quoting done for you; the command runs as the LAST user; the approved string is `ssh-su <host> --su root --su postgres <command>` (one `--su` per step, each optionally followed by the daemon's `--su-password <item id>`), the approval shows the whole chain with the password source of every step, and a grant covers exactly that chain (not a part of it and not a longer one). Each step may have its own password: a vault login item for the host with that step's user name; it is typed only into the prompt of that step, at most once; a step that follows root needs none; an unexpected second prompt stops the call. Never nest `su` by hand: ssh_su_exec REFUSES a command that contains `su`, `sudo` or `doas` and points to the list. Pass the PLAIN command, without `su`, `sudo` or a password; it runs through `sh -c` in the su user's login environment (`su -`, home directory, no exported variables of yours). Secrets for the command are passed with the same `grant` / `grants` / `items` / `item` + `mapping` / `profile` / `targets` + `hint` arguments as for ssh_exec (the approval shows the mapping): sesa never puts them through the su terminal. It writes them (and the rendered `files`: templates, `{{file:NAME}}` in the command becomes a private remote path) into a private directory on the remote host that only the ssh user and `su_user` can read (POSIX ACL via `setfacl`, so the remote needs the `acl` package unless `su_user` is root; without it the call is refused and nothing is delivered), runs the command with the values as environment variables and removes the directory afterwards in every case (also when sesa is killed: the connection that created it ends and the remote removes it). The su password is typed into a terminal of the ssh account, so whoever controls that account (also you, through a planted `su` function or wrapper) could learn it: never do that; the user sees this in the approval. Not supported: `capture`, standard input (the command gets no input: reading stdin ends at once) and interactive sessions; for file transfers use ssh_copy. The remote needs `su` (util-linux, shadow or busybox) and a POSIX `sh`; the su user's shell must be able to run `sh -c`. The first ssh_su_exec to a host asks the user to approve its host key (like ssh_exec). If access is pending or denied, tell the user and wait; do not try other ways to get root.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -484,7 +484,7 @@ fn tool_definitions_for(limits: ExecLimits, shell: &Result<Shell, String>) -> Va
         {
             "name": "list_hosts",
             "title": "List the hosts ssh_exec knows",
-            "description": "List the host inventory that sesa keeps in the vault (one entry per host that ssh_exec connected to after the user approved the first contact): the name you used, the resolved host name, port, user, the host key fingerprints (SHA256), the remembered login (`key_item` is the NAME of the vault key item, `password_item` the NAME of the login item whose password worked, or `local_agent: true` for the user's own ssh-agent) and system facts that sesa collected itself (`uname`, OS id and version, pretty name, remote host name). Use it to find out which hosts exist and what they run before you pick commands for ssh_exec; `query` filters by name, host name, user, key, fingerprint or facts. No secrets, no key references, no information about who used a host when. `via` names the jump hosts a host is reached through (ssh_exec then uses that route when you pass no `jump`); `forward_agent_used` is when a run last forwarded the agent to the host. A host that is not listed has not been used with ssh_exec yet (its first ssh_exec asks the user to approve the host key).",
+            "description": "List the host inventory that sesa keeps in the vault (one entry per host that ssh_exec connected to after the user approved the first contact): the name you used, the resolved host name, port, user, the host key fingerprints (SHA256), the remembered login (`key_item` is the NAME of the vault key item, `password_item` the NAME of the login item whose password worked, `su_items` per su user the NAME of the login item whose password su accepted, or `local_agent: true` for the user's own ssh-agent) and system facts that sesa collected itself (`uname`, OS id and version, pretty name, remote host name). Use it to find out which hosts exist and what they run before you pick commands for ssh_exec; `query` filters by name, host name, user, key, fingerprint or facts. No secrets, no key references, no information about who used a host when. `via` names the jump hosts a host is reached through (ssh_exec then uses that route when you pass no `jump`); `forward_agent_used` is when a run last forwarded the agent to the host. A host that is not listed has not been used with ssh_exec yet (its first ssh_exec asks the user to approve the host key).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1495,10 +1495,10 @@ impl State {
             Err(e) => return ToolOut::err(e.to_string()),
         };
         let key = AgentKey::generate();
-        ensure_daemon(&paths).await;
+        let start_error = ensure_daemon(&paths).await;
         let c = match Client::connect_pairing(&paths.socket, &name, ClientKind::Mcp).await {
             Ok(c) => c,
-            Err(e) => return client_err(e),
+            Err(e) => return start_error.map_or_else(|| client_err(e), ToolOut::err),
         };
         warn_version(&c);
         let (rid, _code) = match c
@@ -1806,10 +1806,10 @@ impl State {
                 tracing::warn!("no usable agent credentials: {e}");
                 ToolOut::err(NO_TOKEN)
             })?;
-        ensure_daemon(&paths).await;
+        let start_error = ensure_daemon(&paths).await;
         let c = Client::connect_creds(&paths.socket, &creds, ClientKind::Mcp)
             .await
-            .map_err(|e| self.cerr(e))?;
+            .map_err(|e| start_error.map_or_else(|| self.cerr(e), ToolOut::err))?;
         warn_version(&c);
         *self.limits.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
             c.mcp_exec_limits();
@@ -1886,6 +1886,7 @@ impl State {
                     "host_keys": h.host_keys.iter().map(|k| json!({"type": k.key_type, "fingerprint": k.fingerprint})).collect::<Vec<_>>(),
                     "key_item": h.key_item,
                     "password_item": h.password_item,
+                    "su_items": h.su_items.iter().map(|s| json!({"user": s.user, "item": s.item})).collect::<Vec<_>>(),
                     "key_fingerprint": h.key_fingerprint,
                     "local_agent": h.local_agent,
                 });
@@ -3431,7 +3432,7 @@ fn client_err(e: ClientError) -> ToolOut {
 }
 
 /// Starts `sesad` when it is not running (autostart enabled); failures go to stderr only.
-async fn ensure_daemon(paths: &sesa_client::Resolved) {
+async fn ensure_daemon(paths: &sesa_client::Resolved) -> Option<String> {
     match sesa_client::daemon::ensure_running(paths).await {
         Ok(sesa_client::daemon::Autostart::Spawned(pid)) => {
             tracing::warn!("sesad was not running; started it (pid {pid})");
@@ -3440,8 +3441,12 @@ async fn ensure_daemon(paths: &sesa_client::Resolved) {
             tracing::warn!("sesad was not running; started the systemd user unit sesad.service");
         }
         Ok(_) => {}
-        Err(e) => tracing::warn!("cannot start sesad automatically: {e}"),
+        Err(e) => {
+            tracing::warn!("cannot start sesad automatically: {e}");
+            return Some(e.to_string());
+        }
     }
+    None
 }
 
 /// Logs a daemon version mismatch to stderr (once). Never forwarded to the agent.

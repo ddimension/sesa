@@ -28,7 +28,7 @@ use std::time::Duration;
 use chrono::Utc;
 use sesa_backend::mock::MockItem;
 use sesa_client::exec::{ExecCommand, ExecResult, ExecSpec};
-use sesa_client::proto::{ClientKind, PendingKind};
+use sesa_client::proto::{CandidatesKind, ClientKind, PendingKind};
 use sesa_client::ssh_exec::{RemoteShell, SshOptions, SshTarget, ssh_exec, ssh_exec_with};
 use sesa_client::{Client, DecideParams, Event, PairOutcome};
 use sesa_core::config::Config;
@@ -499,6 +499,14 @@ impl H {
     }
 
     async fn agent(&self, approver: &Client, name: &str) -> Client {
+        let token = self.agent_token(approver, name).await;
+        Client::connect_agent(self.daemon.socket_path(), &token.into(), ClientKind::Cli)
+            .await
+            .unwrap()
+    }
+
+    /// Pairs an agent and returns its token.
+    async fn agent_token(&self, approver: &Client, name: &str) -> String {
         let p = Client::connect_pairing(self.daemon.socket_path(), name, ClientKind::Cli)
             .await
             .unwrap();
@@ -510,13 +518,7 @@ impl H {
         let PairOutcome::Paired { token, .. } = p.pair_wait(rid).await.unwrap() else {
             panic!("not paired")
         };
-        Client::connect_agent(
-            self.daemon.socket_path(),
-            &token.unwrap().expose().to_owned().into(),
-            ClientKind::Cli,
-        )
-        .await
-        .unwrap()
+        token.unwrap().expose().to_owned()
     }
 }
 
@@ -1356,25 +1358,18 @@ async fn several_matching_keys_become_a_pick_and_the_choice_is_remembered() {
     assert_eq!(candidates.len(), 2, "{candidates:?}");
     assert!(context.as_deref().unwrap().contains("2 SSH keys"));
     assert_eq!(targets[0].target, "SSH_KEY");
-    // an item outside the candidates is refused
-    let mut bad = DecideParams::deny(pick.id);
-    bad.approve = true;
-    bad.item = Some("other key".into());
-    bad.mapping = Some("SSH_KEY=ssh.private_key".into());
-    assert!(approver.decide(bad).await.is_err());
-    // pick the first candidate that is "key one"
-    let mut chosen = None;
-    for c in candidates {
-        let mut d = DecideParams::deny(pick.id);
-        d.approve = true;
-        d.item = Some(c.clone());
-        d.mapping = Some("SSH_KEY=ssh.private_key".into());
-        if approver.decide(d).await.is_ok() {
-            chosen = Some(c.clone());
-            break;
-        }
-    }
-    assert!(chosen.is_some());
+    // the candidates of a login pick only rank: any key can be chosen, and the audit log says
+    // that it does not list the host
+    let mut d = DecideParams::deny(pick.id);
+    d.approve = true;
+    d.item = Some("other key".into());
+    d.mapping = Some("SSH_KEY=ssh.private_key".into());
+    approver.decide(d).await.unwrap();
+    assert!(
+        h.daemon.audit_tail(1000).iter().any(|e| {
+            e.detail.as_deref().is_some_and(|d| d.contains("does not list this host"))
+        })
+    );
     // 2. the command approval follows, with the picked key bound in
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     let PendingKind::CaptureCommand { command, context, .. } = &p.kind else {
@@ -2162,6 +2157,10 @@ async fn an_ambiguous_item_name_asks_the_approver_to_pick_among_the_same_name_it
         "other",
         "dummy-other-pw",
     ));
+    // a host inventory note of the same name holds no credential: never offered
+    f.backend(&AccountId::new("alice")).unwrap().add_item(
+        MockItem::secure_note("demo-login").with_custom("inventory_format", "sesa-host/1", false),
+    );
     let approver = h.approver().await;
     let mut events = approver.subscribe().await.unwrap();
     let agent = h.agent(&approver, "ambiguous").await;
@@ -2202,6 +2201,66 @@ async fn an_ambiguous_item_name_asks_the_approver_to_pick_among_the_same_name_it
     approver.decide(d).await.unwrap();
     let r = t.await.unwrap().unwrap();
     assert!(matches!(r, ExecResult::Ran(_)), "{r:?}");
+}
+
+/// The `ssh://` URI only ranks the items of a login pick: any login item can be chosen, the
+/// approver is told that it does not list the host, and it is remembered once it works.
+#[tokio::test]
+async fn a_login_pick_accepts_an_item_without_the_host_uri() {
+    if !python_ok() {
+        return;
+    }
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root", "root", PW1, "ssh://web1.example.org");
+    add_login(&f, "web1 admin", "admin", PW1, "ssh://web1.example.org");
+    add_login(&f, "no uri", "ops", PW2, "https://elsewhere.example.org");
+    f.backend(&AccountId::new("alice"))
+        .unwrap()
+        .add_item(MockItem::secure_note("a note").with_custom("pw", PW1, true));
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "login-pick").await;
+    let a = agent.clone();
+    let t = tokio::spawn(async move {
+        ssh_exec_with(&a, spec_plain(), target("web1", None), "echo hi".into(), askpass_opts())
+            .await
+    });
+    let pick = next_pick(&mut events).await;
+    let PendingKind::PickItem { candidates, candidates_kind, login, .. } = &pick.kind else {
+        unreachable!()
+    };
+    assert!(*login);
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    assert_eq!(*candidates_kind, Some(CandidatesKind::UriMatches));
+    // only a login item can supply a password
+    let mut bad = DecideParams::deny(pick.id);
+    bad.approve = true;
+    bad.item = Some("a note".into());
+    bad.mapping = Some("SSH_PASSWORD=field:pw".into());
+    let e = approver.decide(bad).await.unwrap_err().to_string();
+    assert!(e.contains("pick a login item"), "{e}");
+    let mut d = DecideParams::deny(pick.id);
+    d.approve = true;
+    d.item = Some("no uri".into());
+    d.mapping = Some("SSH_PASSWORD=password".into());
+    approver.decide(d).await.unwrap();
+    assert!(h.daemon.audit_tail(1000).iter().any(|e| {
+        e.item.as_deref() == Some("no uri")
+            && e.detail.as_deref().is_some_and(|d| d.contains("does not list this host"))
+    }));
+    // the agent repeats its call (or was waiting): the command is approved with the choice
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let c = context_of(&p);
+    assert!(c.contains("password: no uri"), "{c}");
+    assert!(c.contains("the chosen item no uri does not list this host"), "{c}");
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!(o.exit_code, 0);
+    assert_eq!(run_file(".askpass").as_deref(), Some(PW2));
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert_eq!(hosts[0].password_item.as_deref(), Some("no uri"));
 }
 
 // ---------------------------------------------------------------- transfers and files (X4)
@@ -2747,6 +2806,385 @@ async fn ssh_su_asks_the_approver_to_pick_the_su_password_item() {
     assert!(c.contains("su password: web1 host item from the vault"), "{c}");
     let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
     assert_eq!((o.exit_code, o.stdout.as_str()), (0, "as-root\n"));
+}
+
+#[expect(clippy::unused_async, reason = "awaited like the other helpers")]
+async fn spawn_su_as(
+    agent: &Client,
+    host: &str,
+    su_user: &str,
+    cmd: &str,
+) -> tokio::task::JoinHandle<Result<ExecResult, sesa_client::exec::ExecError>> {
+    let a = agent.clone();
+    let (h, u, c) = (host.to_owned(), su_user.to_owned(), cmd.to_owned());
+    tokio::spawn(async move {
+        sesa_client::ssh_exec::ssh_su_exec(&a, su_spec(), target(&h, None), u, c).await
+    })
+}
+
+/// No login item has an `ssh://` URI for the host and the ssh login is not root: the approver
+/// is offered the whole vault instead of su running without a password.
+#[tokio::test]
+async fn ssh_su_without_an_ssh_uri_asks_the_approver_unless_the_login_is_root() {
+    stub();
+    let _serial = serial().await;
+    std::fs::write(stub().join("su-pw"), SU_PW).unwrap();
+    let _ = std::fs::remove_file(stub().join("su-received"));
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "root pw elsewhere", "admin", SU_PW, "https://elsewhere.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-nouri").await;
+    let t = spawn_su_as(&agent, "deploy@web1", "root", "echo as-root").await;
+    let pick = next_pick(&mut events).await;
+    let PendingKind::PickItem { candidates, targets, context, login, .. } = &pick.kind else {
+        unreachable!()
+    };
+    assert!(*login && candidates.is_empty(), "{candidates:?}");
+    assert_eq!(targets[0].target, "SU_PASSWORD");
+    let c = context.as_deref().unwrap();
+    assert!(
+        c.contains("no login item lists ssh://web1.example.org")
+            && c.contains("su needs for `root`")
+            && c.contains("user name `root` and the URI `ssh://web1.example.org`"),
+        "{c}"
+    );
+    let mut d = DecideParams::deny(pick.id);
+    d.approve = true;
+    d.item = Some("root pw elsewhere".into());
+    d.mapping = Some("SU_PASSWORD=password".into());
+    approver.decide(d).await.unwrap();
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    assert!(context_of(&p).contains("su password: root pw elsewhere from the vault"));
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!((o.exit_code, o.stdout.as_str()), (0, "as-root\n"));
+
+    // su accepted the password: the item is remembered for the host and su user
+    let hosts = approver.hosts_list(None).await.unwrap();
+    assert_eq!(hosts[0].su_items.len(), 1);
+    assert_eq!(
+        (hosts[0].su_items[0].user.as_str(), hosts[0].su_items[0].item.as_str()),
+        ("root", "root pw elsewhere")
+    );
+    assert!(hosts[0].su_items[0].item_ref.is_some());
+    let l = agent.list_hosts(None).await.unwrap();
+    assert_eq!(l[0].su_items[0].item, "root pw elsewhere");
+    assert!(l[0].su_items[0].item_ref.is_none());
+    assert!(su_audit(&h, "su_remembered=root:root pw elsewhere"));
+
+    // no pick the next time, and the approval names the remembered item; it also beats a
+    // login item with an ssh:// URI (whose password would be wrong)
+    add_login(&f, "uri root", "root", "wrong", "ssh://web1.example.org");
+    let t = spawn_su_as(&agent, "deploy@web1", "root", "echo as-root").await;
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    assert!(context_of(&p).contains("su password: root pw elsewhere from the vault"));
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!((o.exit_code, o.stdout.as_str()), (0, "as-root\n"));
+
+    // the agent names no ssh user and `ssh -G` resolves root: su from root asks nothing, so
+    // the remembered password is not handed out
+    let a = agent.ssh_exec_open(su_open_params("ssh-su web1 --su root id", "root")).await.unwrap();
+    let sesa_client::SshExecOpen::Open(a) = a else { panic!() };
+    assert_ne!(a.su_password_item.as_deref(), Some("root pw elsewhere"));
+    let a = agent
+        .ssh_exec_open(su_open_params("ssh-su deploy@web1 --su root id", "deploy"))
+        .await
+        .unwrap();
+    let sesa_client::SshExecOpen::Open(a) = a else { panic!() };
+    assert_eq!(a.su_password_item.as_deref(), Some("root pw elsewhere"));
+
+    // su rejects the password (it exits on its own): the link is forgotten
+    std::fs::write(stub().join("su-pw"), "changed").unwrap();
+    let t = spawn_su_as(&agent, "deploy@web1", "root", "echo never").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!(o.exit_code, 1);
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].su_items.len(), 0);
+    assert!(su_audit(&h, "su_forgotten=root:root pw elsewhere"));
+}
+
+fn su_audit(h: &H, needle: &str) -> bool {
+    h.daemon
+        .audit_tail(1000)
+        .iter()
+        .any(|e| e.detail.as_deref().is_some_and(|d| d.contains(needle)))
+}
+
+/// A second prompt (the run is stopped by sesa) forgets the item too; a vanished remembered
+/// item falls through to the next choice.
+#[tokio::test]
+async fn a_remembered_su_item_is_forgotten_on_a_second_prompt_and_ignored_when_gone() {
+    stub();
+    let _serial = serial().await;
+    std::fs::write(stub().join("su-pw"), SU_PW).unwrap();
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    let gone =
+        MockItem::login("soon gone", "x", SU_PW).with_uri("https://elsewhere.example.org", None);
+    let gone_id = gone.id;
+    f.backend(&AccountId::new("alice")).expect("backend").add_item(gone);
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-remember").await;
+    let remember = async |events: &mut tokio::sync::broadcast::Receiver<Event>, item: &str| {
+        let t = spawn_su_as(&agent, "deploy@web1", "root", "echo ok").await;
+        let pick = next_pick(events).await;
+        let mut d = DecideParams::deny(pick.id);
+        d.approve = true;
+        d.item = Some(item.into());
+        d.mapping = Some("SU_PASSWORD=password".into());
+        approver.decide(d).await.unwrap();
+        approve_next(&approver, events, GrantDuration::Once, None).await;
+        t.await.unwrap().unwrap();
+    };
+    remember(&mut events, "soon gone").await;
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].su_items.len(), 1);
+    // the item is deleted: asked again
+    let backend = f.backend(&AccountId::new("alice")).expect("backend");
+    sesa_backend::VaultBackend::delete_item_permanent(backend.as_ref(), gone_id).await.unwrap();
+    add_login(&f, "second pw", "y", SU_PW, "https://elsewhere.example.org");
+    remember(&mut events, "second pw").await;
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].su_items[0].item, "second pw");
+    // su asks again: sesa stops the run and forgets the item
+    std::fs::write(stub().join("su-retry"), "").unwrap();
+    let t = spawn_su_as(&agent, "deploy@web1", "root", "echo never").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let e = t.await.unwrap().unwrap_err().to_string();
+    assert!(e.contains("did not accept the password"), "{e}");
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].su_items.len(), 0);
+}
+
+/// A password that su never asked for is not remembered.
+#[tokio::test]
+async fn an_su_item_that_was_never_typed_is_not_remembered() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "su-unused").await;
+    let t = spawn_su_as(&agent, "deploy@web1", "root", "echo ok").await;
+    approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!(o.exit_code, 0);
+    assert_eq!(approver.hosts_list(None).await.unwrap()[0].su_items.len(), 0);
+}
+
+/// The steps of a chain ask one after the other, also for a caller that does not wait: the
+/// answer for the first step stays until the last one is chosen.
+#[tokio::test]
+async fn every_step_of_an_su_chain_without_an_ssh_uri_is_asked() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "db pw", "x", DB_PW, "https://elsewhere.example.org");
+    add_login(&f, "admin pw", "y", ADMIN_PW, "https://elsewhere.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "chain-nouri").await;
+    let call = || async {
+        let mut s = su_spec();
+        s.wait = false;
+        sesa_client::ssh_exec::ssh_su_chain_exec(
+            &agent,
+            s,
+            target("deploy@web1", None),
+            chain_of(&["postgres", "admin"]),
+            "id".to_owned(),
+        )
+        .await
+        .unwrap()
+    };
+    for (user, item) in [("postgres", "db pw"), ("admin", "admin pw")] {
+        let r = call().await;
+        assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+        let pick = next_pick(&mut events).await;
+        let PendingKind::PickItem { context, .. } = &pick.kind else { unreachable!() };
+        let c = context.as_deref().unwrap();
+        assert!(c.contains(&format!("su needs for `{user}`")), "{c}");
+        let mut d = DecideParams::deny(pick.id);
+        d.approve = true;
+        d.item = Some(item.into());
+        d.mapping = Some("SU_PASSWORD=password".into());
+        approver.decide(d).await.unwrap();
+    }
+    assert!(matches!(call().await, ExecResult::Pending { .. }));
+    let p = next_command_approval(&mut events).await;
+    let c = context_of(&p);
+    assert!(c.contains("postgres (password: db pw) → admin (password: admin pw)"), "{c}");
+}
+
+/// The announcement of `ssh-su` on web1 as the client sends it; `user` is the resolved ssh user.
+fn su_open_params(command: &str, user: &str) -> sesa_client::SshExecOpenParams {
+    sesa_client::SshExecOpenParams {
+        key: None,
+        command: command.into(),
+        hostname: Some("web1.example.org".into()),
+        port: Some(22),
+        user: Some(user.into()),
+        name: Some("web1".into()),
+        wait: true,
+        local_agent: true,
+        delivery: None,
+        route: Vec::new(),
+        via_proxy_command: false,
+        forward_agent: false,
+        shell: None,
+        wraps_secrets: false,
+        session_template: None,
+    }
+}
+
+/// A chain that fails (or is given up) leaves no pick behind that another su user could get.
+#[tokio::test]
+async fn an_su_pick_of_a_failed_chain_is_never_used_for_another_su_user() {
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "admin pw", "y", ADMIN_PW, "https://elsewhere.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "chain-drop").await;
+    let call = |su: &'static [&'static str], wait: bool| {
+        let agent = agent.clone();
+        tokio::spawn(async move {
+            let mut s = su_spec();
+            s.wait = wait;
+            sesa_client::ssh_exec::ssh_su_chain_exec(
+                &agent,
+                s,
+                target("deploy@web1", None),
+                chain_of(su),
+                "id".to_owned(),
+            )
+            .await
+        })
+    };
+    let pick_for = |p: &sesa_client::proto::PendingApproval, user: &str| {
+        let PendingKind::PickItem { context, .. } = &p.kind else { unreachable!() };
+        let c = context.as_deref().unwrap();
+        assert!(c.contains(&format!("su needs for `{user}`")), "{c}");
+    };
+    let choose = async |id| {
+        let mut d = DecideParams::deny(id);
+        d.approve = true;
+        d.item = Some("admin pw".into());
+        d.mapping = Some("SU_PASSWORD=password".into());
+        approver.decide(d).await.unwrap();
+    };
+
+    // step 0 picked, step 1 denied
+    let t = call(&["admin", "postgres"], true);
+    let p = next_pick(&mut events).await;
+    pick_for(&p, "admin");
+    choose(p.id).await;
+    let p = next_pick(&mut events).await;
+    pick_for(&p, "postgres");
+    approver.decide(DecideParams::deny(p.id)).await.unwrap();
+    let r = t.await.unwrap().unwrap();
+    assert!(matches!(r, ExecResult::Denied { .. }), "{r:?}");
+    // the same user is asked again
+    let r = call(&["admin"], false).await.unwrap().unwrap();
+    assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+    let p = next_pick(&mut events).await;
+    pick_for(&p, "admin");
+    choose(p.id).await;
+
+    // step 0 picked, step 1 left open (a caller that does not wait gives up): another su
+    // user does not get the pick of `admin`
+    let r = call(&["admin", "postgres"], false).await.unwrap().unwrap();
+    assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+    pick_for(&next_pick(&mut events).await, "postgres");
+    let r = call(&["oracle"], false).await.unwrap().unwrap();
+    assert!(matches!(r, ExecResult::Pending { .. }), "{r:?}");
+    pick_for(&next_pick(&mut events).await, "oracle");
+}
+
+/// Run in a second process by `only_the_first_done_report_of_the_client_updates_the_su_items`.
+#[tokio::test]
+#[ignore = "helper process of another test"]
+async fn su_done_from_another_process() {
+    let Ok(socket) = std::env::var("SESA_TEST_SOCKET") else {
+        return;
+    };
+    let token = std::env::var("SESA_TEST_TOKEN").unwrap();
+    let agent =
+        Client::connect_agent(std::path::Path::new(&socket), &token.into(), ClientKind::Cli)
+            .await
+            .unwrap();
+    su_done(
+        &agent,
+        &std::env::var("SESA_TEST_ID").unwrap(),
+        sesa_client::proto::SuStepResult::Accepted,
+    )
+    .await;
+}
+
+async fn su_done(agent: &Client, id: &str, step: sesa_client::proto::SuStepResult) {
+    agent
+        .ssh_exec_done(
+            Some(id.to_owned()),
+            "ssh-su web1 --su root id".into(),
+            Some("web1.example.org".into()),
+            Some(22),
+            Some("deploy".into()),
+            "-".into(),
+            0,
+            1,
+            None,
+            None,
+            vec![step],
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn only_the_first_done_report_of_the_client_updates_the_su_items() {
+    use sesa_client::proto::SuStepResult;
+    stub();
+    let _serial = serial().await;
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "web1 root su", "root", SU_PW, "ssh://web1.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let token = h.agent_token(&approver, "su-done").await;
+    let agent =
+        Client::connect_agent(h.daemon.socket_path(), &token.clone().into(), ClientKind::Cli)
+            .await
+            .unwrap();
+    let params = su_open_params("ssh-su web1 --su root id", "deploy");
+    let sesa_client::SshExecOpen::Open(a) = agent.ssh_exec_open(params).await.unwrap() else {
+        panic!()
+    };
+    approve_command(&agent, &approver, &mut events, a.command.as_deref().unwrap()).await;
+    // only a password that was handed out is ever remembered
+    agent.ssh_exec_su_password(a.id.clone()).await.unwrap();
+    let items = async || approver.hosts_list(None).await.unwrap()[0].su_items.len();
+
+    // the same token, another process: not the client of the execution
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", "su_done_from_another_process", "--ignored"])
+        .env("SESA_TEST_SOCKET", h.daemon.socket_path())
+        .env("SESA_TEST_TOKEN", &token)
+        .env("SESA_TEST_ID", &a.id);
+    let out = tokio::task::spawn_blocking(move || child.output().unwrap()).await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+    assert_eq!(items().await, 0);
+
+    su_done(&agent, &a.id, SuStepResult::Accepted).await;
+    assert_eq!(items().await, 1);
+    // a second report changes nothing
+    su_done(&agent, &a.id, SuStepResult::Rejected).await;
+    assert_eq!(items().await, 1);
 }
 
 #[tokio::test]
@@ -4203,6 +4641,37 @@ async fn a_session_without_any_login_item_runs_when_the_device_asks_for_no_passw
     assert!(d.contains("enable_password=none"), "{d}");
 }
 
+/// The enable step is no `su`: with no login item for the host there is no pick, whatever the
+/// ssh user is. A login that is privileged already could not answer it.
+#[tokio::test]
+async fn a_privileged_non_root_session_without_an_ssh_uri_gets_no_enable_pick() {
+    stub();
+    let _serial = serial().await;
+    device_on(Some(ENABLE_PW));
+    std::fs::write(stub().join("device-priv"), "").unwrap();
+    let f = Arc::new(MockFactory::new().unlocked());
+    let h = H::start(f.clone()).await;
+    add_login(&f, "enable elsewhere", "x", ENABLE_PW, "https://elsewhere.example.org");
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "dev-nouri").await;
+    let t = spawn_session(
+        &agent,
+        spec_plain(),
+        target("netadmin@web1", None),
+        ios(),
+        &["show privilege"],
+        SshOptions::default(),
+    )
+    .await;
+    // the first request is the execution itself, not a pick
+    let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
+    assert!(context_of(&p).contains("enable password: none in the vault"), "{}", context_of(&p));
+    let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
+    assert_eq!(o.exit_code, 0, "{o:?}");
+    assert!(device_received().is_empty());
+}
+
 #[tokio::test]
 async fn a_template_of_the_agent_is_shown_in_full_reviewed_and_bound_by_its_hash() {
     stub();
@@ -4488,13 +4957,10 @@ async fn pick_item(
     field: &str,
 ) -> String {
     let pick = next_pick(events).await;
-    let PendingKind::PickItem { candidates, targets, context, login, .. } = &pick.kind else {
-        unreachable!()
-    };
+    let PendingKind::PickItem { targets, context, login, .. } = &pick.kind else { unreachable!() };
+    // a manual pick is not restricted to what sesa found: candidates of a login pick only rank
     assert!(*login);
     assert_eq!(targets[0].target, target);
-    // a manual pick is not restricted to the items sesa found
-    assert!(candidates.is_empty(), "{candidates:?}");
     let c = context.clone().unwrap();
     assert!(c.contains("you asked to choose"), "{c}");
     let mut d = DecideParams::deny(pick.id);
@@ -4560,6 +5026,7 @@ async fn the_approver_can_choose_another_password_login_and_the_agent_named_user
     assert!(ctx.contains("ssh user: technik (named by the agent"), "{ctx}");
     assert!(ctx.contains("password: root spare (its user name is root) from the vault"), "{ctx}");
     assert!(ctx.contains("login chosen by you"), "{ctx}");
+    assert!(ctx.contains("the chosen item root spare does not list this host"), "{ctx}");
     assert!(!ctx.contains("web1 technik"), "{ctx}");
     let ExecResult::Ran(o) = t.await.unwrap().unwrap() else { panic!() };
     assert_eq!(o.exit_code, 0);
@@ -4874,7 +5341,8 @@ async fn an_su_chain_runs_through_every_step_and_the_grant_binds_to_the_chain() 
 }
 
 /// Two steps that both ask: each password is typed into the prompt of its own step. A step
-/// that asks without a vault login stops the run and names its user.
+/// without a vault login for its user is asked about; one that follows root and asks stops the
+/// run and names its user.
 #[tokio::test]
 async fn every_step_of_an_su_chain_gets_its_own_password() {
     stub();
@@ -4916,24 +5384,47 @@ async fn every_step_of_an_su_chain_gets_its_own_password() {
         .collect();
     assert!(served.iter().any(|d| d.contains("su_user=postgres")), "{served:?}");
     assert!(served.iter().any(|d| d.contains("su_user=admin")), "{served:?}");
-    // a later step asks, but the vault has no login for its user: the run stops and names
-    // that user; the password of the step before is not typed into the foreign prompt
-    let _ = std::fs::remove_file(stub().join("su-received-postgres"));
-    std::fs::write(stub().join("su-pw-www"), "dummy-www-pw").unwrap();
+    // a later step whose user has no login item: the approver is asked, a denial ends the run
     let a = agent.clone();
     let t =
         tokio::spawn(
             async move { run_chain(&a, su_spec(), &["postgres", "www"], "echo never").await },
         );
+    let pick = next_pick(&mut events).await;
+    let PendingKind::PickItem { context, candidates, .. } = &pick.kind else { unreachable!() };
+    assert_eq!(candidates.len(), 2);
+    assert!(context.as_deref().unwrap().contains("user name `www`"), "{context:?}");
+    approver.decide(DecideParams::deny(pick.id)).await.unwrap();
+    let r = t.await.unwrap().unwrap();
+    assert!(
+        matches!(&r, ExecResult::Denied { reason } if reason.contains("choice of the su password was denied")),
+        "{r:?}"
+    );
+}
+
+/// A step that follows root gets no password; when it asks all the same, the run stops, names
+/// its user and nothing is typed into its prompt.
+#[tokio::test]
+async fn an_su_step_after_root_that_asks_stops_the_run() {
+    stub();
+    let _serial = serial().await;
+    std::fs::write(stub().join("su-pw-www"), "dummy-www-pw").unwrap();
+    let _ = std::fs::remove_file(stub().join("su-received-www"));
+    let h = H::start(Arc::new(MockFactory::new().unlocked())).await;
+    let approver = h.approver().await;
+    let mut events = approver.subscribe().await.unwrap();
+    let agent = h.agent(&approver, "chain-www").await;
+    let a = agent.clone();
+    let t =
+        tokio::spawn(async move { run_chain(&a, su_spec(), &["root", "www"], "echo never").await });
     let p = approve_next(&approver, &mut events, GrantDuration::Once, None).await;
     let PendingKind::CaptureCommand { context, .. } = &p.kind else { panic!() };
     let c = context.as_deref().unwrap();
-    assert!(c.contains("postgres (password: web1 postgres) → www (no password) → command"), "{c}");
+    assert!(c.contains("root (no password) → www (no password) → command"), "{c}");
     let e = t.await.unwrap().unwrap_err().to_string();
     assert!(e.contains("su asked for a password") && e.contains("`www`"), "{e}");
-    assert!(!e.contains(DB_PW));
-    assert_eq!(stub_file("su-received-postgres").as_deref(), Some(DB_PW));
     assert_eq!(stub_file("su-received-www"), None);
+    let _ = std::fs::remove_file(stub().join("su-pw-www"));
 }
 
 /// The rails of a chain: refused before any approval is created.

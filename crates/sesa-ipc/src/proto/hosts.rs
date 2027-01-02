@@ -163,6 +163,30 @@ pub struct HostFacts {
     pub shell: Option<RemoteShell>,
 }
 
+/// A login item whose password `su` accepted for one su user of a host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSuItem {
+    /// The su target user.
+    pub user: String,
+    /// Item name.
+    pub item: String,
+    /// Item reference (approvers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_ref: Option<String>,
+}
+
+/// What the client saw of one su step of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuStepResult {
+    /// No password was typed, or the outcome cannot be told.
+    Unused,
+    /// The password was typed and the step went on to the command.
+    Accepted,
+    /// The password was typed and su did not accept it.
+    Rejected,
+}
+
 /// One host of the inventory.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostInfo {
@@ -199,6 +223,9 @@ pub struct HostInfo {
     /// Reference of the remembered login item (approvers only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password_ref: Option<String>,
+    /// Remembered su password items, one per su user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub su_items: Vec<HostSuItem>,
     /// First and last use (approvers only: they name agents and machines).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_seen: Option<HostSeen>,

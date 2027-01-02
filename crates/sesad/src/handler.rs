@@ -298,6 +298,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
             duration_ms,
             bytes,
             note,
+            su_steps,
         } => {
             let Role::Agent { agent_id } = conn.role else {
                 return err(ErrorCode::Forbidden, "agents only");
@@ -317,6 +318,7 @@ pub async fn handle(inner: &Arc<Inner>, conn: &Arc<Conn>, id: u64, req: Request)
                     duration_ms,
                     bytes,
                     note.as_deref(),
+                    &su_steps,
                 )
                 .await
         }

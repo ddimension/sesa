@@ -295,8 +295,11 @@ async fn refusals() {
     // No passkey yet: the approver gets the picker, which shows that nothing matches.
     let w = h.get(None, ORIGIN);
     let p = h.next_pending().await;
-    let PendingKind::PickItem { candidates, context, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    let PendingKind::PickItem { candidates, candidates_kind, context, .. } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
     assert_eq!(candidates.len(), 0);
+    assert_eq!(*candidates_kind, None);
     assert!(context.as_deref().unwrap().contains("nothing matches"), "{context:?}");
     h.approver.decide(DecideParams::deny(p.id)).await.unwrap();
     let nothing = denied(w.await.unwrap());
@@ -373,8 +376,11 @@ async fn several_matches_open_the_picker() {
     let reg = h.registered("sso-two").await;
     let w = h.get(None, ORIGIN);
     let p = h.next_pending().await;
-    let PendingKind::PickItem { candidates, targets, .. } = &p.kind else { panic!("{:?}", p.kind) };
+    let PendingKind::PickItem { candidates, candidates_kind, targets, .. } = &p.kind else {
+        panic!("{:?}", p.kind)
+    };
     assert_eq!(candidates.len(), 2);
+    assert_eq!(*candidates_kind, Some(sesa_client::proto::CandidatesKind::Passkey));
     assert_eq!(targets[0].selector.as_deref(), Some("passkey"));
     let items = h.approver.list_items(None).await.unwrap();
     let pick = |name: &str| items.iter().find(|i| i.item.name == name).unwrap().item.id.to_string();

@@ -21,6 +21,7 @@ mod inbox_bulk;
 mod integrate;
 mod link_stdio;
 mod oidc_cmd;
+mod opencode;
 mod passkey;
 mod pick;
 pub mod presence;
@@ -55,10 +56,13 @@ pub fn proxy_connect(a: &crate::cli::ProxyConnectArgs) -> u8 {
 
 /// Runs the parsed command and returns the exit code.
 pub async fn dispatch(cli: Cli) -> Res<u8> {
-    // The Claude Code hook needs neither a daemon nor a configuration: it must stay fast and
+    // The agent hooks need neither a daemon nor a configuration: it must stay fast and
     // never fail because of them.
-    if let Command::Hook(HookCmd::ClaudeCodePretooluse) = cli.command {
-        return hook::run();
+    if let Command::Hook(h) = &cli.command {
+        return match h {
+            HookCmd::ClaudeCodePretooluse => hook::run(),
+            HookCmd::Opencode => hook::run_opencode(),
+        };
     }
     // Neither does `link-stdio`, and its stdout belongs to the protocol.
     if let Command::LinkStdio(a) = cli.command {
@@ -144,7 +148,8 @@ pub async fn dispatch(cli: Cli) -> Res<u8> {
         Command::Git(c) => git_cmd::run(&ctx, c),
         Command::Vault(c) => vault_cmd::run(&ctx, c).await,
         Command::Oidc(c) => oidc_cmd::run(&ctx, c).await,
-        Command::Hook(_) => hook::run(),
+        Command::Hook(HookCmd::ClaudeCodePretooluse) => hook::run(),
+        Command::Hook(HookCmd::Opencode) => hook::run_opencode(),
         Command::Integrate { list, cmd } => integrate::run(&ctx, list, cmd).await,
         Command::CredentialHelper { helper, action } => {
             Ok(credhelper::run(&ctx, helper.into_proto(), &action).await)

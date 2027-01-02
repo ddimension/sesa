@@ -570,7 +570,8 @@ impl Inner {
         let show_hosts = agent.scope.show_uri_hosts;
         let mut ranked: Vec<(u8, &Snapshot, &ItemMeta, Vec<String>)> = Vec::new();
         for (s, m) in Self::covered(&agent.scope, &snaps) {
-            if kind.is_some_and(|k| m.kind != k) {
+            // sesa's own host inventory notes hold no credential
+            if m.is_host_inventory() || kind.is_some_and(|k| m.kind != k) {
                 continue;
             }
             if let Some(p) = &path

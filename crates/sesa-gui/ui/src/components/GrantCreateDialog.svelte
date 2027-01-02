@@ -1,6 +1,7 @@
 <script lang="ts">
   // "New grant" (item chosen with the ItemPicker) and "Duplicate grant" (prefilled from an
   // existing grant): both end in `create_grant`, a grant without an approval request.
+  import { withoutHostInventory } from '../lib/itemKind';
   import { untrack } from 'svelte';
   import type { Api } from '../lib/api';
   import { DURATIONS, needsUnlimitedConfirm } from '../lib/duration';
@@ -129,7 +130,7 @@
           </div>
         {:else}
           <div class="treebox">
-            <ItemPicker {items} {accounts} bind:query showFields={false} onselect={(li) => void choose(li)} />
+            <ItemPicker items={withoutHostInventory(items)} {accounts} bind:query showFields={false} onselect={(li) => void choose(li)} />
           </div>
         {/if}
       </div>

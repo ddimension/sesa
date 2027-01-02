@@ -108,6 +108,38 @@ async fn autostart_spawns_once_and_logs() {
     }
 }
 
+/// A client that looks at another socket (no `XDG_RUNTIME_DIR`) does not get a second daemon
+/// for the same state directory; it learns where the first one listens.
+#[tokio::test]
+async fn one_daemon_per_state_directory() {
+    let mut env = Env::new();
+    let first = env.resolved(&[]);
+    let Autostart::Spawned(pid) = daemon::ensure_running_with(&first, Some(SESAD)).await.unwrap()
+    else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(pid);
+    let other = env.dir.path().join("other/sesad.sock");
+    let second = env.resolved(&[("SESA_SOCKET", other.to_str().unwrap())]);
+    let err = daemon::ensure_running_with(&second, Some(SESAD)).await.unwrap_err().to_string();
+    assert!(err.contains("another sesad already runs"), "{err}");
+    assert!(err.contains(first.socket.to_str().unwrap()), "{err}");
+    assert!(err.contains(other.to_str().unwrap()), "{err}");
+    assert!(!other.exists(), "the second daemon opened nothing");
+    assert!(daemon::reachable(&first.socket).await);
+    let log = std::fs::read_to_string(daemon::log_path(&first.state_dir)).unwrap();
+    assert!(log.contains("another sesad already runs"), "{log}");
+
+    // once the first one is gone, the state directory is free again
+    sesa_client::sys::signal_process(pid, libc::SIGTERM).unwrap();
+    assert!(daemon::wait_gone(&first.socket, Some(pid), Duration::from_secs(5)).await);
+    let Autostart::Spawned(pid) = daemon::ensure_running_with(&second, Some(SESAD)).await.unwrap()
+    else {
+        panic!("expected a spawn");
+    };
+    env.pids.push(pid);
+}
+
 #[tokio::test]
 async fn concurrent_starters_create_one_daemon() {
     let mut env = Env::new();

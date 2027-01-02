@@ -255,7 +255,35 @@ pub struct SuPlan {
     pub ssh_program: String,
     /// Same for `sshpass` when the login password goes through it.
     pub sshpass_program: Option<String>,
+    /// Filled by the run: what happened at each su step (reported with `ssh_exec_done`).
+    pub report: SuReport,
 }
+
+/// The per-step outcome of an su run, shared between the plan and its clones.
+#[derive(Debug, Clone, Default)]
+pub struct SuReport(std::sync::Arc<std::sync::Mutex<Vec<sesa_ipc::proto::SuStepResult>>>);
+
+impl SuReport {
+    /// Stores the results.
+    pub fn set(&self, results: Vec<sesa_ipc::proto::SuStepResult>) {
+        *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = results;
+    }
+
+    /// The stored results (empty before the run).
+    #[must_use]
+    pub fn get(&self) -> Vec<sesa_ipc::proto::SuStepResult> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+impl PartialEq for SuReport {
+    /// A report is an output of the run, not part of what the plan runs.
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SuReport {}
 
 /// Oldest OpenSSH of Windows that `ssh_exec` supports (`SSH_ASKPASS_REQUIRE`, `ForwardAgent`
 /// with a path).
@@ -2358,8 +2386,7 @@ impl PrivDir {
     /// `~/.local/state/sesa/run`, as its `/var/folders` temp paths leave no room for sockets).
     fn create() -> std::io::Result<Self> {
         #[cfg(all(unix, not(target_os = "macos")))]
-        let base = std::env::var_os("XDG_RUNTIME_DIR")
-            .map(PathBuf::from)
+        let base = sesa_platform::dirs::runtime_base()
             .filter(|p| p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
         #[cfg(target_os = "macos")]
@@ -3090,6 +3117,26 @@ async fn run_remote_once(
         (None, false, None) => "-".to_owned(),
     };
     let mut bytes = None;
+    let su_steps = spec.ssh.as_ref().and_then(|p| p.su.as_ref()).map_or_default(|s| s.report.get());
+    // a run sesa stopped because su rejected a password is reported too (the daemon forgets a
+    // remembered item), with the status of the killed ssh
+    if result.is_err() && su_steps.contains(&sesa_ipc::proto::SuStepResult::Rejected) {
+        let _ = client
+            .ssh_exec_done(
+                Some(agent.id.clone()),
+                approved.clone(),
+                dest.hostname.clone(),
+                dest.port,
+                agent.user.clone().or_else(|| dest.user.clone()),
+                key_label.clone(),
+                128 + 9,
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                None,
+                None,
+                su_steps.clone(),
+            )
+            .await;
+    }
     if let Ok(ExecResult::Ran(o)) = &result {
         let mut note = o.su_staged.then(|| {
             let failed =
@@ -3117,6 +3164,7 @@ async fn run_remote_once(
                 u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 bytes,
                 note,
+                su_steps,
             )
             .await;
     }
@@ -3549,6 +3597,7 @@ async fn run_announced(
             Some(SuPlan {
                 ssh_program,
                 sshpass_program,
+                report: SuReport::default(),
                 user: su_users.first().cloned().unwrap_or_default(),
                 marker: crate::su::new_marker(),
                 password_id: agent.su_password_item.as_ref().map(|_| agent.id.clone()),

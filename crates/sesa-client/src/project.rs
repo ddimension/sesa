@@ -264,9 +264,21 @@ pub fn anchor_of(pid: u32) -> AnchorInfo {
     let chain = process_chain(pid);
     let rules = AnchorRule::defaults();
     match find_anchor(&chain, &rules).and_then(|i| chain.get(i)) {
-        Some(p) => AnchorInfo { label: anchor_label(p, &rules), cwd: p.cwd.clone() },
+        Some(p) => {
+            let label = anchor_label(p, &rules);
+            let cwd = agent_cwd(label.as_deref(), &p.cmdline, p.cwd.clone());
+            AnchorInfo { label, cwd }
+        }
         None => AnchorInfo::default(),
     }
+}
+
+/// The anchor's working directory as a project candidate. opencode v2 runs its MCP servers
+/// from a server process (`opencode serve`, often one background service for all projects):
+/// its directory says nothing about the project, while the MCP server's own does.
+fn agent_cwd(label: Option<&str>, cmdline: &[String], cwd: Option<PathBuf>) -> Option<PathBuf> {
+    let server = label == Some("opencode") && cmdline.get(1).is_some_and(|a| a == "serve");
+    cwd.filter(|_| !server)
 }
 
 /// `claude` to `claude-code`, `codex`, `opencode`, `gemini`, anything else to `agent`.
@@ -562,6 +574,16 @@ pub fn lookup(config_dir: &Path, root: &Path, agent_type: &str) -> Pairing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_cwd_of_an_opencode_server_is_not_the_project() {
+        let cmd = |a: &[&str]| a.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let cwd = Some(PathBuf::from("/somewhere"));
+        let service = cmd(&["/home/u/.opencode/bin/opencode", "serve", "--service"]);
+        assert_eq!(agent_cwd(Some("opencode"), &service, cwd.clone()), None);
+        assert_eq!(agent_cwd(Some("opencode"), &cmd(&["opencode"]), cwd.clone()), cwd);
+        assert_eq!(agent_cwd(Some("claude"), &cmd(&["claude", "serve"]), cwd.clone()), cwd);
+    }
 
     fn dirs() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()

@@ -17,6 +17,7 @@ chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
 console = "0.16"
 dialoguer = { version = "0.12", features = ["fuzzy-select"] }
+jsonc-parser = { version = "0.35", features = ["cst", "serde_json"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }

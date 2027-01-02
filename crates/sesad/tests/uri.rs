@@ -238,9 +238,11 @@ async fn no_match_and_bad_uri_are_clear_errors() {
     let Response::Pending { requests } = w.approver.call(Request::ListPending).await else {
         panic!()
     };
+    // no candidates at all: nothing may be called a match, and any item can be picked
     assert!(matches!(
         &requests.iter().find(|p| p.id == request_id).unwrap().kind,
-        PendingKind::PickItem { not_found: Some(_), .. }
+        PendingKind::PickItem { not_found: Some(_), candidates, candidates_kind: None, .. }
+            if candidates.is_empty()
     ));
     w.approver.decide_raw(request_id, false, GrantDuration::Once, None, None, None).await;
     match w.agent.call(Request::WaitDecision { request_id }).await {
@@ -271,6 +273,10 @@ async fn several_matches_become_a_pick_among_the_candidates() {
         panic!("{:?}", requests[0].kind)
     };
     assert_eq!(uri.as_deref(), Some("https://x.multi-uri.test"));
+    assert!(matches!(
+        &requests[0].kind,
+        PendingKind::PickItem { candidates_kind: Some(CandidatesKind::UriMatches), .. }
+    ));
     assert_eq!(candidates.len(), 2);
     assert!(candidates.iter().any(|c| c.ends_with(&w.multi_a.to_string())));
     assert!(candidates.iter().any(|c| c.ends_with(&w.multi_b.to_string())));

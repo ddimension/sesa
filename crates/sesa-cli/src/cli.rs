@@ -319,7 +319,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: Option<IntegrateCmd>,
     },
-    /// Hooks of agent programs (run by the agent program, not by hand): `claude-code-pretooluse`
+    /// Hooks of agent programs (run by the agent program, not by hand): `claude-code-pretooluse`, `opencode`
     #[command(subcommand, hide = true)]
     Hook(HookCmd),
     /// Run a docker / git credential helper action (what `docker-credential-sesa` and
@@ -2759,6 +2759,11 @@ pub enum HookCmd {
     /// `sesa integrate claude-code --hook`
     #[command(name = "claude-code-pretooluse")]
     ClaudeCodePretooluse,
+    /// opencode v2 permission hook, run by the sesa plugin: reads `{"command":..,"resources":[..]}`
+    /// on stdin and prints `{"decision":"allow"}` or `{"decision":"deny","reason":..}`. Fails
+    /// closed. Install it with `sesa integrate opencode`
+    #[command(name = "opencode")]
+    Opencode,
 }
 
 #[derive(Subcommand, Debug)]
@@ -2773,6 +2778,9 @@ pub enum IntegrateCmd {
     /// `--instructions` both are done
     #[command(name = "claude-code")]
     ClaudeCode(ClaudeCodeArgs),
+    /// opencode v2: the sesa MCP server, the shell guard plugin, an `ask` default for shell
+    /// commands and the sesa snippet in AGENTS.md (user level, or `--project DIR`)
+    Opencode(OpencodeArgs),
     /// The managed sesa snippet (use ssh_exec / ssh_copy / list_hosts) in AGENTS.md
     #[command(name = "agents-md")]
     AgentsMd(AgentsMdArgs),
@@ -2906,6 +2914,24 @@ pub struct ClaudeCodeArgs {
     #[arg(long)]
     pub dry_run: bool,
     /// Remove exactly what this command added
+    #[arg(long)]
+    pub remove: bool,
+}
+
+#[derive(Args, Debug)]
+#[allow(
+    clippy::missing_docs_in_private_items,
+    reason = "a new doc comment on a clap item would change --help"
+)]
+pub struct OpencodeArgs {
+    /// Project level: `<DIR>/.opencode/` and `<DIR>/AGENTS.md` instead of the user's
+    /// `~/.config/opencode/` (no shell permission rule then)
+    #[arg(long, value_name = "DIR")]
+    pub project: Option<PathBuf>,
+    /// Show the change, write nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Remove what this command added
     #[arg(long)]
     pub remove: bool,
 }

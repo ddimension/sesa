@@ -24,7 +24,7 @@ use sesa_core::selector::FieldSelector;
 use sesa_ipc::proto::{ErrorCode, Event, HostSeen, RekeyPreview, Response};
 use uuid::Uuid;
 
-use self::model::{HostKey, HostRecord, KeyLink, PwLink};
+use self::model::{HostKey, HostRecord, KeyLink, MAX_SU_LINKS, PwLink, SuLink};
 use self::scan::ScanError;
 use crate::access::backend_err;
 use crate::sshagent::known_hosts;
@@ -661,6 +661,7 @@ impl Inner {
             via: ctx.via.clone(),
             key: KeyLink::default(),
             password: PwLink::default(),
+            su: Vec::new(),
             first_seen: Some(seen.clone()),
             last_seen: Some(seen),
             forward_agent_used: None,
@@ -753,6 +754,53 @@ impl Inner {
             rec.forward_agent_used = Some(self.clock.now());
         }
         let _ = self.hosts_write(&rec).await;
+    }
+
+    /// Stores the su items `su` accepted and drops the remembered ones it rejected. A link is
+    /// dropped only when the rejected item is the remembered one. Returns the audit detail
+    /// (`" su_remembered=root:ITEM su_forgotten=..."`, empty when nothing changed).
+    pub(crate) async fn hosts_su_links(
+        &self,
+        ctx: &HostCtx,
+        accepted: Vec<SuLink>,
+        rejected: &[SuLink],
+    ) -> String {
+        if accepted.is_empty() && rejected.is_empty() {
+            return String::new();
+        }
+        let _w = self.hosts.write.lock().await;
+        let Ok(all) = self.hosts_load().await else {
+            return String::new();
+        };
+        let Some(mut rec) = Self::find_dest(&all, &ctx.hostname, ctx.port).cloned() else {
+            return String::new();
+        };
+        let mut notes = Vec::new();
+        for r in rejected {
+            let before = rec.su.len();
+            rec.su.retain(|l| l.user != r.user || l.item_ref != r.item_ref);
+            if rec.su.len() != before {
+                notes.push(format!("su_forgotten={}:{}", r.user, one_line(&r.item_name)));
+            }
+        }
+        for a in accepted {
+            if rec.su.contains(&a) {
+                continue;
+            }
+            notes.push(format!("su_remembered={}:{}", a.user, one_line(&a.item_name)));
+            rec.su.retain(|l| l.user != a.user);
+            rec.su.push(a);
+            if rec.su.len() > MAX_SU_LINKS {
+                rec.su.remove(0);
+            }
+        }
+        if notes.is_empty() {
+            return String::new();
+        }
+        if self.hosts_write(&rec).await.is_err() {
+            return " su_items=write_failed".to_owned();
+        }
+        format!(" {}", notes.join(" "))
     }
 
     /// Stores collected facts (or the reason they failed) of a host.

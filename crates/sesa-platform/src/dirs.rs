@@ -2,7 +2,9 @@
 //!
 //! * Unix (XDG): configuration `$XDG_CONFIG_HOME/sesa` (default `~/.config/sesa`), state
 //!   `$XDG_STATE_HOME/sesa` (default `~/.local/state/sesa`), runtime `$XDG_RUNTIME_DIR/sesa`
-//!   (default `<state>/run`), temporary = runtime.
+//!   (default `<state>/run`), temporary = runtime. Linux: when `XDG_RUNTIME_DIR` is unset
+//!   (programs started with a minimal environment), `/run/user/<uid>` is used if it is a private
+//!   directory of this user, so that clients and daemon agree on the sockets.
 //! * Windows (ADR 0040 point 5): configuration `%APPDATA%\sesa`, state `%LOCALAPPDATA%\sesa`,
 //!   runtime `<state>\run`, temporary `<state>\tmp`. `%USERPROFILE%` is the fallback.
 //!
@@ -42,9 +44,54 @@ pub struct StandardDirs {
     pub temp_dir: PathBuf,
 }
 
+/// Whether a directory may serve as the runtime directory of user `uid` although no variable
+/// names it: a real directory (not a link), owned by the user, writable by nobody else.
+#[must_use]
+pub const fn runtime_dir_usable(is_dir: bool, owner: u32, mode: u32, uid: u32) -> bool {
+    is_dir && owner == uid && mode & 0o022 == 0
+}
+
+/// Linux: `/run/user/<uid>` of the current user if [`runtime_dir_usable`]; the replacement of an
+/// unset `XDG_RUNTIME_DIR`.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn system_runtime_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let uid = crate::user::current_uid();
+    let dir = PathBuf::from(format!("/run/user/{uid}"));
+    let m = std::fs::symlink_metadata(&dir).ok()?;
+    runtime_dir_usable(m.is_dir(), m.uid(), m.mode(), uid).then_some(dir)
+}
+
+/// Only Linux has `/run/user/<uid>`.
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub const fn system_runtime_dir() -> Option<PathBuf> {
+    None
+}
+
+/// `XDG_RUNTIME_DIR` of this process, else [`system_runtime_dir`].
+#[must_use]
+pub fn runtime_base() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(system_runtime_dir)
+}
+
 /// Resolves from an environment lookup (injectable for tests); `None` without a home directory
 /// or the variables that replace it.
 pub fn standard_dirs_from(get: impl Fn(&str) -> Option<String>) -> Option<StandardDirs> {
+    standard_dirs_with(get, system_runtime_dir())
+}
+
+/// [`standard_dirs_from`] with the directory that replaces an unset `XDG_RUNTIME_DIR`
+/// (`None`: none; Windows ignores it).
+#[cfg_attr(windows, allow(clippy::needless_pass_by_value, reason = "used on Unix"))]
+pub fn standard_dirs_with(
+    get: impl Fn(&str) -> Option<String>,
+    system_runtime: Option<PathBuf>,
+) -> Option<StandardDirs> {
     let abs = |k: &str| get(k).filter(|v| Path::new(v).is_absolute()).map(PathBuf::from);
     #[cfg(not(windows))]
     {
@@ -53,9 +100,10 @@ pub fn standard_dirs_from(get: impl Fn(&str) -> Option<String>) -> Option<Standa
         let config = abs("XDG_CONFIG_HOME").or_else(|| under_home(".config"))?;
         let state = abs("XDG_STATE_HOME").or_else(|| under_home(".local/state"))?;
         let state_dir = state.join("sesa");
-        // Without XDG_RUNTIME_DIR the sockets live in the (user-private) state directory.
-        let runtime_dir =
-            abs("XDG_RUNTIME_DIR").map_or_else(|| state_dir.join("run"), |r| r.join("sesa"));
+        // Without a runtime directory the sockets live in the (user-private) state directory.
+        let runtime_dir = abs("XDG_RUNTIME_DIR")
+            .or(system_runtime)
+            .map_or_else(|| state_dir.join("run"), |r| r.join("sesa"));
         Some(StandardDirs {
             config_dir: config.join("sesa"),
             temp_dir: runtime_dir.clone(),
@@ -65,6 +113,7 @@ pub fn standard_dirs_from(get: impl Fn(&str) -> Option<String>) -> Option<Standa
     }
     #[cfg(windows)]
     {
+        let _ = system_runtime;
         let profile = abs("USERPROFILE");
         let under_profile = |rel: &str| profile.as_ref().map(|h| h.join("AppData").join(rel));
         let config = abs("APPDATA").or_else(|| under_profile("Roaming"))?;
@@ -110,7 +159,7 @@ mod tests {
     #[test]
     fn macos_default_sockets_fit() {
         let home = format!("/Users/{}", "u".repeat(32));
-        let d = standard_dirs_from(|k| (k == "HOME").then(|| home.clone())).unwrap();
+        let d = standard_dirs_with(|k| (k == "HOME").then(|| home.clone()), None).unwrap();
         for name in ["sesad.sock", "approver.sock", "ssh-agent.sock", "f-123456789012.sock"] {
             assert_eq!(socket_path_error(&d.runtime_dir.join(name), 104), None, "{name}");
         }
@@ -125,6 +174,34 @@ mod tests {
         assert_eq!(d.runtime_dir, Path::new("/r/sesa"));
         assert_eq!(d.temp_dir, d.runtime_dir);
         assert!(standard_dirs_from(env(&[("XDG_STATE_HOME", "/s")])).is_none());
+    }
+
+    #[test]
+    fn runtime_dir_decision() {
+        assert!(runtime_dir_usable(true, 7, 0o40700, 7));
+        assert!(runtime_dir_usable(true, 7, 0o40755, 7));
+        assert!(!runtime_dir_usable(false, 7, 0o100_600, 7), "not a directory");
+        assert!(!runtime_dir_usable(true, 0, 0o40700, 7), "owned by somebody else");
+        assert!(!runtime_dir_usable(true, 7, 0o40720, 7), "group writable");
+        assert!(!runtime_dir_usable(true, 7, 0o40702, 7), "world writable");
+    }
+
+    /// Without `XDG_RUNTIME_DIR` the system directory is used if there is one, else the state
+    /// directory; the variable always wins.
+    #[cfg(unix)]
+    #[test]
+    fn runtime_dir_without_the_variable() {
+        let home = env(&[("HOME", "/h")]);
+        let d = standard_dirs_with(&home, Some("/run/user/7".into())).unwrap();
+        assert_eq!(d.runtime_dir, Path::new("/run/user/7/sesa"));
+        let d = standard_dirs_with(&home, None).unwrap();
+        assert_eq!(d.runtime_dir, Path::new("/h/.local/state/sesa/run"));
+        let set = env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "/r")]);
+        let d = standard_dirs_with(set, Some("/run/user/7".into())).unwrap();
+        assert_eq!(d.runtime_dir, Path::new("/r/sesa"));
+        let relative = env(&[("HOME", "/h"), ("XDG_RUNTIME_DIR", "r")]);
+        let d = standard_dirs_with(relative, Some("/run/user/7".into())).unwrap();
+        assert_eq!(d.runtime_dir, Path::new("/run/user/7/sesa"));
     }
 
     #[cfg(windows)]

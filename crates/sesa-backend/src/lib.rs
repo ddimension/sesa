@@ -258,6 +258,30 @@ pub struct ItemSummary {
     pub revision: DateTime<Utc>,
 }
 
+/// Custom field that marks sesa's host inventory notes (value `sesa-host/1`).
+pub const HOST_INVENTORY_FIELD: &str = "inventory_format";
+
+impl ItemSummary {
+    /// One of sesa's host inventory notes: a secure note with the custom field
+    /// [`HOST_INVENTORY_FIELD`] (by name; values are not part of a summary). It holds no
+    /// credential, so pickers and item searches leave it out.
+    #[must_use]
+    pub fn is_host_inventory(&self) -> bool {
+        self.kind == ItemKind::SecureNote
+            && self.fields.iter().any(
+                |f| matches!(&f.selector, FieldSelector::Custom(n) if n == HOST_INVENTORY_FIELD),
+            )
+    }
+}
+
+impl ItemMeta {
+    /// Like [`ItemSummary::is_host_inventory`] (the field labels of metadata are the names).
+    #[must_use]
+    pub fn is_host_inventory(&self) -> bool {
+        self.kind == ItemKind::SecureNote && self.fields.iter().any(|f| f == HOST_INVENTORY_FIELD)
+    }
+}
+
 /// An attachment of an item (name and size only, never content).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachmentMeta {

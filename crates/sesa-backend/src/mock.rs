@@ -136,6 +136,16 @@ impl MockItem {
             created: None,
         }
     }
+
+    /// A secure note (without a note text).
+    #[must_use]
+    pub fn secure_note(name: &str) -> Self {
+        let mut i = Self::login(name, "", "");
+        i.kind = ItemKind::SecureNote;
+        i.values = Vec::new();
+        i
+    }
+
     /// A card item (cipher type 3).
     #[must_use]
     pub fn card(name: &str, holder: &str, number: &str, code: &str) -> Self {

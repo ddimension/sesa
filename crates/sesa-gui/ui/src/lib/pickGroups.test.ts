@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { groupFrom, groupSummary, initPickRows, pickComplete, pickDecision, repromptNames, splitParts, unmappedTargets, type ChosenGroup } from './pickGroups';
+import { groupFrom, groupSummary, initPickRows, missingFields, pickComplete, pickDecision, repromptNames, splitParts, unmappedTargets, type ChosenGroup } from './pickGroups';
 import type { ListedItem } from './types';
 
 const item = (id: string, name: string, selectors: string[], reprompt = false): ListedItem => ({
@@ -54,5 +54,22 @@ describe('pick groups', () => {
     const items = [item('n1', 'NetBox', ['password'], true), item('u1', 'Covered', ['password'], true), item('o1', 'Other', ['password'])];
     expect(repromptNames([], parts, items)).toEqual(['NetBox']);
     expect(repromptNames([{ ...group('o1', [['X', 'password']]), reprompt: true, itemName: 'Other' }], parts, items)).toEqual(['Other', 'NetBox']);
+  });
+});
+
+describe('missing fields', () => {
+  const note = item('s1', 'host note', ['notes', 'field:SSH_PASSWORD']);
+  const want = [{ target: 'SSH_PASSWORD', selector: 'password' }];
+  it('reports the field an item lacks and maps nothing else in its place', () => {
+    expect(missingFields(note, want).map((t) => t.target)).toEqual(['SSH_PASSWORD']);
+    expect(initPickRows(note, want, [{ target: 'SSH_PASSWORD', selector: 'field:SSH_PASSWORD' }]).some((r) => r.included)).toBe(false);
+    expect(missingFields(netbox, want)).toEqual([]);
+    expect(missingFields(netbox, [{ target: 'ANY' }])).toEqual([]);
+  });
+  it('accepts the enable password field of a login for the enable target', () => {
+    const sw = item('e1', 'switch', ['username', 'password', 'field:enable_password']);
+    const enable = [{ target: 'ENABLE_PASSWORD', selector: 'password' }];
+    expect(missingFields(sw, enable)).toEqual([]);
+    expect(initPickRows(sw, enable, []).filter((r) => r.included).map((r) => r.selector)).toEqual(['field:enable_password']);
   });
 });

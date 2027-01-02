@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use console::{Key, Term};
 use dialoguer::{Confirm, Input, Select};
 use sesa_client::proto::{
-    Event, GrantHandle, ListedItem, PendingApproval, PendingKind, PendingPart, TargetHint,
+    CandidatesKind, Event, GrantHandle, ListedItem, PendingApproval, PendingKind, PendingPart,
+    TargetHint,
 };
 use sesa_client::{Client, DecideParams, REPROMPT_NOTE};
 use sesa_core::duration::{GrantDuration, format_secs, parse_renew};
@@ -50,6 +51,8 @@ pub struct State {
     /// Further items picked for the remaining targets of an item-less request:
     /// `(reference, display name, mapping)`.
     pub more: Vec<(String, String, Mapping)>,
+    /// Items a login pick lists first.
+    pub preferred: Vec<uuid::Uuid>,
     /// Editable values of a send request (`None` for other requests).
     pub send: Option<super::share::SendEdit>,
     /// Relay pairing: trust level of the relay (default shared, ADR 0018).
@@ -969,6 +972,7 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
             stale_id,
             context,
             login,
+            candidates_kind,
             ..
         } => {
             if let Some(i) = helper {
@@ -993,22 +997,13 @@ pub fn render_request(p: &PendingApproval, st: &State, item: Option<&ListedItem>
                     );
                 }
             }
-            match uri {
-                Some(u) => {
-                    let _ = writeln!(
-                        o,
-                        "Request:  URI {}: {} matching items; you pick one of them",
-                        clean(u),
-                        candidates.len()
-                    );
-                }
-                None if not_found.is_some() => {
-                    o.push_str("Request:  the item was not found; you pick it\n");
-                }
-                None => o.push_str(
-                    "Request:  item-less: the agent does not know the item; you pick it\n",
-                ),
-            }
+            o.push_str(&request_line(
+                uri.as_deref(),
+                candidates.len(),
+                *candidates_kind,
+                *login,
+                not_found.is_some(),
+            ));
             let _ = writeln!(
                 o,
                 "Targets:  {}",
@@ -1430,7 +1425,8 @@ async fn pick_item(
     }
     let remaining: Vec<&TargetHint> =
         if continuing { open_targets(st, targets) } else { targets.iter().collect() };
-    let ordered = order_by_hint(items, hint);
+    let mut ordered = order_by_hint(items, hint);
+    ordered.sort_by_key(|li| !st.preferred.contains(&li.item.id));
     let li = &ordered[choose_item(&ordered)?];
     if li.outside_scope
         && !dialoguer::Confirm::new()
@@ -1843,6 +1839,39 @@ fn pick_pattern(command: Option<&str>, current: Option<&str>, first: &str) -> Re
     }
 }
 
+/// The `Request:` line of an item-less request: only a daemon that says what the candidates are
+/// gets them called matches.
+fn request_line(
+    uri: Option<&str>,
+    offered: usize,
+    kind: Option<CandidatesKind>,
+    login: bool,
+    not_found: bool,
+) -> String {
+    let what = match kind {
+        Some(CandidatesKind::UriMatches) if login => "login item(s) match the URI (listed first)",
+        Some(CandidatesKind::UriMatches) => "item(s) match",
+        Some(CandidatesKind::SameName) => "item(s) have this name",
+        Some(CandidatesKind::Passkey) => "item(s) have a passkey for it",
+        Some(CandidatesKind::SshKeys) => "SSH key(s) suggested (listed first)",
+        None => "item(s) offered",
+    };
+    let choice = match (login, offered) {
+        (_, 0) => "",
+        (true, _) => "; any item can be picked",
+        (false, _) => "; only these are offered, deny if the right one is missing",
+    };
+    match uri {
+        Some(u) if offered == 0 => {
+            format!("Request:  URI {}: no item matches; you pick one\n", clean(u))
+        }
+        Some(u) => format!("Request:  URI {}: {offered} {what}{choice}\n", clean(u)),
+        None if offered > 0 => format!("Request:  {offered} {what}{choice}\n"),
+        None if not_found => "Request:  the item was not found; you pick it\n".to_owned(),
+        None => "Request:  item-less: the agent does not know the item; you pick it\n".to_owned(),
+    }
+}
+
 /// Shows one request and handles keys until it is decided or skipped.
 #[expect(
     clippy::too_many_lines,
@@ -1861,9 +1890,22 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         _ => None,
     };
     let mut items = c.list_items_scoped(None, scope_of).await.unwrap_or_default();
-    // A `uri:` request with several matches: only the matching items can be picked.
-    if let PendingKind::PickItem { candidates, .. } = &p.kind {
-        crate::picker::restrict_to_candidates(&mut items, candidates);
+    // sesa's host inventory notes hold no credential: never offered for a pick.
+    if matches!(&p.kind, PendingKind::PickItem { .. } | PendingKind::Multi { .. }) {
+        items.retain(|li| !li.item.is_host_inventory());
+    }
+    // Offered candidates limit the choice, except for a login pick where they are listed first.
+    let mut preferred = Vec::new();
+    if let PendingKind::PickItem { candidates, login, .. } = &p.kind {
+        if *login {
+            let mut matching = items.clone();
+            crate::picker::restrict_to_candidates(&mut matching, candidates);
+            if !candidates.is_empty() {
+                preferred = matching.iter().map(|li| li.item.id).collect();
+            }
+        } else {
+            crate::picker::restrict_to_candidates(&mut items, candidates);
+        }
     }
     let item = find_item(&items, &p).cloned();
     // A lease renewal and a light use confirmation (I1) need no grant settings.
@@ -1909,6 +1951,7 @@ async fn decide_one(c: &Client, mut p: PendingApproval) -> Res<Flow> {
         },
         picked: None,
         more: Vec::new(),
+        preferred,
         send: super::share::SendEdit::from_kind(&p.kind),
         relay_trust: sesa_core::model::RelayTrust::Shared,
         remote_trust: None,
@@ -2514,6 +2557,7 @@ mod tests {
             edits: Edits::default(),
             picked: None,
             more: Vec::new(),
+            preferred: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
@@ -2727,6 +2771,7 @@ mod tests {
             stale_id: false,
             login: true,
             context: None,
+            candidates_kind: None,
         };
         let st = state();
         assert!(!pattern_needed(&p, &st, &[]));
@@ -2797,6 +2842,20 @@ mod tests {
     }
 
     #[test]
+    fn request_line_calls_only_real_matches_matches() {
+        use CandidatesKind::{SameName, UriMatches};
+        let uri = Some("ssh://web1:22");
+        let none = request_line(uri, 0, None, true, false);
+        assert!(none.contains("no item matches") && !none.contains("only these"), "{none}");
+        let login = request_line(uri, 2, Some(UriMatches), true, false);
+        assert!(login.contains("2 login item(s) match") && login.contains("any item"), "{login}");
+        let restricted = request_line(uri, 2, Some(UriMatches), false, false);
+        assert!(restricted.contains("deny if the right one is missing"), "{restricted}");
+        assert!(request_line(None, 2, Some(SameName), false, false).contains("have this name"));
+        assert!(request_line(None, 0, None, false, true).contains("not found"));
+    }
+
+    #[test]
     fn pick_item_request_renders_targets_and_hint() {
         let mut p = pending("migrate\x1b[2J");
         p.kind = PendingKind::PickItem {
@@ -2818,6 +2877,7 @@ mod tests {
             stale_id: false,
             login: false,
             context: None,
+            candidates_kind: None,
         };
         let mut st = state();
         let s = render_request(&p, &st, None);
@@ -3031,6 +3091,7 @@ mod tests {
             stale_id: true,
             login: false,
             context: None,
+            candidates_kind: None,
         };
         let s = render_request(&p, &state(), None);
         assert!(s.contains("remembered id vw://h/a/0000 is no longer valid"), "{s}");
@@ -3049,6 +3110,7 @@ mod tests {
             edits: Edits::default(),
             picked: None,
             more: Vec::new(),
+            preferred: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
@@ -3151,6 +3213,7 @@ mod tests {
             edits: Edits::default(),
             picked: None,
             more: Vec::new(),
+            preferred: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),
@@ -3190,6 +3253,7 @@ mod tests {
             edits: Edits::default(),
             picked: None,
             more: Vec::new(),
+            preferred: Vec::new(),
             send: None,
             relay_trust: sesa_core::model::RelayTrust::Shared,
             claims: Vec::new(),

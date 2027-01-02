@@ -385,16 +385,21 @@ pub(crate) const fn statfs_is_memfs(_p: &Path) -> Option<bool> {
     Some(false)
 }
 
-/// The base directory when the caller gives none: `$XDG_RUNTIME_DIR` (`None` if unset; macOS,
-/// which has no such variable: the private `~/.local/state/sesa/run`).
+/// The base directory when the caller gives none: `$XDG_RUNTIME_DIR`, on Linux else
+/// `/run/user/<uid>` (`None` without both; macOS, which has neither: the private
+/// `~/.local/state/sesa/run`).
 #[cfg(not(windows))]
 pub(crate) fn env_runtime_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| {
-        cfg!(target_os = "macos")
-            .then(sesa_platform::dirs::standard_dirs)
-            .flatten()
-            .map(|d| d.runtime_dir)
-    })
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(sesa_platform::dirs::system_runtime_dir)
+        .or_else(|| {
+            cfg!(target_os = "macos")
+                .then(sesa_platform::dirs::standard_dirs)
+                .flatten()
+                .map(|d| d.runtime_dir)
+        })
 }
 
 /// The base directory when the caller gives none: `%LOCALAPPDATA%\sesa\tmp`.

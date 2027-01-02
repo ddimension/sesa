@@ -40,3 +40,16 @@ export function filterCandidates(items: ListedItem[], candidates: string[] | nul
   const keep = candidates.map(parseCandidate).filter((c): c is { account: string; id: string } => c !== null);
   return items.filter((li) => keep.some((k) => k.account === li.account && k.id === li.item.id.toLowerCase()));
 }
+
+/** Custom field that marks sesa's host inventory notes (the daemon's `HOST_INVENTORY_FIELD`). */
+const HOST_INVENTORY_SELECTOR = 'field:inventory_format';
+
+/** One of sesa's host inventory notes: holds no credential, so pickers leave it out. */
+export function isHostInventory(item: { kind: string; fields: { selector: string }[] }): boolean {
+  return item.kind === 'secure_note' && item.fields.some((f) => f.selector === HOST_INVENTORY_SELECTOR);
+}
+
+/** The list without sesa's host inventory notes. */
+export function withoutHostInventory(items: ListedItem[]): ListedItem[] {
+  return items.filter((li) => !isHostInventory(li.item));
+}

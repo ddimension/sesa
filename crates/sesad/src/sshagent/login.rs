@@ -18,6 +18,8 @@ pub enum LoginKind {
     Password,
     /// The login item whose password `ssh_su_exec` types into su's prompt (S1).
     SuPassword,
+    /// The same for a later step of an su chain (`--su a --su b`), counted from 1.
+    SuStep(u8),
     /// The login item whose enable password `ssh_session` types into the enable prompt of a
     /// device (ADR 0045).
     EnablePassword,
@@ -68,6 +70,13 @@ pub fn ssh_user_match(field: Option<&str>, user: Option<&str>) -> bool {
         return true;
     }
     user.is_some_and(|u| list.iter().any(|p| glob_match(p, u)))
+}
+
+/// Whether one of an item's URIs is an `ssh://` URI of the destination.
+#[must_use]
+pub fn lists_host(uris: &[String], hostname: &str, port: u16) -> bool {
+    let names = dest_names(hostname, port);
+    uris.iter().any(|u| login_uri_matches(u, &names, port))
 }
 
 /// A stored URI of a login item names the destination when it has the scheme `ssh://`, the host

@@ -185,6 +185,7 @@ fn pick_pending() -> PendingApproval {
         stale_id: false,
         login: false,
         context: None,
+        candidates_kind: Some(CandidatesKind::UriMatches),
     })
 }
 
@@ -569,6 +570,7 @@ fn requests() -> Vec<Request> {
             duration_ms: 12,
             bytes: Some(10),
             note: Some("su_secrets=staged cleanup=ok".into()),
+            su_steps: vec![crate::proto::SuStepResult::Accepted],
         },
         Request::ShareViaSend {
             item: "vw://home/alice/db".into(),

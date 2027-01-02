@@ -77,7 +77,7 @@ pub fn hook_command(bin: &Path) -> String {
 }
 
 /// Shorthand for a plain CLI error.
-fn bad(msg: &str) -> CliError {
+pub(super) fn bad(msg: &str) -> CliError {
     CliError::err(msg.to_owned())
 }
 
@@ -242,26 +242,26 @@ fn find_block(text: &str) -> Result<Option<(usize, usize)>, CliError> {
 // ---------------------------------------------------------------- files
 
 /// A planned change of one file, shown before it is written.
-struct Plan {
+pub(super) struct Plan {
     /// File to write.
-    path: PathBuf,
+    pub(super) path: PathBuf,
     /// Directories a symlink at `path` may lead into (the project root, `~/.claude`, ...).
-    roots: Vec<PathBuf>,
+    pub(super) roots: Vec<PathBuf>,
     /// Current content, `None` if the file does not exist.
-    old: Option<String>,
+    pub(super) old: Option<String>,
     /// Content after the change.
-    new: String,
+    pub(super) new: String,
 }
 
 impl Plan {
     /// Whether writing would change the file.
-    fn changed(&self) -> bool {
+    pub(super) fn changed(&self) -> bool {
         self.old.as_deref().unwrap_or("") != self.new
     }
 }
 
 /// Reads a file, `None` if it does not exist.
-fn read_opt(path: &Path) -> Res<Option<String>> {
+pub(super) fn read_opt(path: &Path) -> Res<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -270,7 +270,7 @@ fn read_opt(path: &Path) -> Res<Option<String>> {
 }
 
 /// Plans adding or removing the hook in a settings file.
-fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Res<Plan> {
+pub(super) fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Res<Plan> {
     let old = read_opt(&path)?;
     let mut doc = parse_settings(old.as_deref().unwrap_or(""))
         .map_err(|e| CliError::err(format!("{}: {}", path.display(), e.msg)))?;
@@ -286,7 +286,7 @@ fn plan_hook(path: PathBuf, roots: Vec<PathBuf>, bin: &Path, remove: bool) -> Re
 }
 
 /// Plans adding or removing the managed block in an instruction file.
-fn plan_snippet(path: PathBuf, roots: Vec<PathBuf>, remove: bool) -> Res<Plan> {
+pub(super) fn plan_snippet(path: PathBuf, roots: Vec<PathBuf>, remove: bool) -> Res<Plan> {
     let old = read_opt(&path)?;
     let text = old.as_deref().unwrap_or("");
     let new = if remove { remove_snippet(text) } else { update_snippet(text) }
@@ -338,7 +338,7 @@ fn write_backup(path: &Path, old: &str) -> std::io::Result<PathBuf> {
 }
 
 /// Writes a plan atomically and returns the backup path, if one was made.
-fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
+pub(super) fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
     let mut bak = None;
     // refuse a symlink that leaves the allowed directories before anything is written
     let roots: Vec<&Path> = plan.roots.iter().map(PathBuf::as_path).collect();
@@ -353,7 +353,13 @@ fn apply(plan: &Plan, backup: bool) -> Res<Option<PathBuf>> {
 }
 
 /// Prints what each plan did or would do.
-fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u8> {
+pub(super) fn report(
+    plans: &[Plan],
+    dry_run: bool,
+    remove: bool,
+    backup: &[bool],
+    takes_effect: &str,
+) -> Res<u8> {
     let mut any = false;
     for (p, bak) in plans.iter().zip(backup) {
         if !p.changed() {
@@ -368,20 +374,13 @@ fn report(plans: &[Plan], dry_run: bool, remove: bool, backup: &[bool]) -> Res<u
         }
     }
     if any && !dry_run {
-        println!(
-            "{}",
-            if remove {
-                "removed"
-            } else {
-                "written (the hook takes effect in new Claude Code sessions)"
-            }
-        );
+        println!("{}", if remove { "removed" } else { takes_effect });
     }
     Ok(EXIT_OK)
 }
 
 /// `$HOME`, which must be an absolute path.
-fn home() -> Res<PathBuf> {
+pub(super) fn home() -> Res<PathBuf> {
     crate::ctx::home_dir().filter(|p| p.is_absolute()).ok_or_else(|| {
         CliError::err(if cfg!(windows) { "USERPROFILE is not set" } else { "HOME is not set" })
     })
@@ -419,7 +418,7 @@ fn is_runnable(m: &std::fs::Metadata) -> bool {
 /// so it must not carry this user's absolute path: use plain `sesa` when the `sesa` on `PATH` is
 /// this binary (otherwise keep the absolute path and warn). The user-level file always gets the
 /// absolute path.
-fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
+pub(super) fn hook_binary(user_level: bool, remove: bool) -> Res<PathBuf> {
     let exe = || {
         sesa_platform::process::self_exe()
             .map_err(|e| CliError::err(format!("cannot find the sesa binary: {e}")))
@@ -438,7 +437,7 @@ fn pick_hook_binary(
     if !user_level && let Some(dir) = on_path {
         if !remove {
             eprintln!(
-                "note: the hook runs `sesa` from PATH ({}); the PATH of Claude Code must contain that directory",
+                "note: the agent runs `sesa` from PATH ({}); the PATH of the agent must contain that directory",
                 dir.display()
             );
         }
@@ -447,7 +446,7 @@ fn pick_hook_binary(
     let bin = exe()?;
     if !user_level && !remove {
         eprintln!(
-            "warning: the `sesa` on PATH is not this binary (or there is none), so the project-level hook contains the absolute path {}; \
+            "warning: the `sesa` on PATH is not this binary (or there is none), so the project-level configuration contains the absolute path {}; \
              this file is usually committed and the path is specific to your machine",
             bin.display()
         );
@@ -482,7 +481,13 @@ pub fn claude_code(a: &ClaudeCodeArgs) -> Res<u8> {
         plans.push(plan_snippet(instr_file, vec![root.clone()], a.remove)?);
         backup.push(false);
     }
-    report(&plans, a.dry_run, a.remove, &backup)
+    report(
+        &plans,
+        a.dry_run,
+        a.remove,
+        &backup,
+        "written (the hook takes effect in new Claude Code sessions)",
+    )
 }
 
 /// `sesa integrate agents-md`: maintains the managed block in `AGENTS.md`.
@@ -492,7 +497,7 @@ pub fn agents_md(a: &AgentsMdArgs) -> Res<u8> {
         return Err(CliError::err(format!("{} is not a directory", d.display())));
     }
     let plans = vec![plan_snippet(d.join("AGENTS.md"), vec![d.clone()], a.remove)?];
-    report(&plans, a.dry_run, a.remove, &[false])
+    report(&plans, a.dry_run, a.remove, &[false], "written")
 }
 
 #[cfg(test)]

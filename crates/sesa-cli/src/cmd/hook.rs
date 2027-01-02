@@ -25,6 +25,54 @@ pub enum Decision {
     Deny(String),
 }
 
+/// `sesa hook opencode` (ADR 0050): the decision for one shell permission request of opencode
+/// v2, asked by the sesa plugin. Input: `{"command": "<command line>", "resources": ["<segment>",
+/// ...]}` (either may be missing). Output, always exactly one line:
+/// `{"decision":"allow"}` or `{"decision":"deny","reason":"..."}`. **Fails closed**: input that
+/// cannot be understood is denied.
+#[expect(clippy::unnecessary_wraps, reason = "same signature as the other command handlers")]
+pub fn run_opencode() -> Res<u8> {
+    let mut input = String::new();
+    let decision = match std::io::stdin().take(MAX_INPUT).read_to_string(&mut input) {
+        Ok(_) => decide_opencode(&input),
+        Err(e) => Decision::Deny(format!("sesa hook cannot read its input ({e})")),
+    };
+    println!("{}", output_opencode(&decision));
+    Ok(EXIT_OK)
+}
+
+/// Decides on the input of `sesa hook opencode`: the whole command line and every segment
+/// opencode split it into are checked (either alone can hide a program from the other).
+pub fn decide_opencode(input: &str) -> Decision {
+    let unreadable = || {
+        Decision::Deny("sesa cannot check this shell command (unreadable hook input)".to_owned())
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(input) else { return unreadable() };
+    let command = v.get("command").and_then(|c| c.as_str());
+    let resources = v.get("resources").and_then(|r| r.as_array()).into_iter().flatten();
+    let parts: Vec<&str> =
+        command.into_iter().chain(resources.filter_map(serde_json::Value::as_str)).collect();
+    if parts.is_empty() {
+        return unreadable();
+    }
+    parts
+        .into_iter()
+        .find_map(|c| {
+            refused_program(&ExecCommand::Shell(c.to_owned()))
+                .map(|p| Decision::Deny(reason(p, "shell")))
+        })
+        .unwrap_or(Decision::Allow)
+}
+
+/// The output line of `sesa hook opencode`.
+pub fn output_opencode(d: &Decision) -> String {
+    match d {
+        Decision::Allow => serde_json::json!({"decision": "allow"}),
+        Decision::Deny(r) => serde_json::json!({"decision": "deny", "reason": r}),
+    }
+    .to_string()
+}
+
 /// Largest hook input that is read (a tool input is far smaller).
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 
@@ -81,19 +129,24 @@ pub fn decide(input: &str) -> Result<Decision, String> {
 /// position and passes anyway).
 pub fn check_command(command: &str) -> Decision {
     match refused_program(&ExecCommand::Shell(command.to_owned())) {
-        Some(p) => Decision::Deny(reason(p)),
+        Some(p) => Decision::Deny(reason(p, "Bash")),
         None => Decision::Allow,
     }
 }
 
-/// Denial text that points the agent to the sesa tool for `program`.
-fn reason(program: &str) -> String {
+/// Denial text that points the agent to the sesa tool for `program`; `tool` is the name of the
+/// agent's shell tool.
+fn reason(program: &str, tool: &str) -> String {
     if program == sesa_client::ssh_exec::ENCODED_COMMAND {
-        return "`powershell -EncodedCommand` (`-e`, `-enc`) must not be run in the Bash tool: the command cannot be checked. Pass it as plain text.".to_owned();
+        return format!(
+            "`powershell -EncodedCommand` (`-e`, `-enc`) must not be run in the {tool} tool: the command cannot be checked. Pass it as plain text."
+        );
     }
     if program == "ssh-su" {
-        return "`ssh` with a remote `su` or `sudo` must not be run in the Bash tool, and a command that must run as another user must not be built by hand. \
-Use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`): the user approves the su user and the command, the su password comes from the vault and you never handle it. sudo is not supported.".to_owned();
+        return format!(
+            "`ssh` with a remote `su` or `sudo` must not be run in the {tool} tool, and a command that must run as another user must not be built by hand. \
+Use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`): the user approves the su user and the command, the su password comes from the vault and you never handle it. sudo is not supported."
+        );
     }
     let what = if program == "rsync" {
         "`rsync` to or from a remote host".to_owned()
@@ -101,7 +154,7 @@ Use the ssh_su_exec tool (CLI: `sesa ssh --su <user> <host> -- <command>`): the 
         format!("`{program}`")
     };
     format!(
-        "{what} must not be run in the Bash tool. Use sesa instead: the ssh_exec tool for remote commands, \
+        "{what} must not be run in the {tool} tool. Use sesa instead: the ssh_exec tool for remote commands, \
 the ssh_copy tool for file transfers and list_hosts to see the known hosts (CLI equivalents: `sesa ssh [options] <host> -- <command>`, \
 `sesa scp SRC DST`, `sesa hosts`). sesa picks the login from the vault, the user approves the command and you never handle keys or passwords."
     )
@@ -276,6 +329,42 @@ mod tests {
         assert!(decide("not json").is_err());
         assert!(decide(r#"{"tool_name":"Bash","tool_input":{}}"#).is_err());
         assert!(decide("").is_err());
+    }
+
+    #[test]
+    fn opencode_checks_command_and_segments() {
+        let d = |v: serde_json::Value| decide_opencode(&v.to_string());
+        for c in [
+            "ssh web1 uptime",
+            "env ssh web1",
+            "bash -c \"ssh web1 id\"",
+            "/usr/bin/ssh web1",
+            "true && scp a web1:/",
+            "sftp web1",
+            "sshpass -e ssh web1",
+            "rsync -a x web1:/",
+        ] {
+            let r = d(serde_json::json!({"command": c, "resources": ["true"]}));
+            assert!(matches!(&r, Decision::Deny(w) if w.contains("the shell tool")), "{c}: {r:?}");
+        }
+        // a segment alone is enough (opencode splits compound commands)
+        assert!(matches!(
+            d(serde_json::json!({"command": "true", "resources": ["ssh web1 id"]})),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(d(serde_json::json!({"resources": ["ssh web1"]})), Decision::Deny(_)));
+        assert_eq!(
+            d(serde_json::json!({"command": "git status", "resources": ["git status"]})),
+            Decision::Allow
+        );
+        // fails closed
+        for bad in ["", "not json", "{}", r#"{"command":1}"#] {
+            assert!(matches!(decide_opencode(bad), Decision::Deny(_)), "{bad}");
+        }
+        assert_eq!(output_opencode(&Decision::Allow), r#"{"decision":"allow"}"#);
+        let v: serde_json::Value =
+            serde_json::from_str(&output_opencode(&Decision::Deny("x".into()))).unwrap();
+        assert_eq!((v["decision"].as_str(), v["reason"].as_str()), (Some("deny"), Some("x")));
     }
 
     #[test]

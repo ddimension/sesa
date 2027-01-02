@@ -4,11 +4,13 @@
   // several items (groups). Names only, never values.
   import { untrack } from 'svelte';
   import type { Api } from '../lib/api';
+  import { candidatesNote, isRestricted } from '../lib/candidates';
+  import { parseCandidate, withoutHostInventory } from '../lib/itemKind';
   import { clean } from '../lib/format';
   import { problems, type Row } from '../lib/mapping';
-  import { groupFrom, groupSummary, initPickRows, unmappedTargets, type ChosenGroup, type PickTarget } from '../lib/pickGroups';
+  import { groupFrom, groupSummary, initPickRows, missingFields, unmappedTargets, type ChosenGroup, type PickTarget } from '../lib/pickGroups';
   import { pickableFields } from '../lib/tree';
-  import type { AccountStatus, ListedItem } from '../lib/types';
+  import type { AccountStatus, CandidatesKind, ListedItem } from '../lib/types';
   import ItemPicker from './ItemPicker.svelte';
   import KindPill from './KindPill.svelte';
   import MappingEditor from './MappingEditor.svelte';
@@ -21,7 +23,9 @@
     accounts,
     groups = $bindable(),
     uri = undefined,
-    matches = undefined,
+    candidates = undefined,
+    kind = undefined,
+    login = false,
   }: {
     api: Api;
     targets: PickTarget[];
@@ -29,17 +33,33 @@
     items: ListedItem[];
     accounts: AccountStatus[];
     groups: ChosenGroup[];
-    /** `uri:` request: the requested URL and the number of matching items (the offered items are the matches). */
+    /** `uri:` request or login pick: the requested URL. */
     uri?: string;
-    matches?: number;
+    /** The items the daemon offered, what they are, and whether this chooses an ssh login
+     * (then they are listed first and any item can be picked). */
+    candidates?: string[];
+    kind?: CandidatesKind | null;
+    login?: boolean;
   } = $props();
+
+  const count = $derived(candidates?.length ?? 0);
+  const restricted = $derived(isRestricted({ count, login }));
+  const note = $derived(candidatesNote({ uri: uri && clean(uri), count, kind, login, targets, hint: hint && clean(hint) }));
+  const shown = $derived(withoutHostInventory(items));
+  const preferred = $derived.by(() => {
+    const keys = (login ? (candidates ?? []) : []).map(parseCandidate);
+    return shown.filter((li) => keys.some((k) => k?.account === li.account && k.id === li.item.id.toLowerCase()));
+  });
+  let showAll = $state(false);
+  const showTree = $derived(preferred.length === 0 || showAll);
 
   // Items inside the agent's search scope come first; the others are behind a toggle (ADR 0011).
   let showOutside = $state(false);
-  const outsideCount = $derived(items.filter((x) => x.outside_scope).length);
-  const offered = $derived(showOutside ? [...items.filter((x) => !x.outside_scope), ...items.filter((x) => x.outside_scope)] : items.filter((x) => !x.outside_scope));
+  const outsideCount = $derived(shown.filter((x) => x.outside_scope).length);
+  const offered = $derived(showOutside ? [...shown.filter((x) => !x.outside_scope), ...shown.filter((x) => x.outside_scope)] : shown.filter((x) => !x.outside_scope));
 
-  let query = $state(untrack(() => clean(hint ?? '')));
+  // A list of offered items is short: a prefilled search would only hide some of them.
+  let query = $state(untrack(() => (isRestricted({ count: candidates?.length ?? 0, login }) ? '' : clean(hint ?? ''))));
   let cur = $state<ListedItem | null>(null);
   let rows = $state<Row[]>([]);
 
@@ -83,11 +103,8 @@
 
 <section class="card pick" aria-label="Choose items for the targets">
   <h2>Choose the item for each target</h2>
-  {#if uri}
-    <p class="note uri" role="note">
-      <span class="muted">URI</span> <span class="mono">{clean(uri)}</span> - {matches ?? items.length} matching item{(matches ?? items.length) === 1 ? '' : 's'}
-      <span class="muted">(only these are offered)</span>
-    </p>
+  {#if note}
+    <p class="note uri" role="note">{note}</p>
   {/if}
   <p class="muted note">The agent did not name an item. Pick one and map the targets to its fields; targets may come from different items.</p>
   <ul class="targets">
@@ -116,6 +133,19 @@
   {#if open.length > 0}
     {#if !cur}
       <p class="lbl">Open: <span class="mono">{open.map((t) => clean(t.target)).join(', ')}</span></p>
+      {#if preferred.length > 0}
+        <ul class="preferred" aria-label="Suggested items">
+          {#each preferred as li (li.account + li.item.id)}
+            <li>
+              <button type="button" class="small" onclick={() => void choose(li)}>{clean(li.item.name)}</button>
+              <KindPill kind={li.item.kind} /> <span class="muted">[{li.account}]</span>
+              {#if li.outside_scope}<span class="pill warn">outside scope</span>{/if}
+            </li>
+          {/each}
+        </ul>
+        <label class="check"><input type="checkbox" bind:checked={showAll} /> show all items</label>
+      {/if}
+      {#if showTree}
       <div class="treebox">
         {#if outsideCount > 0}
           <label class="check outside">
@@ -123,10 +153,14 @@
             <span class="pill warn">outside scope</span>
           </label>
         {/if}
-        <ItemPicker items={offered} {accounts} bind:query showFields={false} expandAll={!!uri} selected={null} onselect={(li) => void choose(li)} />
+        <ItemPicker items={offered} {accounts} bind:query showFields={false} expandAll={restricted} selected={null} onselect={(li) => void choose(li)} />
       </div>
+      {/if}
     {:else}
       <p class="lbl">Fields of <strong>{clean(cur.item.name)}</strong> <KindPill kind={cur.item.kind} /> <span class="muted">[{cur.account}]</span></p>
+      {#each missingFields(cur, open) as t (t.target)}
+        <p class="warnline" role="alert">This item has no {clean(t.selector ?? '')} field; {clean(t.target)} needs the {clean(t.selector ?? '')} - choose another item.</p>
+      {/each}
       {#if rows.length === 0}
         <p class="muted">This item has no non-empty fields.</p>
       {:else}
@@ -148,6 +182,8 @@
   ul { list-style: none; margin: 0; padding: 0; }
   .targets li, .groups li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; min-width: 0; overflow-wrap: anywhere; }
   .lbl { margin: .25rem 0 0; }
+  .preferred li { display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline; margin: .15rem 0; min-width: 0; overflow-wrap: anywhere; }
+  .warnline { margin: 0; color: var(--danger); font-size: .85rem; overflow-wrap: anywhere; }
   .treebox { max-height: 13rem; overflow: auto; border: 1px solid var(--border); border-radius: 6px; padding: .3rem .5rem; min-width: 0; }
   .actions { display: flex; gap: .5rem; justify-content: flex-end; }
 </style>

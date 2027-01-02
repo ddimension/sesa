@@ -731,7 +731,7 @@ impl Inner {
                 // the agent getting an error it can only answer by guessing an id
                 if matches!(&r, Response::Error { code: ErrorCode::Ambiguous, .. }) {
                     let same = self.same_name_items(&term).await;
-                    if same.len() > 1 {
+                    if !same.is_empty() {
                         return self
                             .access_not_found_pick(agent_id, caller, backup, &term, None, same, r)
                             .await;
@@ -1233,10 +1233,9 @@ impl Inner {
             hint,
             uri: uri.as_ref().map(|q| clean(q.as_str(), 300)),
             context: (!same_name.is_empty()).then(|| {
-                format!(
-                    "{} items have the name the agent gave; pick the one to use",
-                    same_name.len()
-                )
+                let n = same_name.len();
+                let have = if n == 1 { "item has" } else { "items have" };
+                format!("{n} {have} the name the agent gave; pick the one to use")
             }),
             // an ambiguous name is not "not found": a denial stays a denial
             not_found: same_name.is_empty().then(|| clean(term, 300)),
@@ -1283,7 +1282,11 @@ impl Inner {
         let Ok(items) = entry.backend.list_items().await else {
             return Vec::new();
         };
-        items.iter().filter(|i| &i.name == name).map(|i| (account.clone(), i.id)).collect()
+        items
+            .iter()
+            .filter(|i| &i.name == name && !i.is_host_inventory())
+            .map(|i| (account.clone(), i.id))
+            .collect()
     }
 
     /// A `uri:` request with several matches: the approver picks one of them

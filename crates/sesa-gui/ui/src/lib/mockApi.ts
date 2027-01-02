@@ -291,6 +291,7 @@ function pending(kind: MockKind): PendingApproval {
       needs_item_pick: true,
       uri: 'https://netbox.example.org',
       candidates: URI_CANDIDATES.map((c) => `vw://vault.example.invalid/${c.account}/${c.id}`),
+      candidates_kind: 'uri_matches',
     };
     return { ...base, kind: k };
   }

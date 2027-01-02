@@ -32,6 +32,7 @@ pub async fn run(ctx: &Ctx, list: bool, cmd: Option<IntegrateCmd>) -> Res<u8> {
         (false, Some(IntegrateCmd::Compose(a))) => super::container_integrate::compose(ctx, &a),
         (false, Some(IntegrateCmd::ClaudeCode(a))) => super::agent_setup::claude_code(&a),
         (false, Some(IntegrateCmd::AgentsMd(a))) => super::agent_setup::agents_md(&a),
+        (false, Some(IntegrateCmd::Opencode(a))) => super::opencode::integrate(&a),
     }
 }
 
@@ -52,6 +53,9 @@ fn list_integrations() {
         "claude-code    PreToolUse hook (denies ssh/scp/sftp/rsync in the Bash tool) in .claude/settings.json and the sesa snippet in CLAUDE.md"
     );
     println!("agents-md      the sesa snippet (use ssh_exec/ssh_copy/list_hosts) in AGENTS.md");
+    println!(
+        "opencode       opencode v2: sesa MCP server, plugin that denies ssh/scp/sftp/rsync in the shell tool, AGENTS.md snippet"
+    );
     println!(
         "gitlab-runner  runner host (docker executor): jobs socket and sesa binary in the job containers, .gitlab-ci.yml snippets"
     );

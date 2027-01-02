@@ -100,6 +100,6 @@ never values; if a grant id is rejected, call request_access again.
 
 ## Open points
 
-- Whether `instructions` are evaluated by all target clients (Codex, OpenCode, Gemini CLI) is untested; the tool descriptions repeat the relevant rules, so the rules reach the model either way. Findings go to `docs/integration/<client>.md`.
+- Whether `instructions` are evaluated by all target clients is untested for Codex and Gemini CLI; opencode v2 puts them into the system prompt (checked by `scripts/e2e-opencode.sh`). The tool descriptions repeat the relevant rules, so the rules reach the model either way. Findings go to `docs/integration/<client>.md`.
 - Approvals may restrict what the agent sees (`output_mode`) and which commands it may run (`command_pattern`); the instructions tell the agent not to work around this, the daemon and the client enforce it.
 - Optional PreToolUse hook that blocks obvious output (`echo $DB_PASS`, `printenv`) in `run_with_secrets` commands (additional protection only).

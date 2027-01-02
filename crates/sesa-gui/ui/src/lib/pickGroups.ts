@@ -5,6 +5,18 @@ import { initRows, toEntries, type Row } from './mapping';
 import { pickableFields } from './tree';
 import type { DecideInput, ListedItem, MapEntry, PendingPart, PickGroup } from './types';
 
+const ENABLE_TARGET = 'ENABLE_PASSWORD';
+const ENABLE_FIELDS = ['enable_password', 'enable', 'enable_secret'];
+
+/** The custom field holding an enable password, in the daemon's order of preference. */
+function enableField(item: ListedItem): string | undefined {
+  for (const name of ENABLE_FIELDS) {
+    const f = item.item.fields.find((x) => x.selector.toLowerCase() === `field:${name}`);
+    if (f) return f.selector;
+  }
+  return undefined;
+}
+
 export interface PickTarget {
   target: string;
   selector?: string | null;
@@ -47,12 +59,24 @@ export function initPickRows(item: ListedItem, open: PickTarget[], suggested: Ma
     taken.add(target);
   };
   // 1. selectors the agent asked for, 2. convention-based suggestions whose name is an open target
-  for (const t of open) if (t.selector) assign(t.selector, t.target);
+  for (const t of open) if (t.selector && !(t.target === ENABLE_TARGET && enableField(item))) assign(t.selector, t.target);
+  // A device's enable password may be a custom field of the login item (the daemon types it).
   for (const t of open) {
+    const f = t.target === ENABLE_TARGET ? enableField(item) : undefined;
+    if (f) assign(f, t.target);
+  }
+  // A target that asked for a field never gets a different one.
+  for (const t of open.filter((x) => !x.selector)) {
     const s = suggested.find((e) => e.target === t.target);
     if (s) assign(s.selector, t.target);
   }
   return rows;
+}
+
+/** Targets that ask for a field the item does not have (or has only empty). */
+export function missingFields(item: ListedItem, open: PickTarget[]): PickTarget[] {
+  const have = new Set(item.item.fields.map((f) => f.selector));
+  return open.filter((t) => t.selector && !have.has(t.selector) && !(t.target === ENABLE_TARGET && enableField(item)));
 }
 
 /** A group from the mapping rows of one item. */

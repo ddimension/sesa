@@ -335,8 +335,12 @@ impl Inner {
                 return Ok(Some(Chosen::Pick(PickRequest {
                     manual: true,
                     kind: if key { LoginKind::Key } else { LoginKind::Password },
-                    // no restriction: any item of the vault can be picked
-                    candidates: Vec::new(),
+                    // any item can be picked; the matching logins are only listed first
+                    candidates: if key {
+                        Vec::new()
+                    } else {
+                        self.login_candidates_for(&d.names, d.port, None, &[]).await
+                    },
                     why: format!(
                         "you asked to choose the {} for this host yourself; pick any item, it is used instead of what sesa chose.{named}",
                         if key { "SSH key" } else { "password login" }
@@ -424,16 +428,21 @@ impl Inner {
     }
 
     /// The login item of the su user of an `ssh-su` execution: the approver's pick of this
-    /// agent and destination, else the one login with an `ssh://host` URI for the resolved
-    /// destination whose user name is the su user. Several, or none while other logins for this
-    /// host exist: the approver picks the item. No login for the host at all: `None` (su then
-    /// works only when it asks for no password).
+    /// agent and destination, else the item the inventory remembers for this su user (su
+    /// accepted its password before), else the one login with an `ssh://host` URI for the resolved
+    /// destination whose user name is the su user. Several, or none: the approver picks the
+    /// item. Only a run whose ssh login is `root` goes on without a password when no login
+    /// item lists the host (su from root asks for none).
+    ///
+    /// The pick stays until [`super::oneshot::SshState::drop_su_picks`]: a chain asks for its
+    /// steps one after the other.
     pub(super) async fn su_login(
         &self,
         agent_id: AgentId,
         ann: &Announced,
         hostname: Option<&str>,
         port: u16,
+        login_user: Option<&str>,
     ) -> Result<SuChoice, Response> {
         let Some(su) = ann.su_user.as_deref() else {
             return Ok(SuChoice::Login(None));
@@ -446,92 +455,117 @@ impl Inner {
             .take_force(agent_id, h, port, &[sesa_ipc::proto::RepickWhat::SuPassword])
             .is_some()
         {
+            // an earlier answer must not stand for the new one
+            self.ssh.drop_su_picks(agent_id, h, port);
             return Ok(SuChoice::Pick(PickRequest {
                 manual: true,
                 kind: LoginKind::SuPassword,
-                candidates: Vec::new(),
+                candidates: self
+                    .login_candidates_for(&login::dest_names(h, port), port, None, &[])
+                    .await,
                 why: format!(
                     "you asked to choose the su password for `{su}` yourself; pick any login item, its password is typed into su's prompt"
                 ),
             }));
         }
-        if let Some((a, i, _)) = self.ssh.take_pick(agent_id, h, port, LoginKind::SuPassword)
+        Ok(self.su_step_login(agent_id, LoginKind::SuPassword, su, h, port, login_user).await)
+    }
+
+    /// The choice for one su step; `before` is the user that runs this `su`.
+    async fn su_step_login(
+        &self,
+        agent_id: AgentId,
+        kind: LoginKind,
+        su: &str,
+        h: &str,
+        port: u16,
+        before: Option<&str>,
+    ) -> SuChoice {
+        if let Some((a, i)) = self.ssh.peek_pick(agent_id, h, port, kind, su)
             && let Some(p) = self.pw_login(&a, i).await
         {
-            return Ok(SuChoice::Login(Some(p)));
+            return SuChoice::Login(Some(p));
+        }
+        // su from root never asks, so a remembered password is not handed out there. `before`
+        // is the resolved ssh user: the one in the approved command, else the one `ssh -G`
+        // resolved on the client (the `user` of the announcement). Only a client that sends
+        // neither leaves it unknown; then the remembered password is used.
+        if before != Some("root")
+            && let Some(p) = self.remembered_su(su, h, port).await
+        {
+            return SuChoice::Login(Some(p));
         }
         let names = login::dest_names(h, port);
         let hits = self.login_candidates_for(&names, port, Some(su), &[]).await;
-        match hits.len() {
-            1 => Ok(SuChoice::Login(self.pw_login(&hits[0].0, hits[0].1).await)),
+        let (candidates, why) = match hits.len() {
+            1 => return SuChoice::Login(self.pw_login(&hits[0].0, hits[0].1).await),
             0 => {
-                // no login for this host at all: su from root or a trusting PAM setup asks for
-                // nothing; otherwise the run fails with a clear message
                 let any = self.login_candidates_for(&names, port, None, &[]).await;
-                if any.is_empty() {
-                    return Ok(SuChoice::Login(None));
-                }
-                Ok(SuChoice::Pick(PickRequest {
-                    manual: false,
-                    kind: LoginKind::SuPassword,
-                    candidates: any,
-                    why: format!(
+                let why = if any.is_empty() {
+                    // su from root asks for nothing
+                    if before == Some("root") {
+                        return SuChoice::Login(None);
+                    }
+                    format!(
+                        "no login item lists ssh://{h}; pick the item whose password su needs for `{su}` (to skip this question next time, give that item the user name `{su}` and the URI `ssh://{h}`)"
+                    )
+                } else {
+                    format!(
                         "no login item with an `ssh://{h}` URI has the user name `{su}`; pick the item whose password su needs (to skip this question next time, give that item the user name `{su}` and the URI `ssh://{h}`)"
-                    ),
-                }))
+                    )
+                };
+                (any, why)
             }
-            n => Ok(SuChoice::Pick(PickRequest {
-                manual: false,
-                kind: LoginKind::SuPassword,
-                candidates: hits,
-                why: format!(
+            n => {
+                let why = format!(
                     "{n} login items with an `ssh://{h}` URI have the user name `{su}`; pick the one whose password su needs"
-                ),
-            })),
-        }
+                );
+                (hits, why)
+            }
+        };
+        SuChoice::Pick(PickRequest { manual: false, kind, candidates, why })
     }
 
-    /// The su steps after the first of a chain (`--su root --su postgres`): for every step the
-    /// one login item with an `ssh://host` URI for the resolved destination whose user name is
-    /// that step's user. A step that follows `root` gets none (su from root never asks), and
-    /// neither does a step with no or several such items (the approver is not asked for these
-    /// steps; the run then stops with a clear message if that su asks). Returns the
-    /// announcement with the items for the approval string and fills `out`.
-    pub(super) async fn su_tail_logins(
+    /// The login item the inventory remembers for the su user `su` of this destination, if
+    /// it still is a login item.
+    async fn remembered_su(&self, su: &str, h: &str, port: u16) -> Option<Arc<PwLogin>> {
+        let all = self.hosts_load().await.ok()?;
+        let link = Self::find_dest(&all, h, port)?.su.iter().find(|l| l.user == su)?;
+        let want = link.item_ref.parse::<ItemRefInput>().ok()?;
+        let (account, _, summary, _) = self.resolve_item(want).await.ok()?;
+        if summary.kind != ItemKind::Login {
+            return None;
+        }
+        self.pw_login(&account, summary.id).await
+    }
+
+    /// The su step `step` (from 1) of a chain (`--su root --su postgres`): like the first
+    /// step, except that a step that follows `root` never gets a password (su from root never
+    /// asks) and that there is no manual choice for it.
+    pub(super) async fn su_tail_login(
         &self,
-        ann: &Announced,
+        agent_id: AgentId,
+        step: u8,
+        user: &str,
+        before: &str,
         hostname: Option<&str>,
         port: u16,
-        out: &mut Vec<super::oneshot::SuTail>,
-    ) -> Announced {
-        let mut ann = ann.clone();
-        out.clear();
-        let mut before = ann.su_user.clone().unwrap_or_default();
-        for (user, item) in &mut ann.su_tail {
-            let mut password = None;
-            if before != "root"
-                && let Some(h) = hostname
-            {
-                let names = login::dest_names(h, port);
-                let hits = self.login_candidates_for(&names, port, Some(user), &[]).await;
-                if let [(account, id)] = hits.as_slice() {
-                    password = self.pw_login(account, *id).await;
-                }
+    ) -> SuChoice {
+        match hostname {
+            Some(h) if before != "root" => {
+                self.su_step_login(agent_id, LoginKind::SuStep(step), user, h, port, Some(before))
+                    .await
             }
-            *item = password.as_ref().map(|p| p.item_id);
-            out.push(super::oneshot::SuTail { user: user.clone(), password, served: false });
-            before.clone_from(user);
+            _ => SuChoice::Login(None),
         }
-        ann
     }
 
     /// The item that holds the enable password of a device (ADR 0045): the approver's pick of
     /// this agent and destination, else the one login item with an `ssh://host` URI for the
     /// resolved destination that has a custom field `enable_password` (also `enable`,
     /// `enable_secret`), else the one such login item with the user name `enable` (its
-    /// password). Several, or none while other logins for this host exist: the approver picks
-    /// the item. No login for the host at all: `None` (the session then works only when the
-    /// device asks for no enable password).
+    /// password). Several, or none of them although login items list the host: the approver
+    /// picks the item. No login item lists the host: `None`.
     pub(super) async fn enable_login(
         &self,
         agent_id: AgentId,
@@ -549,7 +583,9 @@ impl Inner {
             return Ok(EnableChoice::Pick(PickRequest {
                 manual: true,
                 kind: LoginKind::EnablePassword,
-                candidates: Vec::new(),
+                candidates: self
+                    .login_candidates_for(&login::dest_names(h, port), port, None, &[])
+                    .await,
                 why: "you asked to choose the enable password yourself; pick any login item (its field `enable_password` when it has one, otherwise its password)".to_owned(),
             }));
         }
@@ -689,6 +725,16 @@ impl Inner {
         hits
     }
 
+    /// The URIs of one item (empty when its account cannot be listed).
+    pub(crate) async fn item_uris(&self, account: &AccountId, id: Uuid) -> Vec<String> {
+        self.snapshots(Some(account))
+            .await
+            .iter()
+            .flat_map(|s| s.items.iter())
+            .find(|m| m.id == id)
+            .map_or_default(|m| m.uris.iter().map(|u| u.uri.clone()).collect())
+    }
+
     /// The login item with its user name.
     pub(super) async fn pw_login(&self, account: &AccountId, id: Uuid) -> Option<Arc<PwLogin>> {
         let entry = self.accounts.get(account)?;
@@ -708,7 +754,9 @@ impl Inner {
             scope: it.scope.clone(),
             item: ItemKey::Id(id),
         };
+        let uris = self.item_uris(account, id).await;
         Some(Arc::new(PwLogin {
+            uris,
             backend: entry.backend.clone(),
             account: account.clone(),
             item_id: id,

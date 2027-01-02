@@ -6,7 +6,7 @@ import type { HostInfo } from './types';
 export function filterHosts<T extends HostInfo>(rows: T[], query: string): T[] {
   const q = query.trim().toLowerCase();
   if (!q) return rows;
-  return rows.filter((h) => [h.name, h.hostname, `${h.hostname}:${h.port}`, h.user ?? '', h.facts?.os_pretty_name ?? '', h.key_item ?? '', h.password_item ?? ''].some((s) => s.toLowerCase().includes(q)));
+  return rows.filter((h) => [h.name, h.hostname, `${h.hostname}:${h.port}`, h.user ?? '', h.facts?.os_pretty_name ?? '', h.key_item ?? '', h.password_item ?? '', ...(h.su_items ?? []).map((s) => s.item)].some((s) => s.toLowerCase().includes(q)));
 }
 
 /** Full stored host keys, one per line (tooltip). */

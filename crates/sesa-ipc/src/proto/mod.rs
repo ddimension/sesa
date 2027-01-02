@@ -36,7 +36,9 @@ pub use frame::{
     FrameError, Lenient, MAX_ATTACHMENT_BYTES, MAX_FRAME_LEN, read_frame, read_frame_lenient,
     read_frame_raw, write_frame, write_frame_raw,
 };
-pub use hosts::{HostFacts, HostInfo, HostKeyInfo, HostSeen, RekeyPreview, RemoteShell};
+pub use hosts::{
+    HostFacts, HostInfo, HostKeyInfo, HostSeen, HostSuItem, RekeyPreview, RemoteShell, SuStepResult,
+};
 pub use relay::{
     MAX_RELAY_CHAIN, RELAY_DOMAIN, RelayHello, RelayPeer, RelayProc, key_fingerprint, relay_message,
 };
@@ -1993,6 +1995,20 @@ pub struct SendAttachmentInfo {
     pub size: Option<u64>,
 }
 
+/// What the `candidates` of a [`PendingKind::PickItem`] are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidatesKind {
+    /// Items whose URI matches (`uri:` request, or `ssh://` login URI of a login pick).
+    UriMatches,
+    /// Items with the name the agent gave.
+    SameName,
+    /// Items with a passkey for the relying party.
+    Passkey,
+    /// SSH keys sesa suggests for the destination.
+    SshKeys,
+}
+
 /// What an approver is asked to decide.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -2065,11 +2081,11 @@ pub enum PendingKind {
         #[serde(default)]
         hint: Option<String>,
         /// The URL or host of a `uri:` request that matched several items (ADR 0013); the
-        /// picker offers only `candidates`.
+        /// picker offers only `candidates` (unless `login` is set).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         uri: Option<String>,
-        /// Item references (`vw://<instance>/<account>/<uuid>`) the approver may pick from
-        /// when `uri` is set; empty = any item.
+        /// Item references (`vw://<instance>/<account>/<uuid>`) the approver is offered; empty =
+        /// any item. With `login` they are only listed first: any other item may be picked.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         candidates: Vec<String>,
         /// Stated by the agent.
@@ -2105,6 +2121,9 @@ pub enum PendingKind {
         /// older daemons (false).
         #[serde(default, skip_serializing_if = "is_false")]
         login: bool,
+        /// What `candidates` are (absent: none, or an older daemon).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        candidates_kind: Option<CandidatesKind>,
     },
     /// One combined approval for a request with several parts (`sesa run --grant G1 --grant
     /// G2`, repeated `--item/--map`). `parts` lists every part that names an item or a grant
@@ -3249,6 +3268,10 @@ pub enum Request {
         /// directory (`su_secrets=staged cleanup=ok|failed`); audited as reported text.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
+        /// `ssh_su_exec`: what happened at each su step (in chain order); decides which su
+        /// password item the inventory remembers or forgets.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        su_steps: Vec<SuStepResult>,
     },
     /// Facts of an announced execution's host, collected by sesa itself after the first
     /// successful connection (ADR 0038, X2): the raw output of the fixed read-only probe, or

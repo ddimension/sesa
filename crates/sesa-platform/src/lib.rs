@@ -20,6 +20,7 @@ pub mod launchd;
 pub mod mem;
 pub mod process;
 pub mod ssh_alg;
+pub mod statelock;
 pub mod stdio;
 pub mod user;
 #[cfg(windows)]

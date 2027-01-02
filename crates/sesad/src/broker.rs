@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use secrecy::{ExposeSecret, SecretString};
+use sesa_backend::ItemKind;
 use sesa_core::duration::GrantDuration;
 use sesa_core::ids::{AccountId, AgentId, GrantId, RequestId};
 use sesa_core::item_ref::{ItemRef, encode_segment};
@@ -22,12 +23,13 @@ use sesa_core::policy::ApprovalReason;
 use sesa_core::selector::FieldSelector;
 use sesa_core::token::AgentToken;
 use sesa_ipc::proto::{
-    ApprovalOutcome, ErrorCode, Event, PendingApproval, PendingKind, PendingPart, PickGroup,
-    Response, SecretValue, TargetHint,
+    ApprovalOutcome, CandidatesKind, ErrorCode, Event, PendingApproval, PendingKind, PendingPart,
+    PickGroup, Response, SecretValue, TargetHint,
 };
 use tokio::sync::watch;
 use uuid::Uuid;
 
+use crate::sshagent::LoginKind;
 use crate::{Inner, bad, err};
 
 /// Note an approver must attach when approving a grant for a `reprompt` item (the master
@@ -214,6 +216,8 @@ pub struct LoginPick {
     pub kind: crate::sshagent::LoginKind,
     /// The approver asked for this pick (`decide_repick`): the picked item is used alone.
     pub manual: bool,
+    /// The su user the pick is for (su password picks only).
+    pub su_user: Option<String>,
 }
 
 /// One part of a multi-part request.
@@ -1058,6 +1062,7 @@ impl Inner {
                 stale_id: ctx.stale_id,
                 context: ctx.context.clone(),
                 login: ctx.login.is_some(),
+                candidates_kind: candidates_kind(&ctx),
             },
             findings: findings.clone(),
             review_state: llm_state,
@@ -1614,6 +1619,24 @@ impl Inner {
                 let [ac] = acs.as_slice() else {
                     return bad("pick exactly one item");
                 };
+                let listed = if login.kind == LoginKind::Key {
+                    ctx.candidates.is_empty()
+                        || ctx.candidates.iter().any(|(a, i)| *a == ac.account && *i == ac.item_id)
+                } else {
+                    let uris = self.item_uris(&ac.account, ac.item_id).await;
+                    crate::sshagent::login::lists_host(&uris, &login.hostname, login.port)
+                };
+                if !listed {
+                    let mut ev = self.ev(AuditKind::ApprovalGranted);
+                    ev.agent_id = Some(ctx.agent_id);
+                    ev.item = Some(ac.display.clone());
+                    ev.detail = Some(format!(
+                        "login choice for {}:{}; the chosen item does not list this host",
+                        login.hostname.chars().filter(|c| !c.is_control()).collect::<String>(),
+                        login.port
+                    ));
+                    self.audit.record(ev);
+                }
                 self.ssh.record_pick(ctx.agent_id, login, ac.account.clone(), ac.item_id, now);
                 self.broker.replace_kind(
                     id,
@@ -2341,6 +2364,7 @@ impl Inner {
     /// Validates the approver's choice for an item-less request (one or several `(item,
     /// mapping)` groups) and turns each group into the access context of an ordinary approval.
     /// Every requested target must be mapped in exactly one group.
+    #[expect(clippy::too_many_lines, reason = "one linear check of every chosen group")]
     async fn pick_groups_to_ctxs(
         &self,
         p: &PickCtx,
@@ -2364,13 +2388,21 @@ impl Inner {
                 Err(r) => return Err(r),
             };
             let outside_scope = self.outside_scope(p.agent_id, &account, summary.id).await;
-            if !p.candidates.is_empty()
+            // The candidates of a login pick only rank (the approver knows which item holds
+            // the password); an agent's `uri:` request stays limited to its matches.
+            if p.login.is_none()
+                && !p.candidates.is_empty()
                 && !p.candidates.iter().any(|(a, i)| *a == account && *i == summary.id)
             {
                 return Err(bad(format!(
                     "the item does not match the requested URI; pick one of the {} matching items",
                     p.candidates.len()
                 )));
+            }
+            if p.login.as_ref().is_some_and(|l| l.kind != LoginKind::Key)
+                && summary.kind != ItemKind::Login
+            {
+                return Err(bad("pick a login item: its password is used for this login"));
             }
             let m = Mapping::parse_with_prefix(mapping, Some(&env_slug(&summary.name)))
                 .map_err(|e| bad(format!("invalid mapping: {e}")))?;
@@ -2442,6 +2474,22 @@ impl Inner {
         }
         Ok(out)
     }
+}
+
+/// What the candidates of an item-less request are (`None`: there are none).
+fn candidates_kind(ctx: &PickCtx) -> Option<CandidatesKind> {
+    if ctx.candidates.is_empty() {
+        return None;
+    }
+    Some(if ctx.passkey.is_some() {
+        CandidatesKind::Passkey
+    } else if ctx.login.as_ref().is_some_and(|l| l.kind == LoginKind::Key) {
+        CandidatesKind::SshKeys
+    } else if ctx.uri.is_some() {
+        CandidatesKind::UriMatches
+    } else {
+        CandidatesKind::SameName
+    })
 }
 
 /// Six characters without look-alikes, shown to compare the pairing on both sides.

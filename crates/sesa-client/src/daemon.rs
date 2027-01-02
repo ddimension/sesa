@@ -18,6 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use sesa_ipc::transport::LocalStream;
+use sesa_platform::statelock;
 
 use crate::error::{Error, Result};
 use crate::paths::Resolved;
@@ -310,6 +311,9 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
             if reachable(&r.socket).await {
                 return Ok(pid);
             }
+            if status.code() == Some(statelock::EXIT_ALREADY_RUNNING) {
+                return already_running(r, deadline).await.map(|()| pid);
+            }
             return Err(Error::Other(format!(
                 "sesad exited right after the start ({status}); see {}",
                 log.display()
@@ -328,6 +332,31 @@ async fn spawn(r: &Resolved, sesad_bin: Option<&str>) -> Result<u32> {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// The spawned daemon found the state directory locked. The holder may be starting on our
+/// socket (then wait for it); else say where it listens and where we looked.
+async fn already_running(r: &Resolved, deadline: Instant) -> Result<()> {
+    let owner = statelock::owner_socket(&r.state_dir);
+    if owner.as_deref() == Some(r.socket.as_path()) {
+        while Instant::now() < deadline {
+            if reachable(&r.socket).await {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    Err(Error::Other(already_running_message(owner.as_deref(), &r.socket)))
+}
+
+/// Why a client cannot use the daemon that holds the state directory.
+fn already_running_message(owner: Option<&Path>, socket: &Path) -> String {
+    let at = owner.map_or_else(String::new, |s| format!(" at {}", s.display()));
+    format!(
+        "another sesad already runs for this state directory{at}; this client looked at {}: set \
+         SESA_SOCKET or XDG_RUNTIME_DIR (or stop the other daemon)",
+        socket.display()
+    )
 }
 
 /// Waits until daemon process `pid` is gone and the socket no longer answers.
@@ -393,6 +422,14 @@ mod tests {
         let mut other = def.clone();
         other.state_dir = "/tmp/state".into();
         assert!(!starts_as_unit(&other, None, &defaults, 1000, true));
+    }
+
+    #[test]
+    fn the_other_daemon_is_named() {
+        let m =
+            already_running_message(Some(Path::new("/run/user/1/a.sock")), Path::new("/b.sock"));
+        assert!(m.contains("at /run/user/1/a.sock; this client looked at /b.sock"), "{m}");
+        assert!(m.contains("SESA_SOCKET or XDG_RUNTIME_DIR"), "{m}");
     }
 
     #[test]

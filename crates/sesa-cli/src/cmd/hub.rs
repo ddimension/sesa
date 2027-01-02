@@ -539,9 +539,9 @@ fn ssh_files(ctx: &Ctx, explicit: Option<&Path>) -> Res<sesa_client::hub_attach:
         .map_err(|e| CliError::err(format!("{e} ({})", ctx.paths.config_file.display())))
 }
 
-/// `$XDG_RUNTIME_DIR`.
+/// `$XDG_RUNTIME_DIR` (Linux: else `/run/user/<uid>`).
 fn runtime_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from)
+    sesa_platform::dirs::runtime_base()
 }
 
 /// Asks yes/no; without a terminal `--yes` is required.

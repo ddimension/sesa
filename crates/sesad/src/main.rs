@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use sesa_core::config::{Config, Dirs};
+use sesa_platform::statelock;
 use sesad::accounts::BackendFactory;
 use sesad::{Daemon, DaemonOptions, hardening};
 
@@ -277,6 +278,34 @@ fn check_socket_paths(socket: &std::path::Path) -> Result<(), String> {
         .map_or(Ok(()), Err)
 }
 
+/// Takes the lock of the state directory. A daemon that is just stopping (restart) may still
+/// hold it for a moment; another one that keeps it ends this process with
+/// [`statelock::EXIT_ALREADY_RUNNING`].
+async fn lock_state_dir(
+    state_dir: &std::path::Path,
+    socket: &std::path::Path,
+) -> Result<statelock::StateLock, String> {
+    let fail = |e: std::io::Error| format!("cannot lock {}: {e}", state_dir.display());
+    sesa_platform::fs::create_private_dir_all(state_dir).map_err(fail)?;
+    for _ in 0..20 {
+        if let Some(lock) = statelock::try_acquire(state_dir, socket).map_err(fail)? {
+            return Ok(lock);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let other = statelock::owner_socket(state_dir)
+        .map_or_else(String::new, |s| format!(" at {}", s.display()));
+    let message = format!(
+        "another sesad already runs for the state directory {}{other}; this one would listen on \
+         {}",
+        state_dir.display(),
+        socket.display()
+    );
+    tracing::debug!("{message}");
+    eprintln!("sesad: {message}");
+    std::process::exit(statelock::EXIT_ALREADY_RUNNING);
+}
+
 /// Loads the configuration and runs the daemon or the relay until it is stopped.
 async fn run(cli: Cli) -> Result<(), String> {
     // The hub and the relay side run on Linux (ADR 0040 point 9).
@@ -313,6 +342,8 @@ async fn run(cli: Cli) -> Result<(), String> {
     let state_dir = cli.state_dir.clone().unwrap_or_else(|| config.state_dir(&dirs));
     let socket = cli.socket.clone().unwrap_or_else(|| config.socket(&dirs));
     check_socket_paths(&socket)?;
+    // One daemon per state directory, before any socket, database or hub link is opened.
+    let _state_lock = lock_state_dir(&state_dir, &socket).await?;
     let factory = factory(cli.mock, &config)?;
     let mut opts = DaemonOptions::new(config, state_dir, socket, factory);
     // Remember the path even if the file does not exist yet: `sesa server add` / the GUI may

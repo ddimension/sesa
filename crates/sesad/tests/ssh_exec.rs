@@ -313,6 +313,7 @@ async fn the_socket_ends_with_the_connection_and_audit_records_the_run() {
                 exit_code: 3,
                 bytes: None,
                 note: None,
+                su_steps: Vec::new(),
                 duration_ms: 42,
             })
             .await,

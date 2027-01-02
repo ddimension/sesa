@@ -49,6 +49,7 @@
     const parts = [
       h.key_item ? clean(h.key_item) : h.local_agent ? 'local ssh-agent' : '',
       h.password_item ? `password: ${clean(h.password_item)}` : '',
+      ...(h.su_items ?? []).map((s) => `su ${clean(s.user)}: ${clean(s.item)}`),
     ].filter(Boolean);
     return parts.length ? parts.join(' + ') : '-';
   };

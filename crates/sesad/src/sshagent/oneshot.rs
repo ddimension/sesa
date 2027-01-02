@@ -42,8 +42,9 @@ use super::{SshState, keys, known_hosts, wire};
 use crate::Inner;
 use crate::hosts::HostCtx;
 use crate::hosts::LoginUpdate;
-use crate::hosts::model::{KeyLink, PwLink};
+use crate::hosts::model::{KeyLink, PwLink, SuLink};
 use crate::{bad, err, internal};
+use sesa_ipc::proto::SuStepResult;
 
 /// Hard lifetime of an announced execution.
 const LIFETIME: Duration = Duration::from_secs(3600);
@@ -123,6 +124,8 @@ struct SuInfo {
     enable: bool,
     /// A chain of su steps (`--su root --su postgres`): the steps after the first.
     tail: Vec<SuTail>,
+    /// The sesa client sent its done report: only that first one updates the su items.
+    reported: bool,
 }
 
 /// One su step after the first of a chain.
@@ -147,6 +150,31 @@ impl SuInfo {
             0 => Some((self.password.clone(), &mut self.served)),
             n => self.tail.get_mut(usize::from(n) - 1).map(|t| (t.password.clone(), &mut t.served)),
         }
+    }
+
+    /// The su items to remember and to forget after a run: only for steps whose password the
+    /// daemon handed out, judged by what the client saw of each step.
+    fn links(&self, results: &[SuStepResult]) -> (Vec<SuLink>, Vec<SuLink>) {
+        let steps = std::iter::once((&self.user, &self.password, self.served))
+            .chain(self.tail.iter().map(|t| (&t.user, &t.password, t.served)));
+        let mut accepted = Vec::new();
+        let mut rejected = Vec::new();
+        for ((user, password, served), result) in steps.zip(results) {
+            let Some(p) = password.as_ref().filter(|_| served) else {
+                continue;
+            };
+            let link = SuLink {
+                user: user.clone(),
+                item_name: p.name.clone(),
+                item_ref: p.item_ref.clone(),
+            };
+            match result {
+                SuStepResult::Accepted => accepted.push(link),
+                SuStepResult::Rejected => rejected.push(link),
+                SuStepResult::Unused => {}
+            }
+        }
+        (accepted, rejected)
     }
 
     /// `root>postgres` for the audit trail, and whether any password was handed out.
@@ -258,6 +286,8 @@ pub(super) struct PwLogin {
     pub(super) name: String,
     /// Its user name.
     pub(super) username: Option<String>,
+    /// Its URIs (to tell the approver when none names the destination).
+    pub(super) uris: Vec<String>,
 }
 
 /// Password prompts answered per execution (ssh asks once per authentication round; jump hosts
@@ -401,6 +431,8 @@ struct Pick {
     at: Instant,
     /// The approver asked for this pick (`decide_repick`): the item is used alone.
     manual: bool,
+    /// The su user the pick is for (su password picks only).
+    su_user: Option<String>,
 }
 
 /// What the approver may choose again for an announced execution (or hop), and whether its
@@ -776,7 +808,7 @@ impl SshState {
         st.picks.retain(|_, p| now.saturating_duration_since(p.at) < PICK_TTL);
         st.picks.insert(
             (agent, login.hostname.to_ascii_lowercase(), login.port, login.kind),
-            Pick { account, item, at: now, manual: login.manual },
+            Pick { account, item, at: now, manual: login.manual, su_user: login.su_user.clone() },
         );
     }
 
@@ -893,6 +925,34 @@ impl SshState {
             return None;
         }
         self.take_pick(agent, hostname, port, kind).map(|(a, i, _)| (a, i))
+    }
+
+    /// The su password pick of the approver for this agent, destination and su user, without
+    /// using it up. A pick made for another su user never matches.
+    pub(super) fn peek_pick(
+        &self,
+        agent: AgentId,
+        hostname: &str,
+        port: u16,
+        kind: LoginKind,
+        su_user: &str,
+    ) -> Option<(AccountId, Uuid)> {
+        let st = self.exec();
+        let p = st.picks.get(&(agent, hostname.to_ascii_lowercase(), port, kind))?;
+        (p.su_user.as_deref() == Some(su_user)
+            && Instant::now().saturating_duration_since(p.at) < PICK_TTL)
+            .then(|| (p.account.clone(), p.item))
+    }
+
+    /// Forgets the su picks (all steps) of this agent and destination.
+    pub(super) fn drop_su_picks(&self, agent: AgentId, hostname: &str, port: u16) {
+        let h = hostname.to_ascii_lowercase();
+        self.exec().picks.retain(|(a, host, p, kind), _| {
+            !(*a == agent
+                && *host == h
+                && *p == port
+                && matches!(kind, LoginKind::SuPassword | LoginKind::SuStep(_)))
+        });
     }
 
     /// The pick of the approver for this agent and destination, once.
@@ -1171,6 +1231,15 @@ fn route_hint_response(tokens: Vec<String>) -> Response {
     r
 }
 
+/// A line for the approver when the item whose password is used has no `ssh://` URI for the
+/// destination (the approver picked it by hand).
+fn unlisted_line(e: &Entry, p: &PwLogin, prefix: &str) -> Option<String> {
+    let host = e.hostname.as_deref()?;
+    (!login::lists_host(&p.uris, host, e.port.unwrap_or(22))).then(|| {
+        format!("{prefix}note: the chosen item {} does not list this host", clean(&p.name))
+    })
+}
+
 /// Lines of the approval text about the su part of an `ssh-su` execution: the user, the
 /// chain, and the password source of every step.
 fn su_lines(e: &Entry, su: &SuInfo, with_secrets: bool) -> Vec<String> {
@@ -1198,6 +1267,7 @@ fn su_lines(e: &Entry, su: &SuInfo, with_secrets: bool) -> Vec<String> {
                 .to_owned(),
         ),
     }
+    lines.extend(su.password.as_ref().and_then(|p| unlisted_line(e, p, "")));
     if with_secrets {
         lines.push(if su.runs_as() == "root" {
             "secrets and files are delivered through a private remote directory of the ssh user (root reads it anyway); never through the su terminal".to_owned()
@@ -1233,6 +1303,8 @@ fn session_lines(e: &Entry) -> Vec<String> {
             ),
             None => lines.push("enable password: none (this profile has no enable step)".to_owned()),
         }
+        let enable = e.su.as_ref().filter(|su| su.enable).and_then(|su| su.password.as_ref());
+        lines.extend(enable.and_then(|p| unlisted_line(e, p, "")));
     }
     lines
 }
@@ -1288,6 +1360,7 @@ fn login_lines(e: &Entry, prefix: &str) -> Vec<String> {
             "{prefix}password: {}{other} from the vault; {how}, only for this command",
             clean(&p.name)
         ));
+        lines.extend(unlisted_line(e, p, prefix));
     }
     if e.manual.replace {
         lines.push(format!(
@@ -1578,6 +1651,7 @@ impl Inner {
                             agent_id,
                             &ann,
                             enable,
+                            ann.user.as_deref().or(user.as_deref()),
                             hostname.as_deref(),
                             port.unwrap_or(22),
                             &command,
@@ -1591,9 +1665,22 @@ impl Inner {
                         }
                         Err(r) => return r,
                     };
-                    let ann = self
-                        .su_tail_logins(&ann, hostname.as_deref(), port.unwrap_or(22), &mut su_tail)
-                        .await;
+                    let ann = match self
+                        .choose_su_tail(
+                            conn,
+                            agent_id,
+                            &ann,
+                            hostname.as_deref(),
+                            port.unwrap_or(22),
+                            &command,
+                            wait,
+                            &mut su_tail,
+                        )
+                        .await
+                    {
+                        Ok(a) => a,
+                        Err(r) => return r,
+                    };
                     let c = login::build_command_fwd(
                         &ann,
                         Some(&v.fingerprint),
@@ -1655,6 +1742,7 @@ impl Inner {
                             agent_id,
                             &ann,
                             enable,
+                            final_user.as_deref().or(user.as_deref()),
                             Some(h),
                             p,
                             &command,
@@ -1668,7 +1756,22 @@ impl Inner {
                         }
                         Err(r) => return r,
                     };
-                    let ann = self.su_tail_logins(&ann, Some(h), p, &mut su_tail).await;
+                    let ann = match self
+                        .choose_su_tail(
+                            conn,
+                            agent_id,
+                            &ann,
+                            Some(h),
+                            p,
+                            &command,
+                            wait,
+                            &mut su_tail,
+                        )
+                        .await
+                    {
+                        Ok(a) => a,
+                        Err(r) => return r,
+                    };
                     let c = login::build_command_fwd(
                         &ann,
                         choice.key.as_ref().map(|k| k.fingerprint.as_str()),
@@ -1815,6 +1918,7 @@ impl Inner {
                     field: second_field.clone(),
                     enable: true,
                     tail: Vec::new(),
+                    reported: false,
                 }),
                 None => su_user.clone().map(|user| SuInfo {
                     user,
@@ -1823,6 +1927,7 @@ impl Inner {
                     field: FieldSelector::Password,
                     enable: false,
                     tail: std::mem::take(&mut su_tail),
+                    reported: false,
                 }),
             },
             session: session.map(|(_, ctx)| ctx),
@@ -2226,6 +2331,7 @@ impl Inner {
                         label: &dest.announced.host,
                         hostname: dest.hostname,
                         port: dest.port,
+                        su_user: None,
                     };
                     let id =
                         self.ssh_exec_submit_pick(agent_id, &conn.caller, &pd, command, req).await;
@@ -2270,6 +2376,7 @@ impl Inner {
         agent_id: AgentId,
         ann: &login::Announced,
         enable: bool,
+        login_user: Option<&str>,
         hostname: Option<&str>,
         port: u16,
         command: &str,
@@ -2277,7 +2384,7 @@ impl Inner {
     ) -> Result<(Option<Arc<PwLogin>>, FieldSelector), Response> {
         if !enable {
             return self
-                .choose_su_login(conn, agent_id, ann, hostname, port, command, wait)
+                .choose_su_login(conn, agent_id, ann, login_user, hostname, port, command, wait)
                 .await
                 .map(|p| (p, FieldSelector::Password));
         }
@@ -2289,34 +2396,13 @@ impl Inner {
                 }
                 super::choose::EnableChoice::Pick(req) => req,
             };
-            let pd = PickDest { label: &ann.host, hostname: hostname.unwrap_or_default(), port };
-            let Some(id) =
-                self.ssh_exec_submit_pick(agent_id, &conn.caller, &pd, command, req).await
-            else {
-                return Err(err(
-                    ErrorCode::Unavailable,
-                    "cannot ask the approver (the agent is no longer registered)",
-                ));
+            let pd = PickDest {
+                label: &ann.host,
+                hostname: hostname.unwrap_or_default(),
+                port,
+                su_user: None,
             };
-            if !wait {
-                return Err(Response::AccessPending { request_id: id });
-            }
-            let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
-                return Err(err(ErrorCode::NotFound, "unknown request"));
-            };
-            match crate::broker::wait_outcome(rx).await {
-                crate::broker::Outcome::Approved { .. } => {}
-                crate::broker::Outcome::TimedOut => {
-                    return Err(Response::AccessDenied {
-                        reason: "the choice of the enable password timed out".into(),
-                    });
-                }
-                crate::broker::Outcome::Denied => {
-                    return Err(Response::AccessDenied {
-                        reason: "the choice of the enable password was denied".into(),
-                    });
-                }
-            }
+            self.await_pick(conn, agent_id, &pd, command, req, wait, "enable password").await?;
         }
         Err(err(ErrorCode::Conflict, "the choice of the enable password did not settle; try again"))
     }
@@ -2329,46 +2415,141 @@ impl Inner {
         conn: &Arc<crate::transport::Conn>,
         agent_id: AgentId,
         ann: &login::Announced,
+        login_user: Option<&str>,
         hostname: Option<&str>,
         port: u16,
         command: &str,
         wait: bool,
     ) -> Result<Option<Arc<PwLogin>>, Response> {
         for _ in 0..3 {
-            let req = match self.su_login(agent_id, ann, hostname, port).await? {
+            let req = match self.su_login(agent_id, ann, hostname, port, login_user).await? {
                 super::choose::SuChoice::Login(p) => return Ok(p),
                 super::choose::SuChoice::Pick(req) => req,
             };
-            let pd = PickDest { label: &ann.host, hostname: hostname.unwrap_or_default(), port };
-            let Some(id) =
-                self.ssh_exec_submit_pick(agent_id, &conn.caller, &pd, command, req).await
-            else {
-                return Err(err(
-                    ErrorCode::Unavailable,
-                    "cannot ask the approver (the agent is no longer registered)",
-                ));
+            let pd = PickDest {
+                label: &ann.host,
+                hostname: hostname.unwrap_or_default(),
+                port,
+                su_user: ann.su_user.as_deref(),
             };
-            if !wait {
-                return Err(Response::AccessPending { request_id: id });
-            }
-            let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
-                return Err(err(ErrorCode::NotFound, "unknown request"));
-            };
-            match crate::broker::wait_outcome(rx).await {
-                crate::broker::Outcome::Approved { .. } => {}
-                crate::broker::Outcome::TimedOut => {
-                    return Err(Response::AccessDenied {
-                        reason: "the choice of the su password timed out".into(),
-                    });
-                }
-                crate::broker::Outcome::Denied => {
-                    return Err(Response::AccessDenied {
-                        reason: "the choice of the su password was denied".into(),
-                    });
-                }
+            if let Err(r) =
+                self.await_pick(conn, agent_id, &pd, command, req, wait, "su password").await
+            {
+                return Err(self.abandon_su(agent_id, hostname, port, r));
             }
         }
-        Err(err(ErrorCode::Conflict, "the choice of the su password did not settle; try again"))
+        let r = err(ErrorCode::Conflict, "the choice of the su password did not settle; try again");
+        Err(self.abandon_su(agent_id, hostname, port, r))
+    }
+
+    /// The answer `r` ends an su choice without a result: the picks made for it so far are
+    /// forgotten. `AccessPending` keeps them, the caller repeats its call for the next step.
+    fn abandon_su(
+        &self,
+        agent_id: AgentId,
+        hostname: Option<&str>,
+        port: u16,
+        r: Response,
+    ) -> Response {
+        if !matches!(r, Response::AccessPending { .. })
+            && let Some(h) = hostname
+        {
+            self.ssh.drop_su_picks(agent_id, h, port);
+        }
+        r
+    }
+
+    /// The su steps after the first of a chain: the login item of every step that needs one,
+    /// asking the approver like for the first step. Returns the announcement with the items
+    /// for the approval string, fills `out` and forgets the su picks of this destination.
+    #[expect(clippy::too_many_arguments, reason = "the call context of one execution")]
+    async fn choose_su_tail(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        ann: &login::Announced,
+        hostname: Option<&str>,
+        port: u16,
+        command: &str,
+        wait: bool,
+        out: &mut Vec<SuTail>,
+    ) -> Result<login::Announced, Response> {
+        let mut ann = ann.clone();
+        out.clear();
+        let mut before = ann.su_user.clone().unwrap_or_default();
+        let host = ann.host.clone();
+        'steps: for (step, (user, item)) in (1_u8..).zip(ann.su_tail.iter_mut()) {
+            for _ in 0..3 {
+                let choice =
+                    self.su_tail_login(agent_id, step, user, &before, hostname, port).await;
+                let req = match choice {
+                    super::choose::SuChoice::Login(password) => {
+                        *item = password.as_ref().map(|p| p.item_id);
+                        out.push(SuTail { user: user.clone(), password, served: false });
+                        before.clone_from(user);
+                        continue 'steps;
+                    }
+                    super::choose::SuChoice::Pick(req) => req,
+                };
+                let pd = PickDest {
+                    label: &host,
+                    hostname: hostname.unwrap_or_default(),
+                    port,
+                    su_user: Some(user),
+                };
+                if let Err(r) =
+                    self.await_pick(conn, agent_id, &pd, command, req, wait, "su password").await
+                {
+                    return Err(self.abandon_su(agent_id, hostname, port, r));
+                }
+            }
+            let r =
+                err(ErrorCode::Conflict, "the choice of the su password did not settle; try again");
+            return Err(self.abandon_su(agent_id, hostname, port, r));
+        }
+        if ann.su_user.is_some()
+            && let Some(h) = hostname
+        {
+            self.ssh.drop_su_picks(agent_id, h, port);
+        }
+        Ok(ann)
+    }
+
+    /// Asks the approver for a login pick and waits for the answer. A caller that does not
+    /// wait gets `AccessPending`.
+    #[expect(clippy::too_many_arguments, reason = "the call context of one execution")]
+    async fn await_pick(
+        self: &Arc<Self>,
+        conn: &Arc<crate::transport::Conn>,
+        agent_id: AgentId,
+        pd: &PickDest<'_>,
+        command: &str,
+        req: super::choose::PickRequest,
+        wait: bool,
+        what: &str,
+    ) -> Result<(), Response> {
+        let Some(id) = self.ssh_exec_submit_pick(agent_id, &conn.caller, pd, command, req).await
+        else {
+            return Err(err(
+                ErrorCode::Unavailable,
+                "cannot ask the approver (the agent is no longer registered)",
+            ));
+        };
+        if !wait {
+            return Err(Response::AccessPending { request_id: id });
+        }
+        let Some(rx) = self.broker.subscribe(id, Some(agent_id)) else {
+            return Err(err(ErrorCode::NotFound, "unknown request"));
+        };
+        match crate::broker::wait_outcome(rx).await {
+            crate::broker::Outcome::Approved { .. } => Ok(()),
+            crate::broker::Outcome::TimedOut => Err(Response::AccessDenied {
+                reason: format!("the choice of the {what} timed out"),
+            }),
+            crate::broker::Outcome::Denied => Err(Response::AccessDenied {
+                reason: format!("the choice of the {what} was denied"),
+            }),
+        }
     }
 
     /// `SshExecLearn`: the host keys an approved discovery run saw (J1).
@@ -2417,13 +2598,15 @@ impl Inner {
         let (target, selector, what) = match req.kind {
             LoginKind::Key => ("SSH_KEY", FieldSelector::SshPrivateKey, "SSH key"),
             LoginKind::Password => ("SSH_PASSWORD", FieldSelector::Password, "password login"),
-            LoginKind::SuPassword => ("SU_PASSWORD", FieldSelector::Password, "su password"),
+            LoginKind::SuPassword | LoginKind::SuStep(_) => {
+                ("SU_PASSWORD", FieldSelector::Password, "su password")
+            }
             LoginKind::EnablePassword => {
                 ("ENABLE_PASSWORD", FieldSelector::Password, "enable password")
             }
         };
         let tool = match req.kind {
-            LoginKind::SuPassword => "ssh_su_exec",
+            LoginKind::SuPassword | LoginKind::SuStep(_) => "ssh_su_exec",
             LoginKind::EnablePassword => "ssh_session",
             _ => "ssh_exec",
         };
@@ -2459,12 +2642,20 @@ impl Inner {
                 port: d.port,
                 kind: req.kind,
                 manual: req.manual,
+                su_user: d.su_user.map(str::to_owned),
             }),
             context: Some(format!(
                 "{}. {}",
                 clean(&req.why),
-                if matches!(req.kind, LoginKind::SuPassword | LoginKind::EnablePassword) {
-                    "This only chooses the item; the command is approved next."
+                if matches!(
+                    req.kind,
+                    LoginKind::SuPassword | LoginKind::SuStep(_) | LoginKind::EnablePassword
+                ) {
+                    if req.kind == LoginKind::EnablePassword {
+                        "This only chooses the item; the command is approved next."
+                    } else {
+                        "This only chooses the item; the command is approved next. The choice is remembered for this host once su accepts its password."
+                    }
                 } else {
                     "This only chooses the login; the command is approved next. The choice is remembered for this host once it works."
                 }
@@ -2804,6 +2995,7 @@ impl Inner {
         duration_ms: u64,
         bytes: Option<u64>,
         note: Option<&str>,
+        su_steps: &[SuStepResult],
     ) -> Response {
         let one_line = |s: &str| -> String {
             s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
@@ -2811,7 +3003,18 @@ impl Inner {
         // The daemon's own record of the approved execution is the truth; what the client
         // reports is audited as "reported" (S11).
         let verified = id.and_then(|i| i.parse::<Uuid>().ok()).and_then(|id| {
-            let st = self.ssh.exec();
+            let mut st = self.ssh.exec();
+            // The su step results change the inventory: only the first report of the sesa
+            // client that may take the su password counts, not one of any token holder.
+            let su_trusted = st
+                .entries
+                .get_mut(&id)
+                .filter(|e| e.agent_id == agent_id && !e.probe && e.approved_at.is_some())
+                .is_some_and(|e| {
+                    let client = self.su_client_gate(caller, e.client_pid).is_ok();
+                    e.su.as_mut()
+                        .is_some_and(|s| client && !std::mem::replace(&mut s.reported, true))
+                });
             st.entries
                 .get(&id)
                 .filter(|e| e.agent_id == agent_id && !e.probe && e.approved_at.is_some())
@@ -2846,6 +3049,11 @@ impl Inner {
                                 }
                             )
                         }),
+                        e.host.clone().zip(
+                            e.su.as_ref()
+                                .filter(|s| su_trusted && !s.enable)
+                                .map(|s| s.links(su_steps)),
+                        ),
                     )
                 })
         });
@@ -2893,8 +3101,18 @@ impl Inner {
         } else {
             String::new()
         };
+        // su items: remembered only after a working login, forgotten whenever su rejected them
+        let su_links = match verified.as_ref().and_then(|v| v.9.clone()) {
+            Some((h, (accepted, rejected))) => {
+                let sshpass = verified.as_ref().is_some_and(|v| v.7);
+                let accepted =
+                    if login_succeeded(exit_code, copy, sshpass) { accepted } else { Vec::new() };
+                self.hosts_su_links(&h, accepted, &rejected).await
+            }
+            None => String::new(),
+        };
         ev.detail = Some(format!(
-            "event=done verified={} command={} hostname={} port={} user={} key={} exit={exit_code}{bytes}{su_detail}{note} duration_ms={duration_ms}{reported}",
+            "event=done verified={} command={} hostname={} port={} user={} key={} exit={exit_code}{bytes}{su_detail}{su_links}{note} duration_ms={duration_ms}{reported}",
             verified.is_some(),
             one_line(v_command),
             v_host.map_or("-".to_owned(), one_line),
@@ -2905,7 +3123,7 @@ impl Inner {
         self.audit.record(ev);
         // A verified run whose login succeeded refreshes the inventory entry: last seen and
         // the login that worked. A failed login is never remembered.
-        if let Some((_, _, _, _, _, Some((h, upd)), _, sshpass, _)) = verified
+        if let Some((_, _, _, _, _, Some((h, upd)), _, sshpass, _, _)) = verified
             && login_succeeded(exit_code, copy, sshpass)
         {
             self.hosts_touch(&h, agent_id, upd).await;
@@ -3653,6 +3871,8 @@ struct PickDest<'a> {
     hostname: &'a str,
     /// The port.
     port: u16,
+    /// The su user an su password pick is for.
+    su_user: Option<&'a str>,
 }
 
 #[cfg(all(test, unix))]

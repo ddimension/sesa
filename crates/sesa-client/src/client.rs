@@ -1669,6 +1669,7 @@ impl Client {
         duration_ms: u64,
         bytes: Option<u64>,
         note: Option<String>,
+        su_steps: Vec<sesa_ipc::proto::SuStepResult>,
     ) -> Result<()> {
         match check(
             self.call(Request::SshExecDone {
@@ -1682,6 +1683,7 @@ impl Client {
                 duration_ms,
                 bytes,
                 note,
+                su_steps,
             })
             .await?,
         )? {

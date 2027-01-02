@@ -2809,7 +2809,10 @@ url = "http://b.example"
         let d =
             Dirs::from_env_fn(env(&[("XDG_CONFIG_HOME", "/c"), ("XDG_STATE_HOME", "/s")])).unwrap();
         assert_eq!(d.config_file, Path::new("/c/sesa/config.toml"));
-        assert_eq!(d.socket, Path::new("/s/sesa/run/sesad.sock"));
+        // without the variable: the user's /run/user/<uid> when the system has one
+        let run = sesa_platform::dirs::system_runtime_dir()
+            .map_or_else(|| Path::new("/s/sesa/run").to_path_buf(), |r| r.join("sesa"));
+        assert_eq!(d.socket, run.join("sesad.sock"));
         assert!(Dirs::from_env_fn(env(&[])).is_err());
         let c = Config::from_toml_str("[paths]\nsocket='/x/s.sock'\n").unwrap();
         assert_eq!(c.socket(&d), Path::new("/x/s.sock"));

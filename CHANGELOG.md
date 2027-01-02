@@ -6,6 +6,26 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `ssh_su_exec`: when no login item lists the host (`ssh://` URI), sesa now asks you to pick
+  the item with the su password instead of running without one (which failed as soon as su
+  asked). Only an ssh login as `root` still goes on without a password. The later steps of an
+  su chain are asked about too.
+- Choosing the item for an ssh key, password, su or enable password login: the `ssh://` URI of
+  a login item now only lists it first, any item of the right type can be picked (the approval
+  and the audit log say when it does not list the host). Before, only the matching items could be
+  picked, and a manual choice listed nothing first.
+- The item picker no longer claims that the whole vault matches when nothing matched (`uri:`
+  requests, passkeys, manual login choices); it says what the offered items are and asks to search
+  the vault or to deny.
+- sesa's host inventory notes are no longer offered in item pickers and `list_items` /
+  `sesa items` results.
+- Choosing an item that lacks a requested field shows a warning; no other field is mapped in its
+  place.
+- Linux: a client without `XDG_RUNTIME_DIR` (some agents start MCP servers with a minimal
+  environment) looked for the daemon in the state directory and started a second one, whose
+  approval requests nobody saw. sesa now uses `/run/user/<uid>` when it belongs to the user.
+- Only one `sesad` per state directory (lock `sesad.lock`); a second one exits with status 3 and
+  the starting client names the socket of the running daemon.
 - No fixed list of host key types any more: the `ssh` host key scan and the host key discovery
   offer every type `ssh -Q HostKeyAlgorithms` lists (no certificate, security key or DSA types),
   so types of newer OpenSSH releases work. A known host pinned with a type sesa does not know is
@@ -66,6 +86,18 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `ssh_su_exec` / `sesa ssh --su` remember the su password item per host and su user in the
+  inventory once `su` accepted its password, so a picked item is not asked for again; a
+  rejected password forgets it. `list_hosts` and `sesa hosts` show the item names
+  (`su_items`). Only the first done report of the sesa client that ran the command counts. A
+  pick applies to the su user it was made for only, and a denied or timed out chain forgets its
+  picks.
+- opencode v2 support ([ADR 0050](docs/adr/0050-opencode-v2.md)): `sesa integrate opencode`
+  sets up the sesa MCP server, a plugin that keeps `ssh`, `scp`, `sftp`, `sshpass` and rsync
+  over ssh out of its shell (`sesa hook opencode`, fails closed), an `ask` default for shell
+  commands and the sesa snippet. Replaces the untested opencode v1 notes.
+- `sesa mcp --agent auto` under opencode's server process no longer takes that process's
+  directory as the project.
 - A hint when ssh cannot agree on an algorithm with a legacy host ("no matching key exchange
   method / host key type / cipher / MAC found"): it names the server's offer and the
   `~/.ssh/config` option to add, on `ssh_exec`, `ssh_copy`, sessions, host probes, host key

@@ -719,12 +719,15 @@ pub async fn run_with_secrets(
 fn render_runtime_dir() -> Option<PathBuf> {
     #[cfg(unix)]
     {
-        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(|| {
-            cfg!(target_os = "macos")
-                .then(sesa_platform::dirs::standard_dirs)
-                .flatten()
-                .map(|d| d.runtime_dir)
-        })
+        std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .or_else(sesa_platform::dirs::system_runtime_dir)
+            .or_else(|| {
+                cfg!(target_os = "macos")
+                    .then(sesa_platform::dirs::standard_dirs)
+                    .flatten()
+                    .map(|d| d.runtime_dir)
+            })
     }
     #[cfg(windows)]
     {
@@ -1248,6 +1251,9 @@ async fn execute_su(
         Ok(Ok(Ok(d))) => d,
         _ => crate::su::Driven::default(),
     };
+    // 255 is ssh's own failure, 128 and above a signal: neither is su's verdict
+    let su_exit = !timed_out && (1..128).contains(&exit_code(status));
+    su.report.set(driven.step_results(su.tail.len() + 1, su_exit));
     let mut bufs = Vec::new();
     let mut truncated = false;
     for p in pumps {
@@ -2546,6 +2552,7 @@ mod signal_tests {
                 tail: Vec::new(),
                 ssh_program: prefix[0].to_owned(),
                 sshpass_program: None,
+                report: crate::ssh_exec::SuReport::default(),
             }),
         });
         spec

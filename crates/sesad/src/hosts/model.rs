@@ -11,6 +11,7 @@
 //! | `host_key_fingerprints` | derived, for humans: `<type> SHA256:...` per line |
 //! | `key_item`, `key_ref`, `key_fingerprint` | the vault key that authenticated (name, reference, SHA256) |
 //! | `password_item`, `password_ref` | the vault login whose password authenticated (name, reference; never the password) |
+//! | `su_items` | JSON list of the login items whose password `su` accepted, one per su user (`user`, `item`, `ref`) |
 //! | `local_agent` | `true` when the caller's own ssh-agent was used |
 //! | `first_seen`, `first_seen_by`, `first_seen_on` | time (RFC 3339), agent name, machine |
 //! | `last_seen`, `last_seen_by`, `last_seen_on` | the same for the last successful use |
@@ -23,10 +24,11 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD as B64, STANDARD_NO_PAD as B64_NO_PAD};
 use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 use sesa_core::ids::AccountId;
 use sesa_core::secret::{CustomFieldKind, CustomFieldSpec};
 use sesa_core::selector::FieldSelector;
-use sesa_ipc::proto::{HostFacts, HostInfo, HostKeyInfo, HostSeen};
+use sesa_ipc::proto::{HostFacts, HostInfo, HostKeyInfo, HostSeen, HostSuItem};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -103,6 +105,22 @@ pub struct PwLink {
     pub item_ref: Option<String>,
 }
 
+/// The login item whose password `su` accepted for one su user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuLink {
+    /// The su target user.
+    pub user: String,
+    /// Vault item name.
+    #[serde(rename = "item")]
+    pub item_name: String,
+    /// Vault item reference.
+    #[serde(rename = "ref")]
+    pub item_ref: String,
+}
+
+/// Most su links kept per host (the oldest is dropped).
+pub const MAX_SU_LINKS: usize = 8;
+
 /// An inventory entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostRecord {
@@ -122,6 +140,8 @@ pub struct HostRecord {
     pub key: KeyLink,
     /// The login whose password worked (X3).
     pub password: PwLink,
+    /// Su password items that `su` accepted, one per su user.
+    pub su: Vec<SuLink>,
     /// First successful use.
     pub first_seen: Option<HostSeen>,
     /// Last successful use.
@@ -194,6 +214,14 @@ impl HostRecord {
             text("local_agent", if self.key.local_agent { "true" } else { "" }),
             text("password_item", self.password.item_name.as_deref().map_or_default(one_line)),
             text("password_ref", self.password.item_ref.as_deref().map_or_default(one_line)),
+            text(
+                "su_items",
+                if self.su.is_empty() {
+                    String::new()
+                } else {
+                    serde_json::to_string(&self.su).unwrap_or_default()
+                },
+            ),
         ];
         seen_fields("first_seen", &self.first_seen, &mut f);
         seen_fields("last_seen", &self.last_seen, &mut f);
@@ -273,6 +301,7 @@ impl HostRecord {
                 local_agent: get("local_agent").as_deref() == Some("true"),
             },
             password: PwLink { item_name: get("password_item"), item_ref: get("password_ref") },
+            su: get("su_items").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             first_seen: seen("first_seen"),
             last_seen: seen("last_seen"),
             forward_agent_used: get("forward_agent_used")
@@ -301,6 +330,15 @@ impl HostRecord {
             key_ref: full.then(|| self.key.item_ref.clone()).flatten(),
             password_item: self.password.item_name.clone(),
             password_ref: full.then(|| self.password.item_ref.clone()).flatten(),
+            su_items: self
+                .su
+                .iter()
+                .map(|l| HostSuItem {
+                    user: l.user.clone(),
+                    item: l.item_name.clone(),
+                    item_ref: full.then(|| l.item_ref.clone()),
+                })
+                .collect(),
             first_seen: full.then(|| self.first_seen.clone()).flatten(),
             last_seen: full.then(|| self.last_seen.clone()).flatten(),
             forward_agent_used: self.forward_agent_used,
@@ -364,6 +402,11 @@ pub(crate) mod tests {
                 item_name: Some("web1 root".into()),
                 item_ref: Some("vw://home/alice/pw".into()),
             },
+            su: vec![SuLink {
+                user: "postgres".into(),
+                item_name: "db \"admin\" pw".into(),
+                item_ref: "vw://home/alice/My Vault/su".into(),
+            }],
             first_seen: Some(HostSeen {
                 at: "2026-12-21T10:00:00Z".parse().unwrap(),
                 agent: "claude".into(),
@@ -404,6 +447,7 @@ pub(crate) mod tests {
         // local agent, no facts, a facts error
         let mut r2 = r;
         r2.key = KeyLink { local_agent: true, ..Default::default() };
+        r2.su = Vec::new();
         r2.facts = None;
         r2.facts_error = Some("timeout".into());
         r2.user = None;
@@ -411,6 +455,19 @@ pub(crate) mod tests {
             HostRecord::from_fields(r2.account.clone(), r2.item_id, &as_selectors(r2.to_fields()))
                 .unwrap();
         assert_eq!(back, r2);
+    }
+
+    #[test]
+    fn old_and_broken_su_items_read_as_none() {
+        let r = record();
+        let mut f = as_selectors(r.to_fields());
+        // a note written before the field existed
+        f.retain(|(k, _)| *k != FieldSelector::Custom("su_items".into()));
+        let back = HostRecord::from_fields(r.account.clone(), r.item_id, &f).unwrap();
+        assert_eq!(back.su.len(), 0);
+        f.push((FieldSelector::Custom("su_items".into()), "not json".into()));
+        let back = HostRecord::from_fields(r.account.clone(), r.item_id, &f).unwrap();
+        assert_eq!(back.su.len(), 0);
     }
 
     #[test]
@@ -451,9 +508,12 @@ pub(crate) mod tests {
         assert!(a.account.is_none() && a.item_id.is_none());
         assert_eq!(a.key_item.as_deref(), Some("deploy key"));
         assert_eq!(a.host_keys.len(), 2);
+        assert_eq!(a.su_items[0].user, "postgres");
+        assert!(a.su_items[0].item_ref.is_none());
         let f = r.info(true);
         assert_eq!(f.key_ref.as_deref(), Some("vw://home/alice/deploy"));
         assert_eq!(f.last_seen.unwrap().agent, "codex");
+        assert!(f.su_items[0].item_ref.is_some());
     }
 
     #[test]

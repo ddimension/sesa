@@ -42,6 +42,9 @@ pub fn key_label(h: &HostInfo) -> String {
     if let Some(p) = &h.password_item {
         parts.push(format!("password: {}", clean(p)));
     }
+    for s in &h.su_items {
+        parts.push(format!("su {}: {}", clean(&s.user), clean(&s.item)));
+    }
     if parts.is_empty() { "-".to_owned() } else { parts.join(", ") }
 }
 
@@ -118,6 +121,13 @@ pub fn render(h: &HostInfo) -> String {
     if let Some(p) = &h.password_item {
         let _ = write!(o, "Password:     login item {}", clean(p));
         if let Some(r) = &h.password_ref {
+            let _ = write!(o, " ({})", clean(r));
+        }
+        o.push('\n');
+    }
+    for s in &h.su_items {
+        let _ = write!(o, "Su password:  {}: login item {}", clean(&s.user), clean(&s.item));
+        if let Some(r) = &s.item_ref {
             let _ = write!(o, " ({})", clean(r));
         }
         o.push('\n');
@@ -317,6 +327,7 @@ mod tests {
             key_ref: None,
             password_item: None,
             password_ref: None,
+            su_items: Vec::new(),
             first_seen: Some(HostSeen {
                 at: "2026-12-21T10:00:00Z".parse().unwrap(),
                 agent: "claude".into(),

@@ -401,6 +401,8 @@ export interface GrantHandle {
   lease_expires_at?: string | null;
 }
 
+export type CandidatesKind = 'uri_matches' | 'same_name' | 'passkey' | 'ssh_keys';
+
 /**
  * Item-less request (`kind.type === 'pick_item'`, P2.6b): the approver picks the item and maps
  * every target (`DecideInput.item` + `mapping`, or `groups` for several items).
@@ -420,8 +422,10 @@ export interface PickItemKind {
   renders?: string[];
   /** `uri:` request: the URL as given (control characters removed). */
   uri?: string;
-  /** `uri:` request: the matching items (`vw://<instance>/<account>/<uuid>`); only these are offered. */
+  /** Offered items (`vw://<instance>/<account>/<uuid>`). With `login` they are only listed first. */
   candidates?: string[];
+  /** What `candidates` are (absent: none, or an older daemon). */
+  candidates_kind?: CandidatesKind | null;
   /** The named item was not found (the term as given): the user picks it (ADR 0019). */
   not_found?: string | null;
   /** What the daemon found out about the choice (ssh_exec key/password logins, ADR 0038). */
@@ -1683,6 +1687,8 @@ export interface HostInfo {
   /** Remembered password login (name of the login item; X3). */
   password_item?: string | null;
   password_ref?: string | null;
+  /** Remembered su password items, one per su user. */
+  su_items?: { user: string; item: string; item_ref?: string | null }[];
   first_seen?: HostSeen | null;
   last_seen?: HostSeen | null;
   facts?: HostFacts | null;

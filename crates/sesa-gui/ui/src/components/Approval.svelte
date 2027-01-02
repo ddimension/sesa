@@ -445,7 +445,8 @@
           const restricted = ag.find((x) => x.id === aid)?.restrict_requests === true;
           const i = await sa.listItems(undefined, restricted ? aid : undefined);
           if (!stillCurrent(key)) return;
-          items = filterCandidates(i, pk.type === 'pick_item' ? pk.candidates : undefined);
+          // the candidates of a login pick only rank: every item stays selectable
+          items = filterCandidates(i, pk.type === 'pick_item' && !pk.login ? pk.candidates : undefined);
           accounts = a;
           restrictedPick = restricted;
         })
@@ -1135,7 +1136,7 @@
             {#if pick.stale_id}<strong>The remembered id is no longer valid.</strong> The item no longer exists or moved out of reach; pick a replacement (the agent is told to update its notes).{:else}<strong>Item not found:</strong> the agent asked for <span class="mono">{clean(pick.not_found)}</span>, which matches nothing. Pick the item it means.{/if}
           </p>
         {/if}
-        <PickPanel api={sapi} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} matches={pick?.candidates?.length} />
+        <PickPanel api={sapi} targets={pickTargets} hint={pick?.hint ?? multi?.hint} {items} {accounts} bind:groups uri={pick?.uri} candidates={pick?.candidates} kind={pick?.candidates_kind} login={pick?.login ?? false} />
       {/if}
 
       {#if oidc && grantish && !extending}

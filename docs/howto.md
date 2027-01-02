@@ -220,7 +220,8 @@ Windows: see [Claude Code on Windows](integration/claude-code.md#windows-claude-
 | --- | --- | --- |
 | Claude Code | [claude-code.md](integration/claude-code.md) | `claude mcp add --scope user sesa -- sesa mcp --agent auto` |
 | Codex | [codex.md](integration/codex.md) | `[mcp_servers.sesa]` with `args = ["mcp", "--agent", "auto"]` in `~/.codex/config.toml` |
-| OpenCode, Gemini CLI | [opencode.md](integration/opencode.md), [gemini.md](integration/gemini.md) | same idea, see the guides |
+| opencode (v2) | [opencode.md](integration/opencode.md) | `sesa integrate opencode` |
+| Gemini CLI | [gemini.md](integration/gemini.md) | same idea, see the guide |
 | Anything with a shell | [generic.md](integration/generic.md) | `sesa run ...` |
 
 Most client configurations are documented but were not run against every real client; each guide says which ones were.

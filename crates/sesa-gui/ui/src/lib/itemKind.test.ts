@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterCandidates, kindInfo, parseCandidate } from './itemKind';
+import { filterCandidates, kindInfo, parseCandidate, isHostInventory } from './itemKind';
 import type { ListedItem } from './types';
 
 const li = (account: string, id: string, kind = 'login'): ListedItem =>
@@ -30,5 +30,14 @@ describe('candidates', () => {
     expect(filterCandidates(items, undefined)).toBe(items);
     expect(filterCandidates(items, [])).toBe(items);
     expect(filterCandidates(items, ['garbage'])).toEqual([]);
+  });
+});
+
+describe('host inventory notes', () => {
+  const f = (selector: string) => ({ selector, label: selector, secret: false });
+  it('is a secure note with the inventory field', () => {
+    expect(isHostInventory({ kind: 'secure_note', fields: [f('field:inventory_format')] })).toBe(true);
+    expect(isHostInventory({ kind: 'secure_note', fields: [f('notes')] })).toBe(false);
+    expect(isHostInventory({ kind: 'login', fields: [f('field:inventory_format')] })).toBe(false);
   });
 });
