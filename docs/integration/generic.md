@@ -76,6 +76,22 @@ Agents run remote commands with `ssh_exec { host, command, reason, key?, ... }` 
 
 **File transfers (X4).** `ssh_copy { host, direction: "upload"|"download", local_path, remote_path, reason, recursive?, legacy_scp?, user?, port?, key?, timeout_secs? }` (CLI `sesa scp [-r] [-O] SRC DST`) copies one file or directory through `scp -s` (sftp, no remote shell; `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an SFTP server, e.g. dropbear/OpenWrt). Same login, host key and approval machinery as `ssh_exec`; approved as `scp-up|scp-down [-p PORT] [user@]<host>:<remote> <local>` (a grant pattern such as `scp-down db1:/var/backups/* ./backups/*` covers matching downloads only). Local paths must be inside the project directory (relative: to the working directory; no `..`, no symlink out of the project; downloads never write through a symlink; directories need `recursive` and no symlinks inside); remote paths are literal (no globs, no whitespace). The result reports the bytes transferred. Config files that contain secret values go into `files: [{template}]` of `ssh_exec` (rendered locally, delivered over the same connection to a private remote directory, `{{file:NAME}}` in the command is the remote path, removed afterwards). `run_with_secrets` refuses `scp`, `sftp` and `rsync` over ssh.
 
+### Legacy devices
+
+Old devices (management controllers, switches) may only offer algorithms that current OpenSSH no longer uses by default. sesa uses the system `ssh` and your `~/.ssh/config`, so allow them there, for that host only, in a block that matches the resolved host name or address:
+
+```text
+Host ilo.example.org
+    KexAlgorithms +diffie-hellman-group14-sha1
+    HostKeyAlgorithms +ssh-rsa
+```
+
+- `ssh_exec` errors of such a host name the missing option and the server's offer.
+- The daemon's host key scan takes `KexAlgorithms`, `Ciphers` and `MACs` from that block (matched by host name and port, not by an alias). Host key types need no setting: the scan offers all of them.
+- For a host pinned with an RSA key sesa allows `ssh-rsa` itself (`HostKeyAlgorithms` with the pinned types, RSA as `rsa-sha2-512,rsa-sha2-256,ssh-rsa`).
+- DSA host keys are never learned by sesa; a device with RSA and DSA is pinned with RSA.
+- OpenSSH is removing `diffie-hellman-*` from the client. Once the option no longer helps, reach the device through a jump host with an OpenSSH that still supports it (`jump`).
+
 ### sshpass
 
 Password logins are handled by `ssh_exec` (above). Only with `[ssh_exec] refuse_in_run = false` can `sesa run` run `sshpass` at all:

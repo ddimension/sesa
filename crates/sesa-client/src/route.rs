@@ -22,8 +22,8 @@ use sesa_core::proxy::ProxyUrl;
 use crate::exec::shell_quote;
 use crate::proxy_connect::helper_proxy;
 use crate::ssh_exec::{
-    Destination, Identity, PasswordAuth, SshTarget, Via, build_prefix_via, harden_prefix,
-    resolve_destination,
+    Destination, Identity, PasswordAuth, SshTarget, Via, allow_pinned_rsa, build_prefix_via,
+    harden_prefix, resolve_destination,
 };
 
 /// Most jump hosts of a route.
@@ -386,6 +386,7 @@ fn build_proxy_command_for(
         let mut argv =
             build_prefix_via(&h.target, &h.identity, h.known_hosts.as_deref(), &h.auth, &via)?;
         harden_prefix(&mut argv, h.alias.as_deref(), version, h.known_hosts_command)?;
+        allow_pinned_rsa(&mut argv, h.known_hosts.as_deref(), h.alias.as_deref());
         ssh_program.clone_into(&mut argv[0]);
         let mut words = Vec::new();
         if !h.env.is_empty() {

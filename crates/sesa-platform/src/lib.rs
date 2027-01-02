@@ -7,6 +7,8 @@
 //! * [`app_bundle`]: where `sesa.app` is installed on macOS.
 //! * [`dirs`]: standard configuration, state, runtime and temporary directories.
 //! * [`launchd`]: the launchd agent of the daemon on macOS (names, `launchctl`).
+//! * [`ssh_alg`]: host key algorithm list of the installed OpenSSH and the hint for a failed
+//!   negotiation (ADR 0038).
 //! * [`stdio`]: pipes to a child (Windows: overlapped ones for the OpenSSH tools).
 //! * [`mem`]: locking memory against swapping (`mlock` / `VirtualLock`).
 //! * `windows` (Windows only): security descriptors and SIDs, shared with the pipe transport.
@@ -17,6 +19,7 @@ pub mod fs;
 pub mod launchd;
 pub mod mem;
 pub mod process;
+pub mod ssh_alg;
 pub mod stdio;
 pub mod user;
 #[cfg(windows)]

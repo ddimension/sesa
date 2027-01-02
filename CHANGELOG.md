@@ -6,6 +6,17 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- No fixed list of host key types any more: the `ssh` host key scan and the host key discovery
+  offer every type `ssh -Q HostKeyAlgorithms` lists (no certificate, security key or DSA types),
+  so types of newer OpenSSH releases work. A known host pinned with a type sesa does not know is
+  scanned through `ssh` with that type (before: "the stored key type cannot be scanned").
+- Servers that only sign with `ssh-rsa` (no `rsa-sha2`, for example OpenSSH before 7.2) failed at
+  `ssh_exec`: for a host pinned with an RSA key, sesa now passes `HostKeyAlgorithms` with the pinned types
+  (RSA as `rsa-sha2-512,rsa-sha2-256,ssh-rsa`)
+  (destination and jump hosts; no other host).
+- The host key discovery behind a proxy opened five more connections, one per key type, which
+  trips rate limits on the ssh port. The one approved discovery connection learns the key ssh
+  negotiates; it is the only one that is pinned.
 - Host key scans opened up to five connections at once (plus five more when they failed), which
   trips rate limits on the ssh port (an nftables or iptables `limit rate` rule, for example 15 new
   connections per minute with a burst of 5): `sesa hosts rekey` then failed almost always with "the
@@ -55,6 +66,13 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- A hint when ssh cannot agree on an algorithm with a legacy host ("no matching key exchange
+  method / host key type / cipher / MAC found"): it names the server's offer and the
+  `~/.ssh/config` option to add, on `ssh_exec`, `ssh_copy`, sessions, host probes, host key
+  discoveries and failed host key scans.
+- The daemon's host key scan through `ssh` takes the key exchange, cipher and MAC lists of your
+  ssh configuration for the host name (`ssh -G`; everything else of the configuration is still
+  ignored), so a legacy host you allowed there can make its first contact.
 - Privacy policy (`PRIVACY.md`): what sesa stores locally, the connections it makes (vault server,
   ssh hosts, hubs, the optional review model, the GUI update check) and that it has no telemetry.
 - `ssh_copy` / `sesa scp`: `legacy_scp` / `-O` uses the legacy SCP protocol for hosts without an

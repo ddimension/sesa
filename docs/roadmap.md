@@ -2,8 +2,9 @@
 
 Status and agreed order of the remaining work. Every package starts only after explicit approval by the user.
 
-## Resume here (state 2027-01-01)
+## Resume here (state 2027-01-02)
 
+- **Legacy and future host key algorithms (2027-01-02, branch `dev`, working tree):** no fixed host key type list (`ssh -Q`), unknown stored types scanned by name, `+ssh-rsa` for RSA-pinned hosts, one discovery connection, negotiation hint, scan takes Kex/Cipher/MAC lists of the ssh configuration ([ADR 0038](adr/0038-ssh-tools-for-agents.md)). Open: manual check against the HP iLO and the OpenSSH 6.2 switch.
 - **Remote upgrade safety and daemon start (2027-01-02, branch `dev`, working tree):** no downgrade, relay restart limited to the bin dir, packaged/systemd hosts are not upgraded from the desktop, probed version in the list and GUI (**Check**), autostart through the systemd user unit, deaf hub forwards restart their ssh. Open: manual check against a real packaged host and a real relay host; `hub_retry` in `hublink.rs` has no caller.
 - **Relay PID file and relay unit (2027-01-02, branch `dev`, working tree):** the relay writes `relay.pid`; upgrade/uninstall find a bare `sesad --relay` and restart/stop an active `sesad-relay` user unit; paired relays without a remote entry are pointed out (`orphan_relays`). Open: manual check on a real relay host.
 - **winget moderator feedback (2027-01-01, PR microsoft/winget-pkgs#519878):** schema 1.28.0 and `PrivacyUrl` ([PRIVACY.md](../PRIVACY.md)) requested. Decision: update the PR only with the next release (manifests for that version by hand, schema 1.28.0, `PrivacyUrl`; `PRIVACY.md` must be on `main` first). The release `winget` job skips until the package is accepted.

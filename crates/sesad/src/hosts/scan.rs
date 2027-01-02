@@ -13,10 +13,17 @@
 //! cannot finish the key exchange with servers that prefer `sntrup761x25519-sha512`, while
 //! `ssh.exe` of the same release can. `ssh` runs with an empty configuration, no authentication
 //! method and a private `known_hosts` file; it stores the key it saw there and fails to log in.
+//! Only the key exchange, cipher and MAC lists come from the user's configuration (`ssh -G`),
+//! so that a legacy host the user allowed there can be scanned.
+//!
+//! No key type list is fixed: a new host is asked for all types `ssh -Q` knows, and a stored
+//! type that sesa does not know is asked for by its name through `ssh`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+use sesa_platform::ssh_alg::{host_key_algorithms, valid_algorithm_name, with_negotiation_hint};
 
 use super::model::{HostKey, HostRecord};
 use crate::sshagent::known_hosts;
@@ -65,28 +72,20 @@ fn family_of(key_type: &str) -> Option<&'static Family> {
     FAMILIES.iter().find(|f| f.keyscan == name)
 }
 
-/// The key type ssh would prefer of `types`.
+/// The key type ssh would prefer of `types`: a known kind, else the first other one (a type
+/// newer than this list; DSA and certificates are never picked).
 #[must_use]
 pub fn preferred_type<'a>(types: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
-    let rank =
-        |t: &str| family_of(t).and_then(|f| FAMILIES.iter().position(|x| x.keyscan == f.keyscan));
+    let rank = |t: &str| match family_of(t) {
+        Some(f) => FAMILIES.iter().position(|x| x.keyscan == f.keyscan),
+        None => (valid_algorithm_name(t) && t != "ssh-dss" && !t.contains("-cert-"))
+            .then_some(FAMILIES.len()),
+    };
     types
         .into_iter()
         .filter_map(|t| rank(t).map(|r| (r, t)))
         .min_by_key(|(r, _)| *r)
         .map(|(_, t)| t)
-}
-
-/// The `HostKeyAlgorithms` of a host whose key type is not known: the one of `first`, then the
-/// usual ones.
-fn all_algorithms(first: Option<&Family>) -> String {
-    let mut list: Vec<&str> = first.map(|f| f.algorithms).into_iter().collect();
-    for f in &FAMILIES {
-        if !f.keyscan.ends_with("-sk") && !list.contains(&f.algorithms) {
-            list.push(f.algorithms);
-        }
-    }
-    list.join(",")
 }
 
 /// A host name safe to pass as an `ssh-keyscan` argument and to write into `known_hosts`.
@@ -178,10 +177,12 @@ async fn scan_known_with(
     if !valid_hostname(hostname) {
         return Err(ScanError::Failed("invalid host name".into()));
     }
-    let family = preferred_type(stored.iter().map(|k| k.key_type.as_str()))
-        .and_then(family_of)
+    let stored_type = preferred_type(stored.iter().map(|k| k.key_type.as_str()))
         .ok_or_else(|| ScanError::Failed("the stored key type cannot be scanned".into()))?;
-    if let Some(program) = &programs.keyscan {
+    let family = family_of(stored_type);
+    // `ssh-keyscan -t` names cannot be derived for a type sesa does not know: `ssh` scans it
+    let algorithms = family.map_or(stored_type, |f| f.algorithms);
+    if let (Some(program), Some(family)) = (&programs.keyscan, family) {
         match keyscan(program, hostname, port, family.keyscan).await {
             Keyscan::Keys(k) => return Ok(k),
             Keyscan::NoKey => return Err(ScanError::NotOffered),
@@ -193,11 +194,11 @@ async fn scan_known_with(
             }
         }
     }
-    ssh_scan(&programs.ssh, hostname, port, user, family.algorithms).await.map_err(|e| {
+    ssh_scan(&programs.ssh, hostname, port, user, algorithms).await.map_err(|e| {
         if e.contains("no matching host key type") {
             ScanError::NotOffered
         } else {
-            ScanError::Failed(format!("ssh: {e} ({})", limit_hint(port)))
+            ScanError::Failed(with_negotiation_hint(format!("ssh: {e} ({})", limit_hint(port)), &e))
         }
     })
 }
@@ -229,10 +230,12 @@ async fn scan_with(
     if !valid_hostname(hostname) {
         return Err("invalid host name".into());
     }
-    let first = known_type.and_then(family_of);
+    let family = known_type.and_then(family_of);
+    // a type without a family: only `ssh` can be asked for it
+    let unknown = known_type.filter(|_| family.is_none());
     let mut before = String::new();
-    if let Some(program) = &programs.keyscan {
-        match keyscan(program, hostname, port, first.map_or("ed25519", |f| f.keyscan)).await {
+    if let (Some(program), None) = (&programs.keyscan, unknown) {
+        match keyscan(program, hostname, port, family.map_or("ed25519", |f| f.keyscan)).await {
             Keyscan::Keys(k) => return Ok(k),
             Keyscan::NoKey => {}
             Keyscan::NoAnswer(e) => {
@@ -247,8 +250,14 @@ async fn scan_with(
             }
         }
     }
-    ssh_scan(&programs.ssh, hostname, port, user, &all_algorithms(first)).await.map_err(|e| {
-        format!("no host key from {hostname}:{port}: {before}ssh: {e} ({})", limit_hint(port))
+    let first: Vec<&str> =
+        family.map_or_else(|| unknown.into_iter().collect(), |f| f.algorithms.split(',').collect());
+    let algorithms = host_key_algorithms(&programs.ssh, &first);
+    ssh_scan(&programs.ssh, hostname, port, user, &algorithms).await.map_err(|e| {
+        with_negotiation_hint(
+            format!("no host key from {hostname}:{port}: {before}ssh: {e} ({})", limit_hint(port)),
+            &e,
+        )
     })
 }
 
@@ -334,6 +343,47 @@ async fn ssh_run(program: &Path, args: Vec<String>, known_hosts: &Path) -> Resul
     }
 }
 
+/// The `-o` options that take the key exchange, cipher and MAC lists from `ssh -G` output
+/// (the user's configuration for the host, or ssh's defaults).
+fn configured_algorithms(g: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in g.lines() {
+        let Some((key, value)) = l.trim().split_once(' ') else { continue };
+        let option = match key {
+            "kexalgorithms" => "KexAlgorithms",
+            "ciphers" => "Ciphers",
+            "macs" => "MACs",
+            _ => continue,
+        };
+        if value.split(',').all(valid_algorithm_name) {
+            out.push("-o".to_owned());
+            out.push(format!("{option}={value}"));
+        }
+    }
+    out
+}
+
+/// [`configured_algorithms`] of `hostname`: `ssh -G` reads the user's configuration and does
+/// not connect. Any failure leaves the defaults of ssh.
+async fn user_algorithms(program: &Path, hostname: &str, port: u16) -> Vec<String> {
+    let mut c = tokio::process::Command::new(program);
+    crate::os::no_window(&mut c);
+    c.arg("-G")
+        .arg("-p")
+        .arg(port.to_string())
+        .arg("--")
+        .arg(hostname)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true);
+    let run = sesa_platform::stdio::output(&mut c);
+    match tokio::time::timeout(Duration::from_secs(SCAN_TIMEOUT_SECS), run).await {
+        Ok(Ok(o)) if o.status.success() => {
+            configured_algorithms(&String::from_utf8_lossy(&o.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Removes the scratch directory of the fallback.
 struct ScratchDir(PathBuf);
 
@@ -358,7 +408,10 @@ async fn ssh_scan(
     let config = dir.0.join("config");
     write_private(&config, "").map_err(io)?;
     let known = dir.0.join("kh");
-    let args = ssh_scan_args(hostname, port, user, algorithms, &config, &known, cfg!(windows));
+    let mut args = ssh_scan_args(hostname, port, user, algorithms, &config, &known, cfg!(windows));
+    // before `-p`, after the fixed options (ssh takes the first value of an option)
+    let at = args.iter().position(|w| w == "-p").unwrap_or(args.len());
+    args.splice(at..at, user_algorithms(program, hostname, port).await);
     let keys = parse_keyscan(&ssh_run(program, args, &known).await?);
     if keys.is_empty() {
         return Err("no host key returned".to_owned());
@@ -764,7 +817,10 @@ exit 0
             )),
             ssh: script(
                 "ssh",
-                r#"for a; do case "$a" in
+                r#"[ "$1" = -Q ] && { [ -f "$d/query" ] && cat "$d/query" && exit 0; exit 1; }
+[ "$1" = -G ] && { [ -f "$d/config-g" ] && cat "$d/config-g"; exit 0; }
+printf '%s\n' "$@" > "$d/argv"
+for a; do case "$a" in
   UserKnownHostsFile=*) f=${a#*=};;
   HostKeyAlgorithms=*) alg=${a#*=};;
 esac; done
@@ -887,6 +943,70 @@ exit 255
             log(dir.path()),
             ["keyscan -T 5 -t ed25519-sk -p 22 -- web1", "ssh sk-ssh-ed25519@openssh.com"]
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ssh_fallback_asks_for_every_type_ssh_knows() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        std::fs::write(
+            dir.path().join("query"),
+            "ssh-ed25519\nssh-ed25519-cert-v01@openssh.com\nssh-rsa\nrsa-sha2-512\nssh-new-pq\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("ssh-key"), line(&key(3))).unwrap();
+        assert_eq!(scan_with(&p, "web1", 22, None, None).await.unwrap(), [key(3)]);
+        assert_eq!(log(dir.path())[1], "ssh ssh-ed25519,rsa-sha2-512,ssh-new-pq,ssh-rsa");
+        // a type without a family from the user's known_hosts: ssh only, that type first
+        assert_eq!(scan_with(&p, "web1", 22, None, Some("ssh-new-pq")).await.unwrap(), [key(3)]);
+        assert_eq!(log(dir.path()), ["ssh ssh-new-pq,ssh-ed25519,rsa-sha2-512,ssh-rsa"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unknown_stored_type_is_scanned_through_ssh_by_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = fakes(dir.path());
+        let pq = HostKey { key_type: "ssh-new-pq@openssh.com".into(), ..key(1) };
+        std::fs::write(dir.path().join("ssh-key"), line(&pq)).unwrap();
+        let got = scan_known_with(&p, "web1", 22, None, std::slice::from_ref(&pq)).await;
+        assert_eq!(got, Ok(vec![pq.clone()]));
+        assert_eq!(log(dir.path()), ["ssh ssh-new-pq@openssh.com"]);
+        // a known type is preferred
+        assert_eq!(
+            preferred_type([pq.key_type.as_str(), "ssh-rsa"]),
+            Some("ssh-rsa"),
+            "known first"
+        );
+        assert_eq!(preferred_type([pq.key_type.as_str()]), Some("ssh-new-pq@openssh.com"));
+        assert_eq!(preferred_type(["ssh-dss"]), None);
+        // a stored type that could change the meaning of the option is never passed on
+        let bad = HostKey { key_type: "-x".into(), ..key(1) };
+        let got = scan_known_with(&p, "web1", 22, None, &[bad]).await;
+        assert!(matches!(got, Err(ScanError::Failed(_))), "{got:?}");
+        assert_eq!(log(dir.path()), Vec::<String>::new());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_ssh_scan_takes_the_users_algorithms_and_explains_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Programs { keyscan: None, ..fakes(dir.path()) };
+        std::fs::write(
+            dir.path().join("config-g"),
+            "user ops\nkexalgorithms diffie-hellman-group14-sha1\nciphers aes128-cbc\nmacs $(x)\nproxycommand evil\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("ssh-key"), line(&key(1))).unwrap();
+        scan_with(&p, "web1", 22, None, None).await.unwrap();
+        let argv = std::fs::read_to_string(dir.path().join("argv")).unwrap();
+        assert!(argv.contains("KexAlgorithms=diffie-hellman-group14-sha1\n"), "{argv}");
+        assert!(argv.contains("Ciphers=aes128-cbc\n"), "{argv}");
+        assert!(!argv.contains("MACs=") && !argv.contains("evil"), "{argv}");
+        std::fs::remove_file(dir.path().join("ssh-key")).unwrap();
+        let e = scan_with(&p, "web1", 22, None, None).await.unwrap_err();
+        assert!(e.contains("`HostKeyAlgorithms +<alg>`"), "{e}");
     }
 
     #[test]

@@ -710,6 +710,68 @@ pub fn harden_prefix(
     Ok(())
 }
 
+/// For a destination pinned with an `ssh-rsa` key in the managed `known_hosts` file: allows the
+/// `ssh-rsa` signature too, which a server without `rsa-sha2` needs. The list is explicit and
+/// starts with the pinned types: an OpenSSH before 8.5 stops ordering by `known_hosts` once
+/// `HostKeyAlgorithms` is set at all, even with `+`. The key is the pinned one either way.
+/// Nothing changes for other hosts.
+pub(crate) fn allow_pinned_rsa(
+    prefix: &mut Vec<String>,
+    known_hosts: Option<&Path>,
+    alias: Option<&str>,
+) {
+    let (Some(path), Some(alias)) = (known_hosts, alias) else { return };
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    if let Some(list) = pinned_rsa_algorithms(&text, alias) {
+        let at = prefix.iter().position(|w| w == "-o").unwrap_or(prefix.len());
+        prefix.splice(at..at, ["-o".to_owned(), format!("HostKeyAlgorithms={list}")]);
+    }
+}
+
+/// The `HostKeyAlgorithms` for `alias` when it is pinned with an `ssh-rsa` key: the pinned types
+/// in file order, the RSA key as `rsa-sha2-512,rsa-sha2-256,ssh-rsa`; `None` otherwise.
+fn pinned_rsa_algorithms(known_hosts: &str, alias: &str) -> Option<String> {
+    let mut list: Vec<&str> = Vec::new();
+    let mut rsa = false;
+    for l in known_hosts.lines() {
+        let mut w = l.split_whitespace();
+        if !w.next().is_some_and(|h| h.eq_ignore_ascii_case(alias)) {
+            continue;
+        }
+        let Some(t) = w.next() else { continue };
+        let algs: &[&str] = if t == "ssh-rsa" {
+            rsa = true;
+            &["rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"]
+        } else if sesa_platform::ssh_alg::valid_algorithm_name(t) {
+            std::slice::from_ref(&t)
+        } else {
+            &[]
+        };
+        for a in algs {
+            if !list.contains(a) {
+                list.push(a);
+            }
+        }
+    }
+    rsa.then(|| list.join(","))
+}
+
+#[cfg(test)]
+mod pinned_rsa_tests {
+    use super::pinned_rsa_algorithms;
+
+    #[test]
+    fn rsa_pinned_hosts_get_an_explicit_list() {
+        let kh = "web1 ssh-ed25519 AAAA\nweb1 ssh-rsa BBBB\nother ssh-rsa CCCC\n";
+        assert_eq!(
+            pinned_rsa_algorithms(kh, "web1").as_deref(),
+            Some("ssh-ed25519,rsa-sha2-512,rsa-sha2-256,ssh-rsa")
+        );
+        assert_eq!(pinned_rsa_algorithms("web1 ssh-ed25519 AAAA\n", "web1"), None);
+        assert_eq!(pinned_rsa_algorithms(kh, "nope"), None);
+    }
+}
+
 /// Fixed, non-negotiable options of ssh and scp.
 fn build_args(
     t: &SshTarget,
@@ -3266,6 +3328,11 @@ async fn run_discovery(
     )
     .map_err(usage)?;
     prefix[0] = local_program("ssh").map_err(usage)?;
+    // one connection learns the key ssh negotiates: offer every type it knows (a host that
+    // only has `ssh-rsa` included)
+    let algorithms = sesa_platform::ssh_alg::host_key_algorithms(Path::new(&prefix[0]), &[]);
+    let at = prefix.iter().position(|w| w == "--").unwrap_or(prefix.len());
+    prefix.splice(at..at, ["-o".to_owned(), format!("HostKeyAlgorithms={algorithms}")]);
     // no secret input, no remote command: the discovery only asks for its approval
     let mut dspec = spec.clone();
     dspec.item = None;
@@ -3279,11 +3346,10 @@ async fn run_discovery(
     // the destination does not authenticate here, the hops before it do
     let env: Vec<(String, String)> =
         local_agent_env(None, agent, before).map_err(usage)?.into_iter().collect();
-    let again = prefix.clone();
     dspec.ssh = Some(SshPlan {
         prefix,
         command: DISCOVER_COMMAND.to_owned(),
-        env: env.clone(),
+        env,
         proxy_auth: proxy_auth(target),
         sshpass_id: None,
         sshpass: None,
@@ -3293,13 +3359,8 @@ async fn run_discovery(
         shell: RemoteShell::Posix,
     });
     let result = run_approved_ssh(client, &mut dspec, &approved).await?;
-    if let ExecResult::Ran(_) = &result {
-        let mut text = std::fs::read_to_string(&learned).unwrap_or_default();
-        // sesad cannot scan through a proxy: ask for the other key types the same way, so that
-        // the inventory holds what a scan would have found (ADR 0047)
-        if target.proxy.is_some() && !text.trim().is_empty() {
-            text.push_str(&other_keys(&dir, &again, &env, proxy_auth(target)).await);
-        }
+    if let ExecResult::Ran(o) = &result {
+        let text = std::fs::read_to_string(&learned).unwrap_or_default();
         let keys: Vec<String> = text
             .lines()
             .map(str::trim)
@@ -3307,55 +3368,15 @@ async fn run_discovery(
             .map(str::to_owned)
             .collect();
         if keys.is_empty() {
-            return Err(usage(format!(
+            let msg = format!(
                 "could not learn the host key of {}:{} through the route (the connection did not reach its key exchange)",
                 d.hostname, d.port
-            )));
+            );
+            return Err(usage(sesa_platform::ssh_alg::with_negotiation_hint(msg, &o.stderr)));
         }
         client.ssh_exec_learn(agent.id.clone(), keys).await.map_err(ExecError::Client)?;
     }
     Ok(result)
-}
-
-/// Host key algorithms asked for behind a proxy.
-const PROXY_KEY_ALGORITHMS: [&str; 5] = [
-    "ssh-ed25519",
-    "ecdsa-sha2-nistp256",
-    "ecdsa-sha2-nistp384",
-    "ecdsa-sha2-nistp521",
-    "rsa-sha2-512",
-];
-
-/// Repeats the approved discovery connection once per host key algorithm, each into its own
-/// `known_hosts` file, and returns what was learned. Nothing authenticates.
-async fn other_keys(
-    dir: &PrivDir,
-    prefix: &[String],
-    env: &[(String, String)],
-    auth: Option<Pw>,
-) -> String {
-    let mut env = env.to_vec();
-    if let Some(a) = auth {
-        env.push((ENV_PROXY_AUTH.to_owned(), a.expose().to_owned()));
-    }
-    let mut text = String::new();
-    for (i, alg) in PROXY_KEY_ALGORITHMS.iter().enumerate() {
-        let file = dir.0.join(format!("learned{i}"));
-        let mut argv = prefix.to_vec();
-        for w in &mut argv {
-            if w.starts_with("UserKnownHostsFile=") {
-                let Ok(f) = ssh_path_value(&file, cfg!(windows)) else {
-                    return text;
-                };
-                *w = format!("UserKnownHostsFile={f}");
-            }
-        }
-        let at = argv.iter().position(|w| w == "--").unwrap_or(argv.len());
-        argv.splice(at..at, ["-o".to_owned(), format!("HostKeyAlgorithms={alg}")]);
-        let _ = probe_output(&argv, &env).await;
-        text.push_str(&std::fs::read_to_string(&file).unwrap_or_default());
-    }
-    text
 }
 
 use sesa_ipc::proto::hosts::DISCOVER_COMMAND;
@@ -3444,6 +3465,7 @@ async fn run_announced(
                         .map_err(ExecError::Usage)?;
                 harden_prefix(&mut p, alias.as_deref(), ssh_version, dest.known_hosts_command)
                     .map_err(ExecError::Usage)?;
+                allow_pinned_rsa(&mut p, agent.known_hosts.as_deref(), alias.as_deref());
                 p
             },
             String::new(),
@@ -3456,6 +3478,7 @@ async fn run_announced(
                         .map_err(ExecError::Usage)?;
                 harden_prefix(&mut p, alias.as_deref(), ssh_version, dest.known_hosts_command)
                     .map_err(ExecError::Usage)?;
+                allow_pinned_rsa(&mut p, agent.known_hosts.as_deref(), alias.as_deref());
                 p
             },
             command.clone(),
@@ -3470,6 +3493,7 @@ async fn run_announced(
             }
             harden_prefix(&mut prefix, alias.as_deref(), ssh_version, dest.known_hosts_command)
                 .map_err(ExecError::Usage)?;
+            allow_pinned_rsa(&mut prefix, agent.known_hosts.as_deref(), alias.as_deref());
             if *recursive {
                 prefix.push("-r".into());
             }
@@ -3600,6 +3624,16 @@ async fn run_announced(
         && sesa_ipc::proto::hosts::looks_like_windows_shell_error(&o.stderr)
     {
         o.warnings.push(WINDOWS_SHELL_HINT.to_owned());
+    }
+    // ssh could not agree on an algorithm with the destination or a hop: say what to do (a
+    // pty run has ssh's message in its merged output)
+    if let Ok(ExecResult::Ran(o)) = &mut result
+        && (o.unmasked_exit_code == 255 || (copy.is_some() && o.unmasked_exit_code != 0))
+        && let Some(hint) = sesa_platform::ssh_alg::negotiation_hint(&o.stderr)
+            .or_else(|| sesa_platform::ssh_alg::negotiation_hint(&o.stdout))
+        && !o.warnings.contains(&hint)
+    {
+        o.warnings.push(hint);
     }
     // System facts (X2): collected by sesa itself after the first successful connection, with
     // the same identity and known_hosts; failures are recorded, never fatal. A password handed
@@ -3797,14 +3831,12 @@ pub async fn probe_output(
         Ok(Ok(o)) => {
             let err = String::from_utf8_lossy(&o.stderr);
             let last = err.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-            (
-                None,
-                Some(format!(
-                    "ssh exited with {}: {}",
-                    o.status.code().map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
-                    last.chars().take(200).collect::<String>()
-                )),
-            )
+            let msg = format!(
+                "ssh exited with {}: {}",
+                o.status.code().map_or_else(|| "a signal".to_owned(), |c| c.to_string()),
+                last.chars().take(200).collect::<String>()
+            );
+            (None, Some(sesa_platform::ssh_alg::with_negotiation_hint(msg, &err)))
         }
     }
 }
@@ -3856,13 +3888,15 @@ async fn probe_with(client: &Client, agent: &crate::SshExecAgent) -> Result<(), 
         build_prefix(&target, &identity, agent.known_hosts.as_deref(), &PasswordAuth::None)
             .map_err(ExecError::Usage)?;
     let probe_dest = resolve_destination(&target).await.map_err(ExecError::Usage)?;
+    let alias = agent.known_hosts.as_ref().map(|_| host_key_alias(&t.hostname, t.port));
     harden_prefix(
         &mut prefix,
-        agent.known_hosts.as_ref().map(|_| host_key_alias(&t.hostname, t.port)).as_deref(),
+        alias.as_deref(),
         local_ssh_version().await,
         probe_dest.known_hosts_command,
     )
     .map_err(ExecError::Usage)?;
+    allow_pinned_rsa(&mut prefix, agent.known_hosts.as_deref(), alias.as_deref());
     prefix[0] = local_program("ssh").map_err(ExecError::Usage)?;
     let env: Vec<_> =
         local_agent_env((identity == Identity::LocalAgent).then_some(&probe_dest), agent, &[])
@@ -3998,6 +4032,31 @@ async fn run_approved_ssh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssh_rsa_is_allowed_only_for_a_host_pinned_with_an_rsa_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let kh = dir.path().join("kh");
+        std::fs::write(
+            &kh,
+            "web1.example.org ssh-ed25519 AAAA\n[old.example.org]:2222 ssh-rsa AAAA\n",
+        )
+        .unwrap();
+        let base: Vec<String> = ["ssh", "-T", "-o", "BatchMode=yes"].map(str::to_owned).into();
+        for (alias, want) in [
+            (Some("[old.example.org]:2222"), true),
+            (Some("old.example.org"), false),
+            (Some("web1.example.org"), false),
+            (None, false),
+        ] {
+            let mut a = base.clone();
+            allow_pinned_rsa(&mut a, Some(&kh), alias);
+            let got = a.windows(2).any(|w| {
+                w[0] == "-o" && w[1].starts_with("HostKeyAlgorithms=") && w[1].ends_with(",ssh-rsa")
+            });
+            assert_eq!(got, want, "{alias:?}: {a:?}");
+        }
+    }
 
     #[test]
     fn the_enable_step_of_a_device_points_at_ssh_session() {

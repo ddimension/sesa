@@ -93,6 +93,10 @@ if [ "$(basename "$0")" = sshpass ]; then
   [ "$1" = -e ] && shift
   exec "$@"
 fi
+if [ "$1" = "-Q" ]; then
+  [ -f "$dir/query" ] && cat "$dir/query" && exit 0
+  exit 1
+fi
 if [ "$1" = "-V" ]; then
   echo "OpenSSH_9.6p1 Ubuntu-stub, OpenSSL 3.0.13" >&2
   exit 0
@@ -1008,6 +1012,18 @@ async fn a_rekey_preview_asks_for_the_stored_key_type() {
     assert_eq!(pv.new, pv.old);
     let log = std::fs::read_to_string(stub().join("scan-count")).unwrap();
     assert_eq!(log.lines().last(), Some("rsa"));
+    // an rsa-pinned host: ssh may use `ssh-rsa`; the approved string does not change
+    clear_runs();
+    let p = run_once(&h, &approver, &mut events, &agent, "echo rsa").await;
+    assert_eq!(command_of(&p), "ssh web1 echo rsa");
+    let all = runs();
+    let run = all.iter().find(|r| r.iter().any(|w| w == "echo rsa")).expect("the command run");
+    assert!(
+        run.iter().any(|w| w.starts_with("HostKeyAlgorithms=")
+            && w.ends_with(",rsa-sha2-512,rsa-sha2-256,ssh-rsa")
+            || w == "HostKeyAlgorithms=rsa-sha2-512,rsa-sha2-256,ssh-rsa"),
+        "{run:?}"
+    );
 }
 
 #[tokio::test]
@@ -5001,6 +5017,18 @@ async fn a_proxy_is_named_in_the_approval_and_runs_the_helper_as_proxy_command()
     assert!(matches!(r, ExecResult::Ran(_)));
     assert_eq!(scan_count(), 0, "nothing is scanned directly");
     let all = runs();
+    // one discovery connection that offers every type at once; the host is not rsa-pinned
+    let discovery: Vec<_> =
+        all.iter().filter(|r| r.iter().any(|w| w == "StrictHostKeyChecking=accept-new")).collect();
+    assert_eq!(discovery.len(), 1, "{discovery:?}");
+    assert!(
+        discovery[0]
+            .iter()
+            .any(|w| w.starts_with("HostKeyAlgorithms=ssh-ed25519,ecdsa-")
+                && w.ends_with(",ssh-rsa")),
+        "{discovery:?}"
+    );
+    assert!(!all.iter().any(|r| r.iter().any(|w| w.starts_with("HostKeyAlgorithms=rsa-sha2-512"))));
     let run = all.iter().find(|run| run.iter().any(|w| w == "echo hi")).expect("the command run");
     let pc = run.iter().find_map(|w| w.strip_prefix("ProxyCommand=")).expect("ProxyCommand");
     assert!(pc.ends_with(" proxy-connect -- socks5h://127.0.0.1:1080 web1.example.org 22"), "{pc}");
