@@ -198,7 +198,7 @@ async fn scan_known_with(
         if e.contains("no matching host key type") {
             ScanError::NotOffered
         } else {
-            ScanError::Failed(with_negotiation_hint(format!("ssh: {e} ({})", limit_hint(port)), &e))
+            ScanError::Failed(ssh_error(&format!("ssh: {e}"), &e, port))
         }
     })
 }
@@ -254,11 +254,15 @@ async fn scan_with(
         family.map_or_else(|| unknown.into_iter().collect(), |f| f.algorithms.split(',').collect());
     let algorithms = host_key_algorithms(&programs.ssh, &first);
     ssh_scan(&programs.ssh, hostname, port, user, &algorithms).await.map_err(|e| {
-        with_negotiation_hint(
-            format!("no host key from {hostname}:{port}: {before}ssh: {e} ({})", limit_hint(port)),
-            &e,
-        )
+        ssh_error(&format!("no host key from {hostname}:{port}: {before}ssh: {e}"), &e, port)
     })
+}
+
+/// `msg` with the hint that fits `stderr` of ssh: what to allow for a host that only offers
+/// legacy algorithms, else the firewall / rate limit hint.
+fn ssh_error(msg: &str, stderr: &str, port: u16) -> String {
+    let hinted = with_negotiation_hint(msg.to_owned(), stderr);
+    if hinted.len() > msg.len() { hinted } else { format!("{msg} ({})", limit_hint(port)) }
 }
 
 /// `ssh` from `PATH`; Windows: the one of the OpenSSH that ships with Windows, like the tools.
