@@ -42,6 +42,8 @@ mod notify;
 pub mod oidc;
 mod os;
 pub mod passkey;
+#[cfg(unix)]
+pub mod pidfile;
 pub mod presence;
 pub mod quick;
 #[cfg(windows)]

@@ -27,6 +27,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - The relay restart after an upgrade (and `remote remove --uninstall`) ended every `sesad` of the
   user on the host, a daemon under systemd included (which then stayed down). Only the `sesad` of
   the remote's bin dir is signalled now, also where `/proc` cannot be read (`ps` is used then).
+  The relay writes a PID file (`relay.pid` in its runtime directory), so one started as a bare
+  `sesad --relay` is found too. A relay under an active `sesad-relay` user unit running that
+  `sesad` is restarted (uninstall: stopped and disabled) through systemd instead of being signalled.
+- `sesa remote list` (`orphan_relays` in the JSON) and the GUI page **Remote hosts** point out
+  paired relays that no remote host entry accounts for; nothing is revoked automatically. No hint while a remote record has no relay id.
 - `remote add --install` failed on a host with a newer sesa; it skips the copy with a warning now.
 - GUI: the error of a failed **Check**, **Upgrade** or **Remove** on a remote host disappeared at
   once with the next reload of the list.

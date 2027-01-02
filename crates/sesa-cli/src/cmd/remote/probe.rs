@@ -548,33 +548,95 @@ pub fn install(t: &dyn Transport, bin_dir: &str, src: &Source) -> Result<(), Str
     Ok(())
 }
 
+/// What [`restart_relay_script`] does with a relay under the systemd unit [`RELAY_UNIT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayAction {
+    /// After an upgrade: the unit is restarted (a signalled one would stay down).
+    Restart,
+    /// Before the binaries are removed: the unit is stopped and disabled.
+    Stop,
+}
+
+/// The documented systemd user unit of a relay (docs/integration/remote-ssh.md).
+const RELAY_UNIT: &str = "sesad-relay";
+
 /// Stops the relay that runs from `bin_dir`, so that the next `sesa` call starts the new binary.
 /// Other `sesad` processes of the user (e.g. `/usr/bin/sesad` under systemd) are left alone.
 ///
-/// `sesad` is not dumpable, so its `/proc/<pid>/exe` can usually not be read even by its owner;
-/// the program path it was started with (`argv[0]`) decides then. Without a readable `/proc`
-/// entry (macOS, BSD, `hidepid`) the command line `ps` reports decides. `SESA_PROC` replaces
-/// `/proc` in the tests.
-pub fn restart_relay_script(bin_dir: &str) -> Result<String, String> {
+/// * An active [`RELAY_UNIT`] whose `ExecStart` is that `sesad` is restarted (or stopped and disabled) through
+///   systemd; nothing is signalled then. A failed restart exits with 1.
+/// * Else the relay named by its PID file (`$XDG_RUNTIME_DIR/sesa/relay.pid`, else
+///   `<state dir>/run/relay.pid`) is signalled.
+/// * For relays of older versions, which write no PID file: `sesad` is not dumpable, so its
+///   `/proc/<pid>/exe` can usually not be read even by its owner; the program path it was started
+///   with (`argv[0]`) decides then. Without a readable `/proc` entry (macOS, BSD, `hidepid`) the
+///   command line `ps` reports decides.
+///
+/// `SESA_PROC` replaces `/proc` in the tests.
+pub fn restart_relay_script(bin_dir: &str, action: RelayAction) -> Result<String, String> {
     safe_remote_path(bin_dir)?;
+    let systemctl = match action {
+        RelayAction::Restart => format!(
+            "systemctl --user restart {RELAY_UNIT} || {{ echo 'restarting {RELAY_UNIT} failed' >&2; exit 1; }}"
+        ),
+        RelayAction::Stop => format!("systemctl --user disable --now {RELAY_UNIT} || unit="),
+    };
     Ok(format!(
         r#"BIN='{bin_dir}'
 REAL=$(cd "$BIN" 2>/dev/null && pwd -P) || REAL=$BIN
 PROC="${{SESA_PROC:-/proc}}"
-for pid in $(pgrep -u "$(id -u)" -x sesad 2>/dev/null); do
-  if exe=$(readlink "$PROC/$pid/exe" 2>/dev/null); then
-    exe=${{exe% (deleted)}}
+RT="${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}"
+ours() {{ [ "$1" = "$BIN/sesad" ] || [ "$1" = "$REAL/sesad" ] || [ "$1" -ef "$BIN/sesad" ]; }}
+unit=
+other_unit=
+if command -v systemctl >/dev/null 2>&1 &&
+  [ "$(XDG_RUNTIME_DIR="$RT" systemctl --user is-active {RELAY_UNIT} 2>/dev/null)" = active ]; then
+  u=$(XDG_RUNTIME_DIR="$RT" systemctl --user show -p ExecStart --value {RELAY_UNIT} 2>/dev/null | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)
+  if [ -n "$u" ] && ours "$u"; then
+    unit=1
+    XDG_RUNTIME_DIR="$RT" {systemctl}
   else
-    exe=$(tr '\0' '\n' 2>/dev/null < "$PROC/$pid/cmdline" | head -n 1)
+    other_unit=1
   fi
-  if [ "$exe" = "$BIN/sesad" ] || [ "$exe" = "$REAL/sesad" ]; then kill "$pid" 2>/dev/null; fi
-done
-ps -ww -o pid=,args= -u "$(id -u)" 2>/dev/null | while read -r pid args; do
-  [ -r "$PROC/$pid/cmdline" ] && continue
-  case "$args " in
-    "$BIN/sesad "* | "$REAL/sesad "*) kill "$pid" 2>/dev/null ;;
-  esac
-done
+fi
+if [ -z "$unit" ]; then
+  for f in "$RT/sesa/relay.pid" "${{XDG_STATE_HOME:-$HOME/.local/state}}/sesa/run/relay.pid"; do
+    [ -f "$f" ] || continue
+    pid=$(sed -n 's/^pid=//p' "$f" | head -n 1)
+    exe=$(sed -n 's/^exe=//p' "$f" | head -n 1)
+    case "$pid" in '' | 0* | *[!0-9]*) continue ;; esac
+    start=$(sed -n 's/^start=//p' "$f" | head -n 1)
+    kill -0 "$pid" 2>/dev/null && ours "${{exe% (deleted)}}" || continue
+    # the pid of a relay that crashed may belong to another program by now: the start time
+    # must match, or (no start time, no /proc) the live command line must be the bin dir's sesad
+    live=$(sed 's/.*) //' "$PROC/$pid/stat" 2>/dev/null | cut -d' ' -f20)
+    if [ -n "$start" ] && [ -n "$live" ]; then
+      [ "$start" = "$live" ] || continue
+    else
+      args=$(ps -ww -p "$pid" -o args= 2>/dev/null)
+      case "$args " in "$BIN/sesad "* | "$REAL/sesad "*) ;; *) continue ;; esac
+    fi
+    comm=$(cat "$PROC/$pid/comm" 2>/dev/null) || comm=$(ps -p "$pid" -o comm= 2>/dev/null)
+    case "$comm" in sesad | */sesad) kill "$pid" 2>/dev/null ;; esac
+  done
+  for pid in $(pgrep -u "$(id -u)" -x sesad 2>/dev/null); do
+    if exe=$(readlink "$PROC/$pid/exe" 2>/dev/null); then
+      exe=${{exe% (deleted)}}
+    else
+      exe=$(tr '\0' '\n' 2>/dev/null < "$PROC/$pid/cmdline" | head -n 1)
+    fi
+    if [ "$exe" = "$BIN/sesad" ] || [ "$exe" = "$REAL/sesad" ]; then kill "$pid" 2>/dev/null; fi
+  done
+  ps -ww -o pid=,args= -u "$(id -u)" 2>/dev/null | while read -r pid args; do
+    [ -r "$PROC/$pid/cmdline" ] && continue
+    case "$args " in
+      "$BIN/sesad "* | "$REAL/sesad "*) kill "$pid" 2>/dev/null ;;
+    esac
+  done
+  if [ -n "$other_unit" ]; then
+    echo "warning: {RELAY_UNIT} is active but runs ${{u:-another program}}, not $BIN/sesad; a relay it runs from here is not brought back by systemd (restart the unit yourself)" >&2
+  fi
+fi
 true
 "#
     ))
@@ -784,10 +846,10 @@ mod tests {
 
     #[test]
     fn restart_script_only_names_the_bin_dir() {
-        let s = restart_relay_script("/home/a/.local/bin").unwrap();
+        let s = restart_relay_script("/home/a/.local/bin", RelayAction::Restart).unwrap();
         assert!(s.contains("BIN='/home/a/.local/bin'") && s.contains("(deleted)"));
         assert!(!s.contains("pkill"));
-        assert!(restart_relay_script("/a'b").is_err());
+        assert!(restart_relay_script("/a'b", RelayAction::Stop).is_err());
     }
 
     /// Runs the script against two processes called `sesad` that live in this test only.
@@ -827,9 +889,9 @@ mod tests {
         // what an upgrade does: the binary is replaced before the restart
         std::fs::write(a.join("new"), b"x").unwrap();
         std::fs::rename(a.join("new"), a.join("sesad")).unwrap();
-        let script = restart_relay_script(a.to_str().unwrap()).unwrap();
+        let script = restart_relay_script(a.to_str().unwrap(), RelayAction::Restart).unwrap();
         let mut sh = Command::new("sh");
-        sh.args(["-c", &script]);
+        sh.args(["-c", &script]).env("HOME", d.path()).env("XDG_RUNTIME_DIR", d.path());
         if let Some(p) = proc_dir {
             sh.env("SESA_PROC", p);
         }
@@ -839,6 +901,168 @@ mod tests {
         assert!(other.try_wait().unwrap().is_none(), "another sesad was signalled");
         other.kill().unwrap();
         other.wait().unwrap();
+    }
+
+    /// A relay started as bare `sesad` is only known by its PID file, in the runtime directory or
+    /// in the state directory.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_script_signals_the_relay_of_the_pid_file() {
+        for state in [false, true] {
+            let r = RelayRun::new();
+            let mut child = r.bare_relay();
+            let dir = r.d.path().join(if state { "home/.local/state/sesa/run" } else { "rt/sesa" });
+            std::fs::create_dir_all(&dir).unwrap();
+            let pid_file = dir.join("relay.pid");
+            let pid = child.id();
+            let write = |exe: &Path, start: &str| {
+                let s = format!("pid={pid}\nexe={}\nstart={start}\n", exe.display());
+                std::fs::write(&pid_file, s).unwrap();
+            };
+            let start = start_time_of(pid);
+            r.expose_stat(pid);
+            // the file of a relay from another directory
+            write(Path::new("/usr/bin/sesad"), &start);
+            assert!(r.run(RelayAction::Restart, "").success());
+            assert!(child.try_wait().unwrap().is_none(), "foreign relay signalled");
+            // a stale file: the pid now belongs to a process started at another time
+            write(&r.bin.join("sesad"), "1");
+            assert!(r.run(RelayAction::Restart, "").success());
+            assert!(child.try_wait().unwrap().is_none(), "reused pid signalled");
+            write(&r.bin.join("sesad"), &start);
+            assert!(r.run(RelayAction::Restart, "").success());
+            assert!(!child.wait().unwrap().success());
+        }
+    }
+
+    /// Field 22 of `/proc/<pid>/stat`, as sesad writes it into its PID file.
+    #[cfg(target_os = "linux")]
+    fn start_time_of(pid: u32) -> String {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+        let rest = &stat[stat.rfind(')').unwrap() + 1..];
+        rest.split_whitespace().nth(19).unwrap().to_owned()
+    }
+
+    /// A relay under `sesad-relay` is restarted or stopped through systemd and not signalled.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn restart_script_leaves_the_unit_to_systemd() {
+        let r = RelayRun::new();
+        let mut child = r.bare_relay();
+        r.expose_stat(child.id());
+        std::fs::create_dir_all(r.d.path().join("rt/sesa")).unwrap();
+        std::fs::write(
+            r.d.path().join("rt/sesa/relay.pid"),
+            format!(
+                "pid={}\nexe={}\nstart={}\n",
+                child.id(),
+                r.bin.join("sesad").display(),
+                start_time_of(child.id())
+            ),
+        )
+        .unwrap();
+        let exe = r.bin.join("sesad").display().to_string();
+        let show = |p: &str| format!("{{ path={p} ; argv[]={p} --relay ; ignore_errors=no ; }}");
+        for (action, verb) in
+            [(RelayAction::Restart, "restart"), (RelayAction::Stop, "disable --now")]
+        {
+            assert!(r.run(action, &show(&exe)).success());
+            assert_eq!(r.calls(), format!("--user {verb} sesad-relay\n"));
+            assert!(child.try_wait().unwrap().is_none(), "signalled as well");
+        }
+        // a failed restart is reported
+        std::fs::write(r.d.path().join("fail"), "").unwrap();
+        assert!(!r.run(RelayAction::Restart, &show(&exe)).success());
+        assert!(child.try_wait().unwrap().is_none());
+        std::fs::remove_file(r.d.path().join("fail")).unwrap();
+        let _ = r.calls();
+        // a unit that runs another sesad is not touched; ours is signalled
+        assert!(r.run(RelayAction::Restart, &show("/usr/bin/sesad")).success());
+        assert_eq!(r.calls(), "");
+        assert!(!child.wait().unwrap().success());
+    }
+
+    /// A fake home, runtime directory, `systemctl` and a `sesad` in `bin`.
+    #[cfg(target_os = "linux")]
+    struct RelayRun {
+        d: tempfile::TempDir,
+        bin: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl RelayRun {
+        fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let d = tempfile::tempdir().unwrap();
+            let bin = d.path().canonicalize().unwrap().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::copy("/bin/sleep", bin.join("sesad")).unwrap();
+            let tools = d.path().join("tools");
+            std::fs::create_dir(&tools).unwrap();
+            // `UNIT` is what `show` prints; without it the unit is not active
+            let fake = "#!/bin/sh\ncase \"$2\" in\nis-active) [ -n \"$UNIT\" ] && echo active ;;\nshow) echo \"$UNIT\" ;;\n*) echo \"$*\" >> \"$HOME/../calls\"; [ ! -e \"$HOME/../fail\" ] ;;\nesac\n";
+            std::fs::write(tools.join("systemctl"), fake).unwrap();
+            std::fs::set_permissions(
+                tools.join("systemctl"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+            std::fs::create_dir(d.path().join("home")).unwrap();
+            Self { d, bin }
+        }
+
+        /// Process named `sesad` whose `argv[0]` is just that.
+        fn bare_relay(&self) -> std::process::Child {
+            use std::os::unix::process::CommandExt;
+            loop {
+                let c = std::process::Command::new(self.bin.join("sesad"))
+                    .arg0("sesad")
+                    .arg("30")
+                    .spawn();
+                match c {
+                    Ok(c) => {
+                        // like the real, non-dumpable `sesad`: no readable `exe` link
+                        let p = self.d.path().join("proc").join(c.id().to_string());
+                        std::fs::create_dir_all(&p).unwrap();
+                        std::fs::write(p.join("comm"), "sesad\n").unwrap();
+                        std::fs::write(p.join("cmdline"), "sesad\x0030\0").unwrap();
+                        break c;
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            }
+        }
+
+        fn run(&self, action: RelayAction, unit: &str) -> std::process::ExitStatus {
+            let script = restart_relay_script(self.bin.to_str().unwrap(), action).unwrap();
+            let path = format!("{}:/usr/bin:/bin", self.d.path().join("tools").display());
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .env_clear()
+                .env("PATH", path)
+                .env("HOME", self.d.path().join("home"))
+                .env("XDG_RUNTIME_DIR", self.d.path().join("rt"))
+                .env("UNIT", unit)
+                .env("SESA_PROC", self.d.path().join("proc"))
+                .status()
+                .unwrap()
+        }
+
+        /// Puts the real `/proc/<pid>/stat` into the fake `/proc` (the start time the script
+        /// compares with the PID file).
+        fn expose_stat(&self, pid: u32) {
+            let dir = self.d.path().join("proc").join(pid.to_string());
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::copy(format!("/proc/{pid}/stat"), dir.join("stat")).unwrap();
+        }
+
+        /// The `systemctl` verbs called since the last look.
+        fn calls(&self) -> String {
+            let f = self.d.path().join("calls");
+            let s = std::fs::read_to_string(&f).unwrap_or_default();
+            let _ = std::fs::remove_file(f);
+            s
+        }
     }
 
     #[test]

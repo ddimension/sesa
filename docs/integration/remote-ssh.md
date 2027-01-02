@@ -232,6 +232,10 @@ systemctl --user daemon-reload && systemctl --user enable --now sesad-relay
 
 `RuntimeDirectory=sesa` creates `%t/sesa` (`/run/user/<uid>/sesa`) for the sockets. Use `loginctl enable-linger <user>` if the relay must outlive your login sessions. The relay needs no network and no credentials besides `relay.key`. Logs: `<state dir>/sesad.log` for the autostarted relay, the journal for the unit.
 
+`sesa remote upgrade` restarts an active `sesad-relay` unit whose `ExecStart` is the `sesad` of the remote's bin dir (`remote remove --uninstall` stops and disables it). Keep that unit name, and point `ExecStart` to the bin dir of the remote record (the example uses `%h/bin`, `remote add` installs into `~/.local/bin` by default).
+
+A running relay writes `relay.pid` (two lines, `pid=` and `exe=`) into `$XDG_RUNTIME_DIR/sesa`, without that variable into `~/.local/state/sesa/run`, and removes it when it stops. The upgrade and uninstall commands use it to find a relay that was started as a bare `sesad --relay`; relays of older versions are recognised by the path they were started with.
+
 ### macOS: launchd agent for the relay
 
 On a Mac `sesad --relay --install-autostart` (or `sesa daemon install` with `[relay]` in the config) writes `~/Library/LaunchAgents/org.sesa.sesad-relay.plist` (`sesad --relay --foreground`, session types `Aqua` and `Background`) and loads it: into `gui/<uid>` if you are logged in graphically, else into `user/<uid>` (for example over ssh). `sesad --remove-autostart` removes it. A job in `user/<uid>` does not survive logout or a reboot until you have a session again; sesa installs no LaunchDaemon (that would need root). Installing the relay agent removes the desktop agent `org.sesa.sesad` and the other way round ([ADR 0048](../adr/0048-macos-support.md)).

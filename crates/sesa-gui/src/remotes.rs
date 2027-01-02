@@ -149,9 +149,20 @@ pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto:
         "daemon_state".into(),
         Value::from(if reports.is_some() { "running" } else { "not_running" }),
     );
+    // what the child saw without a presence session is replaced, never kept
+    obj.remove("orphan_relays");
     let Some(rows) = obj.get_mut("remotes").and_then(Value::as_array_mut) else {
         return;
     };
+    // a record without a relay id may account for any relay: no hint then (see `sesa remote list`)
+    let unknown = rows.iter().any(|r| r["relay_id"].as_str().is_none());
+    let orphans = reports.map(|v| {
+        if unknown {
+            return Vec::new();
+        }
+        let recorded: Vec<&str> = rows.iter().filter_map(|r| r["relay_id"].as_str()).collect();
+        sesa_client::proto::orphan_relays(v, &recorded)
+    });
     for row in rows {
         let Some(r) = row.as_object_mut() else {
             continue;
@@ -173,6 +184,9 @@ pub fn merge_relay_state(list: &mut Value, reports: Option<&[sesa_client::proto:
                 Value::from(t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true))
             }),
         );
+    }
+    if let Some(o) = orphans {
+        obj.insert("orphan_relays".into(), serde_json::json!(o));
     }
 }
 
@@ -347,6 +361,14 @@ mod tests {
         assert!(r[1]["trust"].is_null());
         assert!(r[1]["connected"].is_null());
         assert_eq!(r[2]["paired"], false);
+        assert_eq!(v["orphan_relays"], serde_json::json!([]));
+        let mut v = list_of(&[Some(b.to_string())]);
+        merge_relay_state(&mut v, Some(&[report(a, "personal", true)]));
+        assert_eq!(v["orphan_relays"][0]["relay_id"], a.to_string());
+        // a record without a relay id may be that relay: no hint
+        let mut v = list_of(&[Some(b.to_string()), None]);
+        merge_relay_state(&mut v, Some(&[report(a, "personal", true)]));
+        assert_eq!(v["orphan_relays"], serde_json::json!([]));
     }
 
     #[test]

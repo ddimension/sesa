@@ -1482,6 +1482,8 @@ export interface RemotesList {
   installable_version: string | null;
   local_version: string;
   remotes: RemoteView[];
+  /** Paired relays no remote host accounts for; absent when the daemon did not answer. */
+  orphan_relays?: { relay_id: Id; host: string; user: string }[];
 }
 
 export type RemoteStepState = 'planned' | 'done' | 'skipped' | 'warning';

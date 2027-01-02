@@ -1053,6 +1053,36 @@ pub struct RelayReport {
     pub reported_desktop_id: Option<String>,
 }
 
+/// Shown with every [`OrphanRelay`].
+pub const ORPHAN_RELAY_HINT: &str = "paired relay without a remote entry (set up by hand, or left over from a removed remote host); \
+     if it is not in use, revoke it on the Agents page (`sesa agents remove <id>`)";
+
+/// A paired relay that no remote host set up with `sesa remote add` accounts for: left over, or
+/// paired by hand.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OrphanRelay {
+    /// Agent record of the relay.
+    pub relay_id: String,
+    /// Remote host name.
+    pub host: String,
+    /// Remote user.
+    pub user: String,
+}
+
+/// The relays of `reports` whose id is none of `recorded`.
+#[must_use]
+pub fn orphan_relays(reports: &[RelayReport], recorded: &[&str]) -> Vec<OrphanRelay> {
+    reports
+        .iter()
+        .map(|r| OrphanRelay {
+            relay_id: r.id.to_string(),
+            host: r.host.clone(),
+            user: r.user.clone(),
+        })
+        .filter(|o| !recorded.contains(&o.relay_id.as_str()))
+        .collect()
+}
+
 /// An agent that is active now (open connection or access within the last 15 minutes).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentReport {
@@ -4857,3 +4887,26 @@ pub enum ServerMessage {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod orphan_tests {
+    use super::*;
+
+    #[test]
+    fn relays_without_a_remote_entry_are_orphans() {
+        let report = |id: AgentId| -> RelayReport {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "host": "h", "user": "u", "machine_id": "m", "trust": "shared",
+                "connected": false, "open_connections": 0,
+            }))
+            .unwrap()
+        };
+        let (a, b) = (AgentId::new(), AgentId::new());
+        let reports = [report(a), report(b)];
+        let o = orphan_relays(&reports, &[&a.to_string()]);
+        assert_eq!(o.len(), 1);
+        assert_eq!((o[0].relay_id.clone(), o[0].user.as_str()), (b.to_string(), "u"));
+        assert_eq!(orphan_relays(&reports, &[&a.to_string(), &b.to_string()]), []);
+        assert_eq!(orphan_relays(&reports, &[]).len(), 2);
+    }
+}

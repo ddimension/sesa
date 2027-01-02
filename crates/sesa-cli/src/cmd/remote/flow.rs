@@ -1121,6 +1121,28 @@ fn remember(r: &mut Remote, p: &Probe) {
     r.checked_at = Some(Utc::now());
 }
 
+/// Relays of the daemon that no record accounts for; `None` when the daemon did not tell.
+fn orphans(
+    relays: Option<&[sesa_client::proto::RelayReport]>,
+    store: &Store,
+) -> Option<Vec<sesa_client::proto::OrphanRelay>> {
+    // A record without a relay id (older records, pairing output without one) may account for
+    // any relay: no hint then, rather than one that tells to revoke a relay in use.
+    if store.remotes.iter().any(|r| r.relay_id.is_none()) {
+        return relays.map(|_| Vec::new());
+    }
+    let recorded: Vec<&str> = store.remotes.iter().filter_map(|r| r.relay_id.as_deref()).collect();
+    relays.map(|v| sesa_client::proto::orphan_relays(v, &recorded))
+}
+
+/// Table output of [`orphans`].
+fn warn_orphans(orphans: Option<&[sesa_client::proto::OrphanRelay]>) {
+    let hint = sesa_client::proto::ORPHAN_RELAY_HINT;
+    for o in orphans.into_iter().flatten() {
+        eprintln!("sesa: relay {} ({}@{}): {hint}", o.relay_id, o.user, o.host);
+    }
+}
+
 /// `sesa remote list`.
 pub async fn list(ctx: &Ctx) -> Res<u8> {
     let store = Store::load(&ctx.paths.state_dir).map_err(err)?;
@@ -1158,12 +1180,18 @@ pub async fn list(ctx: &Ctx) -> Res<u8> {
             })
         })
         .collect();
+    let orphans = orphans(relays, &store);
     if ctx.json {
-        return print_json(&json!({
+        let mut out = json!({
             "daemon": daemon.answered(), "daemon_state": daemon.state(),
             "installable_version": inst, "local_version": local, "remotes": rows,
-        }));
+        });
+        if let Some(o) = orphans {
+            out["orphan_relays"] = json!(o);
+        }
+        return print_json(&out);
     }
+    warn_orphans(orphans.as_deref());
     if rows.is_empty() {
         println!("no remotes (add one with `sesa remote add <ssh-host>`)");
         return Ok(EXIT_OK);
@@ -1445,7 +1473,25 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
             return Err(err("not confirmed (use --yes)"));
         }
         probe::install(&t, &p.bin_dir, &src).map_err(|e| err(format!("{n}: {e}")))?;
-        let _ = t.script(&probe::restart_relay_script(&p.bin_dir).map_err(err)?);
+        let script =
+            probe::restart_relay_script(&p.bin_dir, probe::RelayAction::Restart).map_err(err)?;
+        let relay_restarted = match t.script(&script) {
+            Ok(o) if o.ok() => true,
+            Ok(o) => {
+                let m = format!("{n}: the relay was not restarted: {}", o.stderr);
+                rep.step("relay", "warning", &m, None);
+                false
+            }
+            Err(e) => {
+                rep.step(
+                    "relay",
+                    "warning",
+                    &format!("{n}: the relay was not restarted: {e}"),
+                    None,
+                );
+                false
+            }
+        };
         if r.link.is_some() {
             // the running `link-stdio` is the old binary: connect again
             let fwd = r.forward_dir.replace("%r", &r.remote_user);
@@ -1466,7 +1512,8 @@ pub async fn upgrade(ctx: &Ctx, a: RemoteUpgradeArgs) -> Res<u8> {
         upd.version = Some(src.version.clone());
         store.upsert(upd);
         store.save(&ctx.paths.state_dir).map_err(err)?;
-        rep.step("upgrade", "done", &format!("{title}: done, relay restarted"), None);
+        let relay = if relay_restarted { ", relay restarted" } else { "" };
+        rep.step("upgrade", "done", &format!("{title}: done{relay}"), None);
         results.push(json!({"name": n, "upgraded": true, "version": src.version}));
     }
     if ctx.json {
@@ -1682,7 +1729,8 @@ fn uninstall_remote(
             Path::new(k).parent().and_then(Path::parent).map(|p| p.display().to_string())
         });
         if !own_sesa {
-            script.push_str(&probe::restart_relay_script(&r.bin_dir).map_err(err)?);
+            let stop = probe::RelayAction::Stop;
+            script.push_str(&probe::restart_relay_script(&r.bin_dir, stop).map_err(err)?);
         }
         let fwd = r.forward_dir.replace("%r", &r.remote_user);
         safe_remote_path(&fwd).map_err(err)?;

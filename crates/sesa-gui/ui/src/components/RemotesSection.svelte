@@ -141,6 +141,9 @@
     </table></div>
     {#if data.daemon_state === 'presence_required'}<p class="muted">Pairing, trust and last seen are unknown: the daemon needs a presence check (<span class="mono">sesa approver unlock</span>).</p>{:else if !data.daemon}<p class="muted">The daemon is not reachable: pairing, trust and last seen are unknown.</p>{/if}
   {/if}
+  {#each data?.orphan_relays ?? [] as o (o.relay_id)}
+    <p class="muted hint"><span class="mono">{clean(o.user)}@{clean(o.host)}</span>: paired relay without a remote entry (set up by hand, or left over from a removed remote host); if it is not in use, revoke it on the Agents page.</p>
+  {/each}
 </section>
 
 {#if adding}

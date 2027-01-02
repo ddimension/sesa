@@ -447,6 +447,12 @@ async fn run_relay(
         }
     }
     let relay = sesad::relay::Relay::start(opts).await.map_err(|e| e.to_string())?;
+    // tells `sesa remote upgrade` which process to restart
+    let pid_file = sesa_platform::dirs::standard_dirs().and_then(|d| {
+        sesad::pidfile::PidFile::for_this_process(&d.runtime_dir)
+            .map_err(|e| tracing::warn!("cannot write the relay PID file: {e}"))
+            .ok()
+    });
     tracing::info!(socket = %relay.socket_path().display(), upstream = %upstream.display(), ssh_agent = ?relay.ssh_socket_path(), vault_api = ?relay.vault_socket_path(), jobs = ?relay.jobs_socket_paths(), "sesad relay started");
     use tokio::signal::unix::{SignalKind, signal};
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
@@ -456,5 +462,8 @@ async fn run_relay(
         _ = int.recv() => {},
     }
     relay.shutdown().await;
+    if let Some(p) = pid_file {
+        p.remove();
+    }
     Ok(())
 }
